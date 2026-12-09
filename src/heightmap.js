@@ -326,3 +326,121 @@ export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
   }
   return bytes;
 }
+
+/**
+ * Encode processed heightmap grid as an ISO-10303-21 (STEP AP214) smooth NURBS surface (`B_SPLINE_SURFACE_WITH_KNOTS`).
+ * Uses clamped uniform B-spline knots so the 4 boundary edges are exact 1D B-spline curves on an `OPEN_SHELL`.
+ */
+export function heightmapToStep(raw, srcW, srcH, {
+  widthMm = 120,
+  depthMm = 12,
+  baseMm = 0,
+  cutoff = 0,
+  smooth = 0,
+  invert = false,
+  mask = null,
+  maxSide = 64,
+  label = 'HeightMapRelief',
+} = {}) {
+  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)) });
+  const wMm = Math.max(1, Number(widthMm) || 120);
+  const hMm = wMm * (srcH / srcW);
+  const zMm = Math.max(0.5, Number(depthMm) || 12);
+  const bMm = Math.max(0, Number(baseMm) || 0);
+  const uDeg = Math.min(3, W - 1);
+  const vDeg = Math.min(3, H - 1);
+
+  const fmt = (n) => (Math.abs(n) < 1e-9 ? 0 : n).toFixed(4).replace(/(\.\d*?)0+$/, '$1');
+  const clampedKnots = (n, deg) => {
+    const distinct = n - deg + 1;
+    const mults = new Array(distinct).fill(1);
+    mults[0] = deg + 1;
+    mults[distinct - 1] = deg + 1;
+    const knots = [];
+    for (let k = 0; k < distinct; k++) knots.push(fmt(k / Math.max(1, distinct - 1)));
+    return { mults: mults.join(','), knots: knots.join(',') };
+  };
+
+  const lines = [];
+  let eid = 1;
+  const add = (expr) => { const id = eid++; lines.push(`#${id}=${expr};`); return `#${id}`; };
+  const safeName = String(label || 'HeightMapRelief').replace(/'/g, "''").slice(0, 64);
+
+  const appCtx = add("APPLICATION_CONTEXT('automotive design')");
+  add(`APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,${appCtx})`);
+  const prodCtx = add(`PRODUCT_CONTEXT('',#1,'mechanical')`);
+  const prod = add(`PRODUCT('${safeName}','${safeName}','',(${prodCtx}))`);
+  const pdf = add(`PRODUCT_DEFINITION_FORMATION('','',${prod})`);
+  const pdc = add(`PRODUCT_DEFINITION_CONTEXT('part definition',${appCtx},'design')`);
+  const pd = add(`PRODUCT_DEFINITION('design','',${pdf},${pdc})`);
+  const pds = add(`PRODUCT_DEFINITION_SHAPE('','',${pd})`);
+
+  const lenU = add('(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))');
+  const angU = add('(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))');
+  const solU = add('(NAMED_UNIT(*)SOLID_ANGLE_UNIT()SI_UNIT($,.STERADIAN.))');
+  const unc = add(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),${lenU},'distance_accuracy_value','Maximum model space distance')`);
+  const ctx = add(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${lenU},${angU},${solU}))REPRESENTATION_CONTEXT('Context #1','3D Context'))`);
+
+  const origin = add("CARTESIAN_POINT('',(0.,0.,0.))");
+  const zDir = add("DIRECTION('',(0.,0.,1.))");
+  const xDir = add("DIRECTION('',(1.,0.,0.))");
+  const axis = add(`AXIS2_PLACEMENT_3D('',#${origin.slice(1)},${zDir},${xDir})`);
+
+  // Control points: outer index u = 0..W-1 (+X), inner index v = 0..H-1 (+Y from bottom to top)
+  const cpGrid = Array.from({ length: W }, (_, i) => {
+    const x = fmt((i / (W - 1)) * wMm);
+    return Array.from({ length: H }, (_, j) => {
+      const y = fmt((j / (H - 1)) * hMm);
+      const rowFromTop = H - 1 - j;
+      const z = fmt(bMm + data[rowFromTop * W + i] * zMm);
+      return add(`CARTESIAN_POINT('',(${x},${y},${z}))`);
+    });
+  });
+
+  const uk = clampedKnots(W, uDeg);
+  const vk = clampedKnots(H, vDeg);
+  const cpRowsStr = cpGrid.map((col) => `(${col.join(',')})`).join(',');
+  const surf = add(`B_SPLINE_SURFACE_WITH_KNOTS('',${uDeg},${vDeg},(${cpRowsStr}),.UNSPECIFIED.,.F.,.F.,.F.,(${uk.mults}),(${vk.mults}),(${uk.knots}),(${vk.knots}),.UNSPECIFIED.)`);
+
+  const v00 = add(`VERTEX_POINT('',${cpGrid[0][0]})`);
+  const v10 = add(`VERTEX_POINT('',${cpGrid[W - 1][0]})`);
+  const v11 = add(`VERTEX_POINT('',${cpGrid[W - 1][H - 1]})`);
+  const v01 = add(`VERTEX_POINT('',${cpGrid[0][H - 1]})`);
+
+  const cBot = add(`B_SPLINE_CURVE_WITH_KNOTS('',${uDeg},(${cpGrid.map((c) => c[0]).join(',')}),.UNSPECIFIED.,.F.,.F.,(${uk.mults}),(${uk.knots}),.UNSPECIFIED.)`);
+  const cRight = add(`B_SPLINE_CURVE_WITH_KNOTS('',${vDeg},(${cpGrid[W - 1].join(',')}),.UNSPECIFIED.,.F.,.F.,(${vk.mults}),(${vk.knots}),.UNSPECIFIED.)`);
+  const cTop = add(`B_SPLINE_CURVE_WITH_KNOTS('',${uDeg},(${cpGrid.map((c) => c[H - 1]).join(',')}),.UNSPECIFIED.,.F.,.F.,(${uk.mults}),(${uk.knots}),.UNSPECIFIED.)`);
+  const cLeft = add(`B_SPLINE_CURVE_WITH_KNOTS('',${vDeg},(${cpGrid[0].join(',')}),.UNSPECIFIED.,.F.,.F.,(${vk.mults}),(${vk.knots}),.UNSPECIFIED.)`);
+
+  const eBot = add(`EDGE_CURVE('',#${v00.slice(1)},#${v10.slice(1)},${cBot},.T.)`);
+  const eRight = add(`EDGE_CURVE('',#${v10.slice(1)},#${v11.slice(1)},${cRight},.T.)`);
+  const eTop = add(`EDGE_CURVE('',#${v01.slice(1)},#${v11.slice(1)},${cTop},.T.)`);
+  const eLeft = add(`EDGE_CURVE('',#${v00.slice(1)},#${v01.slice(1)},${cLeft},.T.)`);
+
+  const oe1 = add(`ORIENTED_EDGE('',*,*,${eBot},.T.)`);
+  const oe2 = add(`ORIENTED_EDGE('',*,*,${eRight},.T.)`);
+  const oe3 = add(`ORIENTED_EDGE('',*,*,${eTop},.F.)`);
+  const oe4 = add(`ORIENTED_EDGE('',*,*,${eLeft},.F.)`);
+  const loop = add(`EDGE_LOOP('',(${oe1},${oe2},${oe3},${oe4}))`);
+  const bound = add(`FACE_OUTER_BOUND('',#${loop.slice(1)},.T.)`);
+  const face = add(`ADVANCED_FACE('',(${bound}),${surf},.T.)`);
+  const shell = add(`OPEN_SHELL('',(${face}))`);
+  const model = add(`SHELL_BASED_SURFACE_MODEL('',(${shell}))`);
+  const rep = add(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(${model},${axis}),${ctx})`);
+  add(`SHAPE_DEFINITION_REPRESENTATION(${pds},${rep})`);
+
+  const ts = new Date().toISOString().slice(0, 19);
+  return [
+    'ISO-10303-21;',
+    'HEADER;',
+    "FILE_DESCRIPTION(('HeightMap Studio NURBS Relief Surface'),'2;1');",
+    `FILE_NAME('${safeName}.step','${ts}',('HeightMap Studio'),('HeightMap Studio'),'HeightMap Studio','','');`,
+    "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));",
+    'ENDSEC;',
+    'DATA;',
+    ...lines,
+    'ENDSEC;',
+    'END-ISO-10303-21;',
+    '',
+  ].join('\n');
+}

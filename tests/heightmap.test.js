@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab, applyPhotoBrushDab } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -46,6 +46,11 @@ for (let i = 2; i < slab.tris.length; i += 3) {
   if (slab.tris[i] > maxZ) maxZ = slab.tris[i];
 }
 ok(Math.abs(minZ) < 1e-6 && Math.abs(maxZ - 14) < 1e-4, 'solid slab spans z=0 flat back up to baseMm + depthMm');
+
+const step = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 3, maxSide: 16, label: 'test-mitten' });
+ok(step.startsWith('ISO-10303-21;') && step.trimEnd().endsWith('END-ISO-10303-21;'), 'valid STEP envelope');
+ok(step.includes('B_SPLINE_SURFACE_WITH_KNOTS(') && step.includes('ADVANCED_FACE(') && step.includes('OPEN_SHELL('), 'STEP contains NURBS surface and shell topology');
+ok(step.includes('CARTESIAN_POINT(\'\',(80.,60.,'), 'STEP includes exact physical widthMm and heightMm corner');
 
 // Brush tools: paint, burn, blur, erase, restore
 const bRaw = new Float32Array(20 * 20).fill(0.5);

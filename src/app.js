@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab, applyPhotoBrushDab, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab, DEFAULT_PX_PER_MM } from './heightmap.js';
 
 const $ = (id) => document.getElementById(id);
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
@@ -493,6 +493,16 @@ $('btn-stl').addEventListener('click', () => {
     maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
   });
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);
+});
+
+$('btn-step').addEventListener('click', () => {
+  if (!raw) return;
+  const stepText = heightmapToStep(raw, srcW, srcH, {
+    widthMm: widthMm(), depthMm: depthMm(), baseMm: baseMm(),
+    cutoff: Number(cutEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
+    maxSide: 64, label: fileName,
+  });
+  downloadBlob(new Blob([stepText], { type: 'application/step' }), `${fileName}-relief.step`);
 });
 
 $('btn-png').addEventListener('click', () => {
