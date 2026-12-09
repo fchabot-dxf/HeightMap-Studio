@@ -79,8 +79,43 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, si
 }
 
 /**
+ * Which grid cells carry material. Returns a Uint8Array of (W+1)*(H+1) where cell (i, j) of the (W-1)*(H-1) grid is at
+ * `(j + 1) * (W + 1) + i + 1` and the 1-cell border around the grid is 0 (empty). Without `holes` every cell is kept.
+ * With `holes`, a cell is kept when any of its 4 corners is above 0. For a closed solid (`joinCorners`), two kept cells
+ * that touch only at one corner would share that corner's vertical edge (4 faces on one edge), so the contact is joined:
+ * the empty cell ABOVE the shared corner is kept too. Its corners are all 0, so it adds flat floor-height relief only.
+ */
+function keptCells(data, W, H, holes, joinCorners) {
+  const cw = W - 1, ch = H - 1, pw = W + 1;
+  const kept = new Uint8Array(pw * (H + 1));
+  for (let j = 0; j < ch; j++) {
+    for (let i = 0; i < cw; i++) {
+      if (!holes || data[j * W + i] > 0 || data[j * W + i + 1] > 0 || data[(j + 1) * W + i] > 0 || data[(j + 1) * W + i + 1] > 0) kept[(j + 1) * pw + i + 1] = 1;
+    }
+  }
+  if (!holes || !joinCorners) return kept;
+  // Grid vertex (i, j) sits between cells UL (i-1, j-1), UR (i, j-1), LL (i-1, j), LR (i, j); UL is at kept[j * pw + i].
+  const stack = [];
+  const keep = (ci, cj) => {
+    kept[(cj + 1) * pw + ci + 1] = 1;
+    stack.push(ci, cj, ci + 1, cj, ci, cj + 1, ci + 1, cj + 1);
+  };
+  const join = (i, j) => {
+    const ul = kept[j * pw + i], ur = kept[j * pw + i + 1], ll = kept[(j + 1) * pw + i], lr = kept[(j + 1) * pw + i + 1];
+    if (ul && lr && !ur && !ll) keep(i, j - 1);
+    else if (ur && ll && !ul && !lr) keep(i - 1, j - 1);
+  };
+  for (let j = 1; j < ch; j++) for (let i = 1; i < cw; i++) join(i, j);
+  while (stack.length) { const j = stack.pop(), i = stack.pop(); join(i, j); }
+  return kept;
+}
+
+/**
  * Convert processed heightmap grid [0..1] into a Float32Array triangle mesh (9 floats/tri).
- * When `solid` is true (default), emits top surface (`z` in `[baseMm..baseMm+depthMm]`), flat back at `z = 0`, and closed side walls.
+ * Top: 2 triangles per kept cell at `z = baseMm + height * depthMm`. With `holes`, cells whose 4 corners are all 0 are cut out.
+ * When `solid` is true (default), also emits a vertical wall on every outline edge of the kept cells and a flat back at `z = 0`.
+ * The back is triangulated row by row through exactly the outline vertices its walls use, so every edge has one matching
+ * reverse edge (no T-junctions) and all faces wind outward. A wall triangle of zero height is not emitted.
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
 export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
@@ -93,85 +128,98 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
   const px = (i) => (i / (W - 1)) * wMm;
   const py = (j) => ((H - 1 - j) / (H - 1)) * hMm;
   const pz = (i, j) => bMm + data[j * W + i] * zMm;
+  const cw = W - 1, ch = H - 1, pw = W + 1;
+  const kept = keptCells(data, W, H, holes, isSolid);
+  const k = (i, j) => kept[(j + 1) * pw + i + 1]; // i in [-1, cw], j in [-1, ch]; outside the grid is 0
 
-  if (holes) {
-    const cw = W - 1, ch = H - 1;
-    const active = new Uint8Array(cw * ch);
-    for (let j = 0; j < ch; j++) {
+  // Count: top, walls (+ mark the outline vertices the back must pass through), back.
+  let keptCount = 0;
+  for (let n = 0; n < kept.length; n++) keptCount += kept[n];
+  const outline = isSolid ? new Uint8Array(W * H) : null;
+  let wallTris = 0, backTris = 0;
+  const wallTriCount = (za, zb) => (za > 0 ? 1 : 0) + (zb > 0 ? 1 : 0);
+  if (isSolid) {
+    for (let j = 0; j <= ch; j++) {
       for (let i = 0; i < cw; i++) {
-        if (data[j * W + i] > 0 || data[j * W + i + 1] > 0 || data[(j + 1) * W + i] > 0 || data[(j + 1) * W + i + 1] > 0) {
-          active[j * cw + i] = 1;
-        }
+        if (k(i, j - 1) === k(i, j)) continue;
+        outline[j * W + i] = 1; outline[j * W + i + 1] = 1;
+        wallTris += wallTriCount(pz(i, j), pz(i + 1, j));
       }
     }
-    const list = [];
-    const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
-      list.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    };
-    const isAct = (i, j) => i >= 0 && i < cw && j >= 0 && j < ch && active[j * cw + i] === 1;
     for (let j = 0; j < ch; j++) {
-      const y0 = py(j), y1 = py(j + 1);
-      for (let i = 0; i < cw; i++) {
-        if (!active[j * cw + i]) continue;
-        const x0 = px(i), x1 = px(i + 1);
-        const z00 = pz(i, j), z10 = pz(i + 1, j), z01 = pz(i, j + 1), z11 = pz(i + 1, j + 1);
-        push(x0, y0, z00, x0, y1, z01, x1, y1, z11);
-        push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
-        if (!isSolid) continue;
-        push(x0, y0, 0, x1, y1, 0, x0, y1, 0);
-        push(x0, y0, 0, x1, y0, 0, x1, y1, 0);
-        if (!isAct(i, j - 1)) { push(x0, y0, 0, x0, y0, z00, x1, y0, z10); push(x0, y0, 0, x1, y0, z10, x1, y0, 0); }
-        if (!isAct(i, j + 1)) { push(x0, y1, 0, x1, y1, z11, x0, y1, z01); push(x0, y1, 0, x1, y1, 0, x1, y1, z11); }
-        if (!isAct(i - 1, j)) { push(x0, y0, 0, x0, y1, z01, x0, y0, z00); push(x0, y0, 0, x0, y1, 0, x0, y1, z01); }
-        if (!isAct(i + 1, j)) { push(x1, y0, 0, x1, y0, z10, x1, y1, z11); push(x1, y0, 0, x1, y1, z11, x1, y1, 0); }
+      for (let i = 0; i <= cw; i++) {
+        if (k(i - 1, j) === k(i, j)) continue;
+        outline[j * W + i] = 1; outline[(j + 1) * W + i] = 1;
+        wallTris += wallTriCount(pz(i, j), pz(i, j + 1));
       }
     }
-    return { tris: new Float32Array(list), widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
+    // A run's strip has (outline vertices on its upper line - 1) + (outline vertices on its lower line - 1) triangles.
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i <= cw; i++) {
+        if (!k(i - 1, j) && !k(i, j)) continue;
+        backTris += outline[j * W + i] + outline[(j + 1) * W + i];
+        if (!k(i - 1, j)) backTris -= 2;
+      }
+    }
   }
 
-  const topTris = (W - 1) * (H - 1) * 2;
-  const sideTris = isSolid ? 2 * ((W - 1) * 2 + (H - 1) * 2) : 0;
-  const botTris = isSolid ? 2 : 0;
-  const tris = new Float32Array((topTris + sideTris + botTris) * 9);
+  const tris = new Float32Array((keptCount * 2 + wallTris + backTris) * 9);
   let ptr = 0;
   const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
     tris[ptr++] = ax; tris[ptr++] = ay; tris[ptr++] = az;
     tris[ptr++] = bx; tris[ptr++] = by; tris[ptr++] = bz;
     tris[ptr++] = cx; tris[ptr++] = cy; tris[ptr++] = cz;
   };
-  for (let j = 0; j < H - 1; j++) {
+  for (let j = 0; j < ch; j++) {
     const y0 = py(j), y1 = py(j + 1);
-    for (let i = 0; i < W - 1; i++) {
+    for (let i = 0; i < cw; i++) {
+      if (!k(i, j)) continue;
       const x0 = px(i), x1 = px(i + 1);
       const z00 = pz(i, j), z10 = pz(i + 1, j), z01 = pz(i, j + 1), z11 = pz(i + 1, j + 1);
       push(x0, y0, z00, x0, y1, z01, x1, y1, z11);
       push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
     }
   }
-  if (isSolid) {
-    push(0, 0, 0, wMm, hMm, 0, 0, hMm, 0);
-    push(0, 0, 0, wMm, 0, 0, wMm, hMm, 0);
+  if (!isSolid) return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
 
-    for (let i = 0; i < W - 1; i++) {
-      const x0 = px(i), x1 = px(i + 1);
-      const zt0 = pz(i, 0), zt1 = pz(i + 1, 0);
-      push(x0, hMm, 0, x0, hMm, zt0, x1, hMm, zt1);
-      push(x0, hMm, 0, x1, hMm, zt1, x1, hMm, 0);
-      const zb0 = pz(i, H - 1), zb1 = pz(i + 1, H - 1);
-      push(x0, 0, 0, x1, 0, zb1, x0, 0, zb0);
-      push(x0, 0, 0, x1, 0, 0, x1, 0, zb1);
-    }
-    for (let j = 0; j < H - 1; j++) {
-      const y0 = py(j), y1 = py(j + 1);
-      const zl0 = pz(0, j), zl1 = pz(0, j + 1);
-      push(0, y0, 0, 0, y1, zl1, 0, y0, zl0);
-      push(0, y0, 0, 0, y1, 0, 0, y1, zl1);
-      const zr0 = pz(W - 1, j), zr1 = pz(W - 1, j + 1);
-      push(wMm, y0, 0, wMm, y0, zr0, wMm, y1, zr1);
-      push(wMm, y0, 0, wMm, y1, zr1, wMm, y1, 0);
+  // Wall from grid vertex A to B, material on the left of A->B seen from above, so it faces outward (right).
+  const wall = (ai, aj, bi, bj) => {
+    const ax = px(ai), ay = py(aj), az = pz(ai, aj), bx = px(bi), by = py(bj), bz = pz(bi, bj);
+    if (bz > 0) push(ax, ay, 0, bx, by, 0, bx, by, bz);
+    if (az > 0) push(ax, ay, 0, bx, by, bz, ax, ay, az);
+  };
+  for (let j = 0; j <= ch; j++) {
+    for (let i = 0; i < cw; i++) {
+      const above = k(i, j - 1), below = k(i, j);
+      if (above === below) continue;
+      if (above) wall(i, j, i + 1, j); else wall(i + 1, j, i, j);
     }
   }
-
+  for (let j = 0; j < ch; j++) {
+    for (let i = 0; i <= cw; i++) {
+      const left = k(i - 1, j), right = k(i, j);
+      if (left === right) continue;
+      if (right) wall(i, j, i, j + 1); else wall(i, j + 1, i, j);
+    }
+  }
+  // Back at z = 0, facing down: each run of kept cells in a row is a strip between its upper and lower grid lines,
+  // zipped through the outline vertices on each line (the same vertices the walls and the neighbouring rows use).
+  for (let j = 0; j < ch; j++) {
+    const yU = py(j), yL = py(j + 1), rowU = j * W, rowL = (j + 1) * W;
+    for (let i0 = 0; i0 < cw; i0++) {
+      if (!k(i0, j) || k(i0 - 1, j)) continue;
+      let end = i0 + 1;
+      while (end < cw && k(end, j)) end++;
+      let a = i0, b = i0;
+      while (a < end || b < end) {
+        let na = a + 1, nb = b + 1;
+        while (na < end && !outline[rowU + na]) na++;
+        while (nb < end && !outline[rowL + nb]) nb++;
+        if (a < end && (b >= end || na <= nb)) { push(px(a), yU, 0, px(na), yU, 0, px(b), yL, 0); a = na; }
+        else { push(px(b), yL, 0, px(a), yU, 0, px(nb), yL, 0); b = nb; }
+      }
+    }
+  }
   return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
 }
 

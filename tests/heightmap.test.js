@@ -64,6 +64,115 @@ ok(Math.abs(minZ) < 1e-6 && Math.abs(maxZ - 14) < 1e-4, 'solid slab spans z=0 fl
 const cutHole = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, cutoff: 0.2, holes: true, baseMm: 2 });
 ok(cutHole.tris.length > 0 && cutHole.tris.length < slab.tris.length, 'holes=true omits 0-height background cells and reduces triangle count');
 
+// Watertight solid STL: probe metrics over solid/holes x base 0/1/2 x sink 0/0.5 x height patterns.
+// Vertices are merged by position (as a slicer does), so coincident vertices count as one.
+function meshMetrics(t) {
+  const key = (o) => `${t[o].toFixed(5)},${t[o + 1].toFixed(5)},${t[o + 2].toFixed(5)}`;
+  const n = t.length / 9;
+  const dir = new Map(), link = new Map();
+  let degenerateTris = 0, topFacesOnFloor = 0, signedVolume = 0;
+  for (let f = 0; f < n; f++) {
+    const o = f * 9;
+    const v = [key(o), key(o + 3), key(o + 6)];
+    const ux = t[o + 3] - t[o], uy = t[o + 4] - t[o + 1], uz = t[o + 5] - t[o + 2];
+    const wx = t[o + 6] - t[o], wy = t[o + 7] - t[o + 1], wz = t[o + 8] - t[o + 2];
+    const cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+    if (v[0] === v[1] || v[1] === v[2] || v[0] === v[2] || Math.hypot(cx, cy, cz) < 1e-9) degenerateTris++;
+    if (cz > 1e-12 && Math.abs(t[o + 2]) < 1e-6 && Math.abs(t[o + 5]) < 1e-6 && Math.abs(t[o + 8]) < 1e-6) topFacesOnFloor++;
+    signedVolume += (t[o] * (t[o + 4] * t[o + 8] - t[o + 5] * t[o + 7]) - t[o + 1] * (t[o + 3] * t[o + 8] - t[o + 5] * t[o + 6]) + t[o + 2] * (t[o + 3] * t[o + 7] - t[o + 4] * t[o + 6])) / 6;
+    for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3], c = v[(k + 2) % 3];
+      dir.set(`${a}>${b}`, (dir.get(`${a}>${b}`) || 0) + 1);
+      if (!link.has(a)) link.set(a, []);
+      link.get(a).push([b, c]);
+    }
+  }
+  let directedEdgesWithoutReverse = 0, directedEdgeDuplicates = 0, edgesWithMoreThan2Faces = 0;
+  for (const [e, c] of dir) {
+    const [a, b] = e.split('>');
+    const r = dir.get(`${b}>${a}`) || 0;
+    if (c > 1) directedEdgeDuplicates++;
+    if (r === 0) directedEdgesWithoutReverse++;
+    if (c + r > 2) edgesWithMoreThan2Faces++;
+  }
+  // A vertex is manifold when the far edges of its faces chain into ONE cycle (a single fan of faces).
+  let nonManifoldVertices = 0;
+  for (const edges of link.values()) {
+    const next = new Map();
+    for (const [b, c] of edges) next.set(b, c);
+    let cur = edges[0][0], steps = 0;
+    do { cur = next.get(cur); steps++; } while (cur !== undefined && cur !== edges[0][0] && steps <= edges.length);
+    if (cur !== edges[0][0] || steps !== edges.length || next.size !== edges.length) nonManifoldVertices++;
+  }
+  return { tris: n, degenerateTris, directedEdgesWithoutReverse, directedEdgeDuplicates, edgesWithMoreThan2Faces, nonManifoldVertices, topFacesOnFloor, signedVolume: +signedVolume.toFixed(3) };
+}
+
+const patterns = (() => {
+  const make = (w, h, f, cutoff = 0) => {
+    const r = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) r[y * w + x] = f(x, y);
+    return { raw: r, w, h, cutoff };
+  };
+  let seed = 12345;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  return {
+    dome: { raw, w: W, h: H, cutoff: 0.2 },
+    flat: make(24, 18, () => 0.5),
+    speckles: make(24, 18, () => (rnd() < 0.15 ? 0.3 + 0.7 * rnd() : 0)),
+    diagonalSpeckles: make(20, 20, (x, y) => ((x === 5 && y === 5) || (x === 7 && y === 7) ? 1 : 0)),
+    diamondLattice: make(22, 22, (x, y) => ((x % 4 === 0 && y % 4 === 0) || (x % 4 === 2 && y % 4 === 2) ? 1 : 0)),
+    allZero: make(24, 18, () => 0),
+    oneCellSpike: make(20, 20, (x, y) => (x === 9 && y === 9 ? 1 : 0)),
+    cornerSpike: make(20, 20, (x, y) => (x === 0 && y === 0 ? 1 : 0)),
+    ramp: make(24, 18, (x) => x / 23),
+    plateau: make(24, 18, (x, y) => (x >= 4 && x <= 15 && y >= 3 && y <= 12 ? 1 : 0)),
+  };
+})();
+
+const matrix = [];
+for (const holes of [false, true]) {
+  for (const baseMm of [0, 1, 2]) {
+    for (const sink of [0, 0.5]) {
+      for (const [name, p] of Object.entries(patterns)) {
+        const res = heightmapToMesh(p.raw, p.w, p.h, { widthMm: 40, depthMm: 6, baseMm, holes, sink, cutoff: p.cutoff, smooth: 0, maxSide: Math.max(p.w, p.h) });
+        const m = meshMetrics(res.tris);
+        const bad = m.degenerateTris + m.directedEdgesWithoutReverse + m.directedEdgeDuplicates + m.edgesWithMoreThan2Faces + m.nonManifoldVertices + m.topFacesOnFloor;
+        const empty = m.tris === 0;
+        const watertight = bad === 0 && (empty || m.signedVolume > 0);
+        matrix.push({ label: `${holes ? 'holes' : 'solid'} base=${baseMm} sink=${sink} ${name}`, baseMm, watertight, empty, m });
+      }
+    }
+  }
+}
+// base=0: a closed solid needs the relief to touch the floor only along its outline; where it touches the floor inside the
+// outline (a 0-height vertex or edge between raised parts) the solid pinches to zero thickness. That needs an owner decision
+// (task HM-B), so base=0 rows are reported here and not asserted.
+const asserted = matrix.filter((r) => r.baseMm > 0);
+const failing = asserted.filter((r) => !r.watertight);
+for (const r of failing) console.log('NOT WATERTIGHT', r.label, JSON.stringify(r.m));
+for (const r of matrix.filter((x) => x.baseMm === 0)) console.log(`base=0 (owner decision pending) ${r.watertight ? 'watertight' : 'NOT watertight'}: ${r.label} ${JSON.stringify(r.m)}`);
+ok(failing.length === 0, `watertight solid STL for every base>0 combination (${asserted.length - failing.length}/${asserted.length})`);
+ok(asserted.filter((r) => r.empty).every((r) => r.label.includes('holes') && /flat|allZero/.test(r.label)), 'only an all-zero relief with holes gives an empty mesh');
+
+// Top surface unchanged: the first 2*(W-1)*(H-1) triangles are the grid top at z = base + data * depth.
+{
+  const res = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 2, cutoff: 0.2, smooth: 1 });
+  const t = res.tris, gw = res.W, gh = res.H, d = res.data;
+  const X = (i) => (i / (gw - 1)) * 80, Y = (j) => ((gh - 1 - j) / (gh - 1)) * res.heightMm, Z = (i, j) => 2 + d[j * gw + i] * 10;
+  let same = true, o = 0;
+  for (let j = 0; j < gh - 1 && same; j++) {
+    for (let i = 0; i < gw - 1 && same; i++) {
+      const want = [X(i), Y(j), Z(i, j), X(i), Y(j + 1), Z(i, j + 1), X(i + 1), Y(j + 1), Z(i + 1, j + 1),
+        X(i), Y(j), Z(i, j), X(i + 1), Y(j + 1), Z(i + 1, j + 1), X(i + 1), Y(j), Z(i + 1, j)];
+      for (let k = 0; k < 18; k++) if (Math.abs(t[o + k] - want[k]) > 1e-4) same = false;
+      o += 18;
+    }
+  }
+  let mnZ = Infinity, mxX = -Infinity, mxY = -Infinity;
+  for (let k = 0; k < t.length; k += 3) { mnZ = Math.min(mnZ, t[k + 2]); mxX = Math.max(mxX, t[k]); mxY = Math.max(mxY, t[k + 1]); }
+  ok(same && Math.abs(mnZ) < 1e-6 && Math.abs(mxX - 80) < 1e-4 && Math.abs(mxY - 60) < 1e-4, 'solid top surface is the unchanged height grid on an 80 x 60 mm footprint with the back at z = 0');
+}
+
 const step = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 3, solid: true, maxSide: 16, label: 'test-mitten' });
 ok(step.startsWith('ISO-10303-21;') && step.trimEnd().endsWith('END-ISO-10303-21;'), 'valid STEP envelope');
 ok(step.includes('MANIFOLD_SOLID_BREP(') && step.includes('CLOSED_SHELL('), 'solid STEP builds MANIFOLD_SOLID_BREP + CLOSED_SHELL');
