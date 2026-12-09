@@ -76,18 +76,21 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, smooth = 0, inve
 }
 
 /**
- * Convert processed heightmap grid [0..1] into a watertight Float32Array triangle mesh (9 floats/tri).
- * Top surface has z in [0..depthMm] (y flipped so image top = +Y), with a flat base at z = 0 and closed side walls.
+ * Convert processed heightmap grid [0..1] into a Float32Array triangle mesh (9 floats/tri).
+ * When `solid` is true (default), emits top surface (`z` in `[baseMm..baseMm+depthMm]`), flat back at `z = 0`, and closed side walls.
+ * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
-export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, cutoff = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, cutoff = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
   const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, smooth, invert, mask, maxSide });
   const wMm = Math.max(1, Number(widthMm) || 120);
   const hMm = wMm * (srcH / srcW);
   const zMm = Math.max(0.5, Number(depthMm) || 12);
+  const isSolid = solid !== false;
+  const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0;
 
   const topTris = (W - 1) * (H - 1) * 2;
-  const sideTris = 2 * ((W - 1) * 2 + (H - 1) * 2);
-  const botTris = 2;
+  const sideTris = isSolid ? 2 * ((W - 1) * 2 + (H - 1) * 2) : 0;
+  const botTris = isSolid ? 2 : 0;
   const tris = new Float32Array((topTris + sideTris + botTris) * 9);
   let ptr = 0;
   const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
@@ -97,7 +100,7 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
   };
   const px = (i) => (i / (W - 1)) * wMm;
   const py = (j) => ((H - 1 - j) / (H - 1)) * hMm;
-  const pz = (i, j) => data[j * W + i] * zMm;
+  const pz = (i, j) => bMm + data[j * W + i] * zMm;
 
   for (let j = 0; j < H - 1; j++) {
     const y0 = py(j), y1 = py(j + 1);
@@ -108,29 +111,31 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
       push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
     }
   }
-  push(0, 0, 0, wMm, hMm, 0, 0, hMm, 0);
-  push(0, 0, 0, wMm, 0, 0, wMm, hMm, 0);
+  if (isSolid) {
+    push(0, 0, 0, wMm, hMm, 0, 0, hMm, 0);
+    push(0, 0, 0, wMm, 0, 0, wMm, hMm, 0);
 
-  for (let i = 0; i < W - 1; i++) {
-    const x0 = px(i), x1 = px(i + 1);
-    const zt0 = pz(i, 0), zt1 = pz(i + 1, 0);
-    push(x0, hMm, 0, x0, hMm, zt0, x1, hMm, zt1);
-    push(x0, hMm, 0, x1, hMm, zt1, x1, hMm, 0);
-    const zb0 = pz(i, H - 1), zb1 = pz(i + 1, H - 1);
-    push(x0, 0, 0, x1, 0, zb1, x0, 0, zb0);
-    push(x0, 0, 0, x1, 0, 0, x1, 0, zb1);
-  }
-  for (let j = 0; j < H - 1; j++) {
-    const y0 = py(j), y1 = py(j + 1);
-    const zl0 = pz(0, j), zl1 = pz(0, j + 1);
-    push(0, y0, 0, 0, y1, zl1, 0, y0, zl0);
-    push(0, y0, 0, 0, y1, 0, 0, y1, zl1);
-    const zr0 = pz(W - 1, j), zr1 = pz(W - 1, j + 1);
-    push(wMm, y0, 0, wMm, y0, zr0, wMm, y1, zr1);
-    push(wMm, y0, 0, wMm, y1, zr1, wMm, y1, 0);
+    for (let i = 0; i < W - 1; i++) {
+      const x0 = px(i), x1 = px(i + 1);
+      const zt0 = pz(i, 0), zt1 = pz(i + 1, 0);
+      push(x0, hMm, 0, x0, hMm, zt0, x1, hMm, zt1);
+      push(x0, hMm, 0, x1, hMm, zt1, x1, hMm, 0);
+      const zb0 = pz(i, H - 1), zb1 = pz(i + 1, H - 1);
+      push(x0, 0, 0, x1, 0, zb1, x0, 0, zb0);
+      push(x0, 0, 0, x1, 0, 0, x1, 0, zb1);
+    }
+    for (let j = 0; j < H - 1; j++) {
+      const y0 = py(j), y1 = py(j + 1);
+      const zl0 = pz(0, j), zl1 = pz(0, j + 1);
+      push(0, y0, 0, 0, y1, zl1, 0, y0, zl0);
+      push(0, y0, 0, 0, y1, 0, 0, y1, zl1);
+      const zr0 = pz(W - 1, j), zr1 = pz(W - 1, j + 1);
+      push(wMm, y0, 0, wMm, y0, zr0, wMm, y1, zr1);
+      push(wMm, y0, 0, wMm, y1, zr1, wMm, y1, 0);
+    }
   }
 
-  return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, W, H, data };
+  return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
 }
 
 /**

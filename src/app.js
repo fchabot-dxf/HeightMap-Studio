@@ -21,6 +21,7 @@ const editGroup = $('edit-group');
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
 const cutEl = $('in-cut'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
+const stlModeEl = $('in-stl-mode'), baseEl = $('in-base');
 const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
@@ -57,12 +58,14 @@ function setPhotoFromBitmap(bmp) {
 const per = () => (unitEl.value === 'in' ? 25.4 : 1);
 const widthMm = () => Math.max(1, (Number(widthEl.value) || 0) * per() || 120);
 const depthMm = () => Math.max(0.5, (Number(depthEl.value) || 0) * per() || 12);
+const baseMm = () => Math.max(0, (Number(baseEl.value) || 0) * per());
 
 unitEl.addEventListener('change', () => {
   const prev = unitEl.value === 'in' ? 1 : 25.4;
   const next = per();
   widthEl.value = Number(((Number(widthEl.value) * prev) / next).toFixed(2));
   depthEl.value = Number(((Number(depthEl.value) * prev) / next).toFixed(2));
+  baseEl.value = Number(((Number(baseEl.value) * prev) / next).toFixed(2));
   renderAll();
 });
 
@@ -218,9 +221,11 @@ async function render3dPreview() {
     tick();
     threeState = { THREE, mesh, camera, controls };
   }
-  const { tris, widthMm: w, heightMm: h, depthMm: d } = heightmapToMesh(raw, srcW, srcH, {
+  const { tris, widthMm: w, heightMm: h, totalDepthMm: d } = heightmapToMesh(raw, srcW, srcH, {
     widthMm: widthMm(),
     depthMm: depthMm(),
+    baseMm: baseMm(),
+    solid: stlModeEl.value === 'solid',
     cutoff: Number(cutEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
@@ -255,6 +260,7 @@ function renderAll() {
   valBrush.textContent = `${brushEl.value} px`;
   valHard.textContent = `${hardEl.value}%`;
   valOp.textContent = `${opEl.value}%`;
+  baseEl.disabled = stlModeEl.value !== 'solid';
   undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
@@ -263,9 +269,10 @@ function renderAll() {
   }
 }
 
-for (const el of [widthEl, depthEl, resEl, cutEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
   el.addEventListener('input', renderAll);
 }
+stlModeEl.addEventListener('change', renderAll);
 
 for (const btn of viewSwitch.querySelectorAll('button')) {
   btn.addEventListener('click', () => {
@@ -481,7 +488,7 @@ $('btn-stl').addEventListener('click', () => {
   const pxPerMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
   const wMm = widthMm(), dMm = depthMm();
   const { tris } = heightmapToMesh(raw, srcW, srcH, {
-    widthMm: wMm, depthMm: dMm,
+    widthMm: wMm, depthMm: dMm, baseMm: baseMm(), solid: stlModeEl.value === 'solid',
     cutoff: Number(cutEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
   });

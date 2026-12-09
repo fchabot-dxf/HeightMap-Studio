@@ -152,6 +152,15 @@
             <button type="button" id="btn-restore" style="min-height:32px;font-size:12px">Reset Edits</button>
           </div>
           <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
+          <div class="row2">
+            <label class="fld"><span>STL Geometry</span>
+              <select id="in-stl-mode">
+                <option value="solid">Solid (Flat back + walls)</option>
+                <option value="surface">Surface only</option>
+              </select>
+            </label>
+            <label class="fld"><span>Base (back)</span><input type="number" id="in-base" step="any" min="0" value="0"></label>
+          </div>
           <div class="exports">
             <button type="button" class="primary" id="btn-stl">Download STL</button>
             <button type="button" id="btn-png">Download Heightmap PNG</button>

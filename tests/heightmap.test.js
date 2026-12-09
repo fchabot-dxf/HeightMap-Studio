@@ -35,6 +35,18 @@ const view = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
 const triCount = view.getUint32(80, true);
 ok(triCount === tris.length / 9 && stl.byteLength === 84 + triCount * 50, `valid binary STL (${triCount} tris, ${stl.byteLength} bytes)`);
 
+const surf = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, solid: false, baseMm: 5 });
+ok(surf.tris.length / 9 === (surf.W - 1) * (surf.H - 1) * 2, 'surface-only emits only top triangles without sidewalls/back');
+ok(surf.baseMm === 0, 'surface-only ignores baseMm');
+
+const slab = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, solid: true, baseMm: 4 });
+let minZ = Infinity, maxZ = -Infinity;
+for (let i = 2; i < slab.tris.length; i += 3) {
+  if (slab.tris[i] < minZ) minZ = slab.tris[i];
+  if (slab.tris[i] > maxZ) maxZ = slab.tris[i];
+}
+ok(Math.abs(minZ) < 1e-6 && Math.abs(maxZ - 14) < 1e-4, 'solid slab spans z=0 flat back up to baseMm + depthMm');
+
 // Brush tools: paint, burn, blur, erase, restore
 const bRaw = new Float32Array(20 * 20).fill(0.5);
 const bMask = new Uint8Array(20 * 20).fill(1);
