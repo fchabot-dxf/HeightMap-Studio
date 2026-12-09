@@ -23,9 +23,9 @@ const cropGroup = $('crop-group');
 const editGroup = $('edit-group');
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
-const cutEl = $('in-cut'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
+const cutEl = $('in-cut'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const stlModeEl = $('in-stl-mode'), baseEl = $('in-base');
-const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
+const valRes = $('val-res'), valCut = $('val-cut'), valSink = $('val-sink'), valSmooth = $('val-smooth');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
 const undoBtn = $('btn-undo'), redoBtn = $('btn-redo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
@@ -202,6 +202,7 @@ function currentProcessed(sideOverride = null) {
   const maxSide = sideOverride || gridSideForWidth(widthMm(), srcW, srcH, pxMm, maxCap);
   return processDepthGrid(raw, srcW, srcH, {
     cutoff: Number(cutEl.value) / 100,
+    sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
     mask,
@@ -288,6 +289,7 @@ async function render3dPreview() {
     baseMm: baseMm(),
     solid: stlModeEl.value === 'solid',
     cutoff: Number(cutEl.value) / 100,
+    sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
     mask,
@@ -318,6 +320,7 @@ function renderAll() {
   }
   $('val-depth').textContent = `${Number(depthEl.value).toFixed(unitEl.value === 'in' ? 2 : 1)} ${unitEl.value}`;
   valCut.textContent = `${cutEl.value}%`;
+  valSink.textContent = `${sinkEl.value}%`;
   valSmooth.textContent = `${smoothEl.value}`;
   valBrush.textContent = `${brushEl.value} px`;
   valHard.textContent = `${hardEl.value}%`;
@@ -334,7 +337,7 @@ function renderAll() {
   }
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
   el.addEventListener('input', renderAll);
 }
 stlModeEl.addEventListener('change', renderAll);
@@ -627,7 +630,7 @@ $('btn-stl').addEventListener('click', () => {
   const wMm = widthMm(), dMm = depthMm();
   const { tris } = heightmapToMesh(raw, srcW, srcH, {
     widthMm: wMm, depthMm: dMm, baseMm: baseMm(), solid: stlModeEl.value === 'solid',
-    cutoff: Number(cutEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
+    cutoff: Number(cutEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
   });
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);
@@ -637,7 +640,7 @@ $('btn-step').addEventListener('click', () => {
   if (!raw) return;
   const stepText = heightmapToStep(raw, srcW, srcH, {
     widthMm: widthMm(), depthMm: depthMm(), baseMm: baseMm(), solid: stlModeEl.value === 'solid',
-    cutoff: Number(cutEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
+    cutoff: Number(cutEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: 64, label: fileName,
   });
   downloadBlob(new Blob([stepText], { type: 'application/step' }), `${fileName}-relief.step`);
@@ -840,7 +843,7 @@ async function serializeProject(id, name) {
     origMask: origMask ? new Uint8Array(origMask) : null,
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
-      res: resEl.value, cut: cutEl.value, smooth: smoothEl.value, invert: invertEl.checked,
+      res: resEl.value, cut: cutEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
       stlMode: stlModeEl.value, model: $('in-model') ? $('in-model').value : 'auto',
     },
   };
@@ -872,6 +875,7 @@ async function restoreProject(rec) {
   if (s.base != null) baseEl.value = s.base;
   if (s.res) resEl.value = s.res;
   if (s.cut != null) cutEl.value = s.cut;
+  if (s.sink != null) sinkEl.value = s.sink;
   if (s.smooth != null) smoothEl.value = s.smooth;
   invertEl.checked = !!s.invert;
   if (s.stlMode) stlModeEl.value = s.stlMode;
@@ -887,7 +891,7 @@ function scheduleAutosave() {
   }, 1000);
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, smoothEl, invertEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, sinkEl, smoothEl, invertEl]) {
   el.addEventListener('change', scheduleAutosave);
 }
 

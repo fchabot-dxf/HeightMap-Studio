@@ -23,6 +23,9 @@ const proc = processDepthGrid(raw, W, H, { cutoff: 0.2, smooth: 1 });
 ok(proc.data[0] === 0, 'cutoff clears background');
 ok(proc.data[Math.floor(H / 2) * W + Math.floor(W / 2)] > 0.8, 'center dome preserved');
 
+const sunk = processDepthGrid(raw, W, H, { cutoff: 0, sink: 0.3, smooth: 0 });
+ok(sunk.data[0] === 0 && Math.abs(sunk.data[Math.floor(H / 2) * W + Math.floor(W / 2)] - 0.7) < 0.02, 'sink cuts from bottom without rescaling peak back to 1');
+
 const mask = new Uint8Array(W * H);
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) mask[y * W + x] = (x >= 10 && x <= 30 && y >= 5 && y <= 25) ? 1 : 0;
 const masked = processDepthGrid(raw, W, H, { cutoff: 0, smooth: 1, invert: true, mask });

@@ -12,8 +12,8 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
   return Math.max(MIN_GRID_SIDE, Math.min(Math.max(MIN_GRID_SIDE, maxCap), target));
 }
 
-/** Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95], and separable box blur `smooth` (0..4). */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+/** Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales), sink [0..0.95] (cuts from bottom without rescaling), and separable box blur `smooth` (0..4). */
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
@@ -66,11 +66,13 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, smooth = 0, inve
   }
   const span = mx - mn > 1e-6 ? mx - mn : 1;
   const cut = Math.max(0, Math.min(0.95, Number(cutoff) || 0));
+  const sk = Math.max(0, Math.min(0.95, Number(sink) || 0));
   const denom = 1 - cut;
   for (let i = 0; i < grid.length; i++) {
     if (outMask && !outMask[i]) { grid[i] = 0; continue; }
     const n = (grid[i] - mn) / span;
-    grid[i] = n <= cut ? 0 : (n - cut) / denom;
+    const afterCut = n <= cut ? 0 : (n - cut) / denom;
+    grid[i] = afterCut <= sk ? 0 : afterCut - sk;
   }
   return { W, H, data: grid, mask: outMask };
 }
@@ -80,8 +82,8 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, smooth = 0, inve
  * When `solid` is true (default), emits top surface (`z` in `[baseMm..baseMm+depthMm]`), flat back at `z = 0`, and closed side walls.
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
-export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, cutoff = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
-  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, smooth, invert, mask, maxSide });
+export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, cutoff = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, sink, smooth, invert, mask, maxSide });
   const wMm = Math.max(1, Number(widthMm) || 120);
   const hMm = wMm * (srcH / srcW);
   const zMm = Math.max(0.5, Number(depthMm) || 12);
@@ -372,13 +374,14 @@ export function heightmapToStep(raw, srcW, srcH, {
   baseMm = 0,
   solid = true,
   cutoff = 0,
+  sink = 0,
   smooth = 0,
   invert = false,
   mask = null,
   maxSide = 64,
   label = 'HeightMapRelief',
 } = {}) {
-  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)) });
+  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, sink, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)) });
   const wMm = Math.max(1, Number(widthMm) || 120);
   const hMm = wMm * (srcH / srcW);
   const zMm = Math.max(0.5, Number(depthMm) || 12);
