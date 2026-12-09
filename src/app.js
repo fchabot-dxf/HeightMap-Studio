@@ -229,7 +229,7 @@ for (const btn of viewSwitch.querySelectorAll('button')) {
 $('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
 $('btn-back-crop').addEventListener('click', () => setStage('crop'));
 
-$('btn-analyze').addEventListener('click', async () => {
+async function runImageOp(op) {
   if (!srcBitmap) return;
   setStage('loading');
   const sx = Math.round(crop.x0 * srcBitmap.width);
@@ -238,7 +238,7 @@ $('btn-analyze').addEventListener('click', async () => {
   const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * srcBitmap.height));
   const cropped = await createImageBitmap(srcBitmap, sx, sy, sw, sh);
   const id = ++jobSeq;
-  const onMsg = (ev) => {
+  const onMsg = async (ev) => {
     const m = ev.data || {};
     if (m.id !== id) return;
     if (m.deviceLabel && m.backend && m.modelLabel) {
@@ -249,9 +249,16 @@ $('btn-analyze').addEventListener('click', async () => {
         progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${m.progress}%`;
         progBar.style.width = `${m.progress}%`;
       } else if (m.phase === 'infer') {
-        progMsg.textContent = `Analyzing image (${m.backend})…`;
+        progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})…`;
         progBar.style.width = '100%';
       }
+    } else if (m.type === 'image-done') {
+      worker.removeEventListener('message', onMsg);
+      const imgData = new ImageData(m.rgba, m.w, m.h);
+      if (srcBitmap && srcBitmap.close) srcBitmap.close();
+      srcBitmap = await createImageBitmap(imgData);
+      crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+      setStage('crop');
     } else if (m.type === 'done') {
       worker.removeEventListener('message', onMsg);
       raw = m.data; mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null; srcW = m.W; srcH = m.H;
@@ -263,8 +270,12 @@ $('btn-analyze').addEventListener('click', async () => {
     }
   };
   worker.addEventListener('message', onMsg);
-  worker.postMessage({ id, bitmap: cropped }, [cropped]);
-});
+  worker.postMessage({ id, op, bitmap: cropped }, [cropped]);
+}
+
+$('btn-rmbg').addEventListener('click', () => runImageOp('remove-bg'));
+$('btn-upscale').addEventListener('click', () => runImageOp('upscale'));
+$('btn-analyze').addEventListener('click', () => runImageOp('depth'));
 
 const normPt = (ev) => {
   const r = canvas2d.getBoundingClientRect();

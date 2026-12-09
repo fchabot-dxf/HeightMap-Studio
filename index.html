@@ -86,7 +86,11 @@
       </div>
       <aside>
         <div class="group" id="crop-group" hidden>
-          <div style="font-size:13px;color:var(--muted)">Drag corners on the photo to crop your subject before running AI depth.</div>
+          <div style="font-size:13px;color:var(--muted)">Drag corners on the photo to crop, or run AI cleanup before depth analysis.</div>
+          <div class="row2">
+            <button type="button" id="btn-rmbg">Remove BG</button>
+            <button type="button" id="btn-upscale">Upscale 2x</button>
+          </div>
           <div class="row2">
             <button type="button" id="btn-reset-crop">Reset Crop</button>
             <button type="button" class="primary" id="btn-analyze">Analyze Depth</button>
