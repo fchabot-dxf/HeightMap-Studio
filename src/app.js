@@ -26,7 +26,7 @@ const stlModeEl = $('in-stl-mode'), baseEl = $('in-base');
 const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
-const undoBtn = $('btn-undo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
+const undoBtn = $('btn-undo'), redoBtn = $('btn-redo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
 $('brush-slot').appendChild(brushGroup);
 
 resEl.max = String(maxPxPerMm);
@@ -41,8 +41,8 @@ let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let brushMode = 'off', painting = false, lastPaintPt = null, drag = null;
-const undoStack = [];
-const photoUndoStack = [];
+const undoStack = [], redoStack = [];
+const photoUndoStack = [], photoRedoStack = [];
 let threeState = null;
 let threePromise = null;
 
@@ -55,6 +55,7 @@ function setPhotoFromBitmap(bmp) {
   photoRgba = ctx.getImageData(0, 0, photoW, photoH).data;
   origPhotoRgba = new Uint8ClampedArray(photoRgba);
   photoUndoStack.length = 0;
+  photoRedoStack.length = 0;
 }
 
 const per = () => (unitEl.value === 'in' ? 25.4 : 1);
@@ -299,6 +300,7 @@ function renderAll() {
   valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
   baseEl.disabled = stlModeEl.value !== 'solid';
   undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
+  redoBtn.disabled = stageMode === 'crop' ? photoRedoStack.length === 0 : redoStack.length === 0;
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
     if (viewMode === '2d' || viewMode === 'split') render2dPreview();
@@ -364,6 +366,7 @@ async function runImageOp(op) {
       raw = m.data; origRaw = new Float32Array(m.data);
       mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
       undoStack.length = 0;
+      redoStack.length = 0;
       srcW = m.W; srcH = m.H;
       if (m.hasAlpha) cutEl.value = '0';
       setStage('preview');
@@ -390,13 +393,17 @@ const pushUndo = () => {
   if (stageMode === 'crop' && photoRgba) {
     photoUndoStack.push(new Uint8ClampedArray(photoRgba));
     if (photoUndoStack.length > 15) photoUndoStack.shift();
+    photoRedoStack.length = 0;
     undoBtn.disabled = false;
+    redoBtn.disabled = true;
     return;
   }
   if (!raw) return;
   undoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
   if (undoStack.length > 15) undoStack.shift();
+  redoStack.length = 0;
   undoBtn.disabled = false;
+  redoBtn.disabled = true;
 };
 
 const paintStrokeTo = (ev) => {
@@ -439,18 +446,45 @@ for (const btn of brushToolsEl.querySelectorAll('button')) {
   });
 }
 
-undoBtn.addEventListener('click', () => {
+const doUndo = () => {
   if (stageMode === 'crop') {
     const prev = photoUndoStack.pop();
-    if (!prev) return;
+    if (!prev || !photoRgba) return;
+    photoRedoStack.push(new Uint8ClampedArray(photoRgba));
     photoRgba = prev;
     renderAll();
     return;
   }
   const prev = undoStack.pop();
-  if (!prev) return;
+  if (!prev || !raw) return;
+  redoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
   raw = prev.raw; mask = prev.mask;
   renderAll();
+};
+
+const doRedo = () => {
+  if (stageMode === 'crop') {
+    const next = photoRedoStack.pop();
+    if (!next || !photoRgba) return;
+    photoUndoStack.push(new Uint8ClampedArray(photoRgba));
+    photoRgba = next;
+    renderAll();
+    return;
+  }
+  const next = redoStack.pop();
+  if (!next || !raw) return;
+  undoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
+  raw = next.raw; mask = next.mask;
+  renderAll();
+};
+
+undoBtn.addEventListener('click', doUndo);
+redoBtn.addEventListener('click', doRedo);
+window.addEventListener('keydown', (ev) => {
+  if (!(ev.ctrlKey || ev.metaKey) || ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT') return;
+  const k = ev.key.toLowerCase();
+  if (k === 'z' && !ev.shiftKey) { ev.preventDefault(); doUndo(); }
+  else if (k === 'y' || (k === 'z' && ev.shiftKey)) { ev.preventDefault(); doRedo(); }
 });
 
 $('btn-restore').addEventListener('click', () => {
