@@ -64,7 +64,10 @@
     @media (max-width: 780px) {
       main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
       aside { border-left: 0; border-top: 1px solid var(--border); max-height: 46dvh; }
+      header { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
       header h1 { font-size: 14px; }
+      header button { padding: 6px 10px; min-height: 34px; font-size: 13px; }
+      .badge { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
       .desktop-only { display: none; }
     }
   </style>

@@ -72,7 +72,7 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, smooth = 0, inve
     const n = (grid[i] - mn) / span;
     grid[i] = n <= cut ? 0 : (n - cut) / denom;
   }
-  return { W, H, data: grid };
+  return { W, H, data: grid, mask: outMask };
 }
 
 /**

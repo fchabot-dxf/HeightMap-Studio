@@ -169,14 +169,16 @@ function currentProcessed(sideOverride = null) {
 
 function render2dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
-  const { W, H, data } = currentProcessed(320);
+  const { W, H, data, mask: outMask } = currentProcessed(320);
   canvas2d.width = W; canvas2d.height = H;
   const ctx = canvas2d.getContext('2d');
   const img = ctx.createImageData(W, H);
   for (let i = 0; i < data.length; i++) {
     const v = data[i], p = i * 4;
-    if (v <= 0) {
+    if (outMask && !outMask[i]) {
       img.data[p] = 0; img.data[p + 1] = 0; img.data[p + 2] = 0; img.data[p + 3] = 0;
+    } else if (v <= 0) {
+      img.data[p] = 12; img.data[p + 1] = 12; img.data[p + 2] = 16; img.data[p + 3] = 255;
     } else {
       const g = Math.round(35 + v * 220);
       img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = 255;
