@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -95,5 +95,30 @@ for (let y = 0; y < 10; y++) {
 const erasedCount = applyMagicErase(mRgba, 10, 10, 0, 0, 15);
 ok(erasedCount === 100 - 16, `magic erase clears connected background (${erasedCount})`);
 ok(mRgba[(5 * 10 + 5) * 4 + 3] === 255 && mRgba[3] === 0, 'magic erase preserves foreground island');
+
+// Photometric stereo: synthetic hemisphere lit from Left/Right/Top/Bottom reconstructs center peak > edges
+const psW = 32, psH = 32, s2 = Math.SQRT1_2;
+const lights = [[-s2, 0, s2], [s2, 0, s2], [0, s2, s2], [0, -s2, s2]];
+const psFrames = lights.map(([lx, ly, lz]) => {
+  const buf = new Uint8ClampedArray(psW * psH * 4);
+  for (let y = 0; y < psH; y++) {
+    for (let x = 0; x < psW; x++) {
+      const dx = (x - psW / 2) / 10, dy = (psH / 2 - y) / 10; // +dy is top
+      const r2 = dx * dx + dy * dy;
+      let nx = 0, ny = 0, nz = 1;
+      if (r2 < 0.85) {
+        nz = Math.sqrt(1 - r2);
+        nx = dx; ny = dy;
+      }
+      const shade = Math.max(0.05, nx * lx + ny * ly + nz * lz);
+      const val = Math.round(Math.min(255, shade * 220));
+      const p = (y * psW + x) * 4;
+      buf[p] = val; buf[p + 1] = val; buf[p + 2] = val; buf[p + 3] = 255;
+    }
+  }
+  return buf;
+});
+const psRes = photometricStereoDepth(psFrames, psW, psH, 45);
+ok(psRes.data[16 * psW + 16] > psRes.data[0] + 0.5, 'photometric stereo reconstructs center hemisphere peak above flat edge');
 
 console.log(`heightmap.test.js: ${checks} checks passed`);

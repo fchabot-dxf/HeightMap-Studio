@@ -63,6 +63,22 @@
     .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
     .view-switch button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 10px; }
     .exports { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .modal-bg { position: fixed; inset: 0; z-index: 50; background: rgba(6,9,15,0.8); display: flex; align-items: center; justify-content: center; padding: 14px; }
+    .modal-bg[hidden] { display: none; }
+    .modal { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; max-height: 92dvh; overflow-y: auto; }
+    .ps-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .ps-slot { background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+    .ps-slot img { width: 100%; height: 78px; object-fit: cover; border-radius: 6px; background: #0b0e14; }
+    .ps-slot .row2 { width: 100%; gap: 4px; }
+    .ps-slot button { min-height: 30px; padding: 4px 6px; font-size: 12px; }
+    .proj-list { display: flex; flex-direction: column; gap: 8px; }
+    .proj-item { display: flex; align-items: center; gap: 10px; background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+    .proj-item img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; background: #0b0e14; flex-shrink: 0; }
+    .proj-meta { flex: 1; min-width: 0; }
+    .proj-meta b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .proj-meta span { font-size: 11px; color: var(--muted); }
+    .proj-btns { display: flex; gap: 4px; }
+    .proj-btns button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
     @media (max-width: 780px) {
       main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
       aside { border-left: 0; border-top: 1px solid var(--border); max-height: 46dvh; }
@@ -87,6 +103,7 @@
         </div>
         <button type="button" id="btn-back-crop" hidden>Edit Photo</button>
         <button type="button" class="primary" id="btn-analyze" hidden>Analyze</button>
+        <button type="button" id="btn-projects">Projects</button>
         <button type="button" id="btn-camera">Camera</button>
         <button type="button" class="primary" id="btn-upload">Open Photo</button>
         <input type="file" id="file-input" accept="image/*" hidden>
@@ -101,6 +118,7 @@
             <button type="button" class="primary" id="btn-upload-empty">Choose Photo</button>
             <button type="button" id="btn-camera-empty">Camera</button>
           </div>
+          <button type="button" id="btn-ps-empty" style="width:100%">Photometric (4 Lights)</button>
         </div>
         <canvas id="view-2d" hidden></canvas>
         <div id="view-3d" hidden></div>
@@ -125,7 +143,10 @@
                 <option value="large">Large (Highest Detail)</option>
               </select>
             </label>
-            <button type="button" id="btn-reset-crop">Reset Crop</button>
+            <div class="row2">
+              <button type="button" id="btn-reset-crop">Reset Crop</button>
+              <button type="button" id="btn-ps-open">Photometric 4-Shot</button>
+            </div>
           </div>
         </div>
         <div class="group" id="brush-slot"></div>
@@ -205,6 +226,36 @@
         </div>
       </aside>
     </main>
+  </div>
+  <div class="modal-bg" id="ps-modal" hidden>
+    <div class="modal">
+      <div class="lbl-top" style="align-items:center">
+        <b>Photometric Stereo (4 Lights)</b>
+        <button type="button" id="btn-ps-close" style="min-height:30px;padding:4px 10px;font-size:12px">Close</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted)">Keep the phone steady and capture 4 shots moving your light to Left, Right, Top, and Bottom.</div>
+      <div class="ps-grid" id="ps-grid"></div>
+      <label class="fld">
+        <span class="lbl-top"><span>Light Angle</span><span id="val-ps-el">45°</span></span>
+        <input type="range" id="in-ps-el" min="25" max="65" value="45">
+      </label>
+      <button type="button" class="primary" id="btn-ps-build" disabled>Build Heightmap (0/4)</button>
+      <input type="file" id="ps-file-in" accept="image/*" hidden>
+      <input type="file" id="ps-cam-in" accept="image/*" capture="environment" hidden>
+    </div>
+  </div>
+  <div class="modal-bg" id="proj-modal" hidden>
+    <div class="modal">
+      <div class="lbl-top" style="align-items:center">
+        <b>Saved Projects</b>
+        <button type="button" id="btn-proj-close" style="min-height:30px;padding:4px 10px;font-size:12px">Close</button>
+      </div>
+      <div style="display:flex;gap:6px">
+        <input type="text" id="in-proj-name" placeholder="Project name" style="flex:1;height:38px;border-radius:8px;border:1px solid var(--border);background:var(--field);color:var(--text);padding:0 10px">
+        <button type="button" class="primary" id="btn-proj-save">Save</button>
+      </div>
+      <div class="proj-list" id="proj-list"></div>
+    </div>
   </div>
   <script type="module" src="./src/app.js"></script>
 </body>

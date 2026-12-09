@@ -1,5 +1,6 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
@@ -147,6 +148,7 @@ function setStage(next) {
   }
   syncViewVisibility();
   renderAll();
+  if (next === 'crop' || next === 'preview') scheduleAutosave();
 }
 
 function renderCrop() {
@@ -604,3 +606,229 @@ $('btn-png').addEventListener('click', () => {
   ctx.putImageData(img, 0, 0);
   c.toBlob((blob) => { if (blob) downloadBlob(blob, `${fileName}-heightmap.png`); }, 'image/png');
 });
+
+// Photometric Stereo (4-Light) capture modal
+const psModal = $('ps-modal'), psGrid = $('ps-grid'), psBuildBtn = $('btn-ps-build');
+const psFileIn = $('ps-file-in'), psCamIn = $('ps-cam-in'), psElSlider = $('in-ps-el'), psElVal = $('val-ps-el');
+const psLabels = ['Left Light', 'Right Light', 'Top Light', 'Bottom Light'];
+const psFrames = [null, null, null, null];
+let psActiveIdx = 0;
+
+function renderPsSlots() {
+  psGrid.innerHTML = '';
+  let count = 0;
+  for (let i = 0; i < 4; i++) {
+    if (psFrames[i]) count++;
+    const slot = document.createElement('div');
+    slot.className = 'ps-slot';
+    const title = document.createElement('div');
+    title.style.fontSize = '12px';
+    title.textContent = psLabels[i];
+    const img = document.createElement('img');
+    if (psFrames[i]) img.src = psFrames[i].url;
+    const row = document.createElement('div');
+    row.className = 'row2';
+    const bCam = document.createElement('button');
+    bCam.type = 'button'; bCam.textContent = 'Camera';
+    bCam.onclick = () => { psActiveIdx = i; psCamIn.click(); };
+    const bFile = document.createElement('button');
+    bFile.type = 'button'; bFile.textContent = 'File';
+    bFile.onclick = () => { psActiveIdx = i; psFileIn.click(); };
+    row.append(bCam, bFile);
+    slot.append(title, img, row);
+    psGrid.appendChild(slot);
+  }
+  psBuildBtn.disabled = count < 4;
+  psBuildBtn.textContent = count < 4 ? `Build Heightmap (${count}/4)` : 'Build Heightmap';
+}
+
+const onPsPick = async (input) => {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (!f) return;
+  if (psFrames[psActiveIdx]?.url) URL.revokeObjectURL(psFrames[psActiveIdx].url);
+  if (psFrames[psActiveIdx]?.bmp?.close) psFrames[psActiveIdx].bmp.close();
+  const bmp = await createImageBitmap(f);
+  psFrames[psActiveIdx] = { bmp, url: URL.createObjectURL(f) };
+  renderPsSlots();
+};
+
+psFileIn.addEventListener('change', () => onPsPick(psFileIn));
+psCamIn.addEventListener('change', () => onPsPick(psCamIn));
+psElSlider.addEventListener('input', () => { psElVal.textContent = `${psElSlider.value}°`; });
+
+for (const b of [$('btn-ps-empty'), $('btn-ps-open')]) {
+  b.addEventListener('click', () => { renderPsSlots(); psModal.hidden = false; });
+}
+$('btn-ps-close').addEventListener('click', () => { psModal.hidden = true; });
+
+psBuildBtn.addEventListener('click', () => {
+  if (psFrames.some((x) => !x)) return;
+  const ref = psFrames[0].bmp;
+  const scale = Math.min(1, 512 / Math.max(ref.width, ref.height));
+  const W = Math.max(32, Math.round(ref.width * scale));
+  const H = Math.max(32, Math.round(ref.height * scale));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const rgbaList = psFrames.map(({ bmp }) => {
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(bmp, 0, 0, W, H);
+    return ctx.getImageData(0, 0, W, H).data;
+  });
+  const res = photometricStereoDepth(rgbaList, W, H, Number(psElSlider.value) || 45);
+  raw = res.data; origRaw = new Float32Array(res.data);
+  mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
+  undoStack.length = 0; redoStack.length = 0;
+  srcW = res.W; srcH = res.H;
+  fileName = 'photometric-relief';
+  badgeEl.textContent = 'Photometric · 4-Light';
+  psModal.hidden = true;
+  setStage('preview');
+});
+
+// IndexedDB project persistence & autosave
+const projModal = $('proj-modal'), projListEl = $('proj-list'), projNameIn = $('in-proj-name'), projSaveBtn = $('btn-proj-save');
+let autosaveTimer = null;
+
+async function rgbaToPngBlob(rgba, w, h, maxSide = null) {
+  const scale = maxSide ? Math.min(1, maxSide / Math.max(w, h)) : 1;
+  const tw = Math.max(1, Math.round(w * scale)), th = Math.max(1, Math.round(h * scale));
+  const src = document.createElement('canvas'); src.width = w; src.height = h;
+  src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+  const dst = document.createElement('canvas'); dst.width = tw; dst.height = th;
+  dst.getContext('2d').drawImage(src, 0, 0, tw, th);
+  return new Promise((res) => dst.toBlob(res, 'image/png'));
+}
+
+async function serializeProject(id, name) {
+  let photoBlob = null, thumbBlob = null;
+  if (photoRgba && photoW && photoH) {
+    photoBlob = await rgbaToPngBlob(photoRgba, photoW, photoH);
+    thumbBlob = await rgbaToPngBlob(photoRgba, photoW, photoH, 128);
+  } else if (raw && srcW && srcH) {
+    const c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
+    const ctx = c.getContext('2d'), img = ctx.createImageData(srcW, srcH);
+    for (let i = 0; i < raw.length; i++) {
+      const g = Math.round(raw[i] * 255), p = i * 4;
+      img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = (mask && !mask[i]) ? 0 : 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    thumbBlob = await new Promise((res) => c.toBlob(res, 'image/png'));
+  }
+  return {
+    id,
+    name: name || fileName || 'relief',
+    updatedAt: Date.now(),
+    photoBlob,
+    thumbBlob,
+    photoW, photoH,
+    crop: { ...crop },
+    srcW, srcH,
+    raw: raw ? new Float32Array(raw) : null,
+    origRaw: origRaw ? new Float32Array(origRaw) : null,
+    mask: mask ? new Uint8Array(mask) : null,
+    origMask: origMask ? new Uint8Array(origMask) : null,
+    settings: {
+      unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
+      res: resEl.value, cut: cutEl.value, smooth: smoothEl.value, invert: invertEl.checked,
+      stlMode: stlModeEl.value, model: $('in-model') ? $('in-model').value : 'auto',
+    },
+  };
+}
+
+async function restoreProject(rec) {
+  if (!rec) return;
+  fileName = rec.name || 'relief';
+  if (rec.photoBlob) {
+    setPhotoFromBitmap(await createImageBitmap(rec.photoBlob));
+  } else {
+    photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
+  }
+  crop = rec.crop || { x0: 0, y0: 0, x1: 1, y1: 1 };
+  srcW = rec.srcW || 0; srcH = rec.srcH || 0;
+  raw = rec.raw ? new Float32Array(rec.raw) : null;
+  origRaw = rec.origRaw ? new Float32Array(rec.origRaw) : null;
+  mask = rec.mask ? new Uint8Array(rec.mask) : null;
+  origMask = rec.origMask ? new Uint8Array(rec.origMask) : null;
+  undoStack.length = 0; redoStack.length = 0;
+  const s = rec.settings || {};
+  if (s.unit) unitEl.value = s.unit;
+  const isIn = unitEl.value === 'in';
+  depthEl.min = isIn ? '0.05' : '1';
+  depthEl.max = isIn ? '2' : '50';
+  depthEl.step = isIn ? '0.02' : '0.5';
+  if (s.width) widthEl.value = s.width;
+  if (s.depth) depthEl.value = s.depth;
+  if (s.base != null) baseEl.value = s.base;
+  if (s.res) resEl.value = s.res;
+  if (s.cut != null) cutEl.value = s.cut;
+  if (s.smooth != null) smoothEl.value = s.smooth;
+  invertEl.checked = !!s.invert;
+  if (s.stlMode) stlModeEl.value = s.stlMode;
+  if (s.model && $('in-model')) $('in-model').value = s.model;
+  setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));
+}
+
+function scheduleAutosave() {
+  if (!photoRgba && !raw) return;
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    serializeProject('__autosave__', fileName).then((rec) => saveProject(rec)).catch(() => {});
+  }, 1000);
+}
+
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, smoothEl, invertEl]) {
+  el.addEventListener('change', scheduleAutosave);
+}
+
+async function renderProjectList() {
+  const items = await listProjects();
+  projListEl.innerHTML = '';
+  if (!items.length) {
+    projListEl.innerHTML = '<div style="font-size:12px;color:var(--muted)">No saved projects yet.</div>';
+    return;
+  }
+  for (const it of items) {
+    const row = document.createElement('div');
+    row.className = 'proj-item';
+    const img = document.createElement('img');
+    if (it.thumbBlob) img.src = URL.createObjectURL(it.thumbBlob);
+    const meta = document.createElement('div');
+    meta.className = 'proj-meta';
+    const title = document.createElement('b'); title.textContent = it.name || 'relief';
+    const sub = document.createElement('span');
+    sub.textContent = `${new Date(it.updatedAt || Date.now()).toLocaleDateString()} · ${it.raw ? 'Analyzed' : 'Photo'}`;
+    meta.append(title, sub);
+    const btns = document.createElement('div');
+    btns.className = 'proj-btns';
+    const bLoad = document.createElement('button');
+    bLoad.type = 'button'; bLoad.className = 'primary'; bLoad.textContent = 'Load';
+    bLoad.onclick = async () => { await restoreProject(it); projModal.hidden = true; };
+    const bDel = document.createElement('button');
+    bDel.type = 'button'; bDel.textContent = 'Del';
+    bDel.onclick = async () => { await deleteProject(it.id); renderProjectList(); };
+    btns.append(bLoad, bDel);
+    row.append(img, meta, btns);
+    projListEl.appendChild(row);
+  }
+}
+
+$('btn-projects').addEventListener('click', () => {
+  projNameIn.value = fileName || 'relief';
+  projSaveBtn.disabled = !photoRgba && !raw;
+  renderProjectList();
+  projModal.hidden = false;
+});
+$('btn-proj-close').addEventListener('click', () => { projModal.hidden = true; });
+projSaveBtn.addEventListener('click', async () => {
+  if (!photoRgba && !raw) return;
+  const name = projNameIn.value.trim() || fileName || 'relief';
+  fileName = name;
+  const rec = await serializeProject(`p_${Date.now()}`, name);
+  await saveProject(rec);
+  renderProjectList();
+});
+
+getProject('__autosave__').then((rec) => {
+  if (rec && stageMode === 'empty') restoreProject(rec);
+}).catch(() => {});

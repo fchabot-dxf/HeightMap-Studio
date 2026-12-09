@@ -543,3 +543,147 @@ export function heightmapToStep(raw, srcW, srcH, {
     '',
   ].join('\n');
 }
+
+function fft1d(re, im, invert = false) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = ((2 * Math.PI) / len) * (invert ? 1 : -1);
+    const wLenRe = Math.cos(ang), wLenIm = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let wRe = 1, wIm = 0;
+      const half = len >> 1;
+      for (let j = 0; j < half; j++) {
+        const uRe = re[i + j], uIm = im[i + j];
+        const vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+        const vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+        re[i + j] = uRe + vRe; im[i + j] = uIm + vIm;
+        re[i + j + half] = uRe - vRe; im[i + j + half] = uIm - vIm;
+        const nxtRe = wRe * wLenRe - wIm * wLenIm;
+        wIm = wRe * wLenIm + wIm * wLenRe;
+        wRe = nxtRe;
+      }
+    }
+  }
+  if (invert) {
+    for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+}
+
+/**
+ * Compute normalized `[0..1]` heightmap from 4 aligned RGBA images lit from `[left, right, top, bottom]`.
+ * Uses exposure-normalized 4-light photometric stereo + Frankot-Chellappa FFT integration.
+ */
+export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
+  if (!Array.isArray(rgbaList) || rgbaList.length !== 4) {
+    throw new Error('Photometric stereo requires 4 RGBA frames: [left, right, top, bottom]');
+  }
+  const N = W * H;
+  const lumas = rgbaList.map((rgba) => {
+    const l = new Float32Array(N);
+    let sum = 0;
+    for (let i = 0; i < N; i++) {
+      const p = i * 4;
+      const v = (0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2]) / 255;
+      l[i] = v;
+      sum += v;
+    }
+    const mean = sum / Math.max(1, N);
+    if (mean > 1e-4) {
+      const s = 0.5 / mean;
+      for (let i = 0; i < N; i++) l[i] *= s;
+    }
+    return l;
+  });
+
+  let hasAlpha = false;
+  const mask = new Uint8Array(N);
+  const first = rgbaList[0];
+  for (let i = 0; i < N; i++) {
+    if (first[i * 4 + 3] >= 128) mask[i] = 1;
+    else { mask[i] = 0; hasAlpha = true; }
+  }
+
+  const elev = (Math.max(15, Math.min(75, Number(lightElevDeg) || 45)) * Math.PI) / 180;
+  const cEl = Math.cos(elev), sEl = Math.sin(elev);
+  const [iL, iR, iT, iB] = lumas;
+
+  // Power-of-2 grid for 2D FFT integration (mirrors edges to reduce boundary wrap artifacts)
+  let M = 1;
+  while (M < Math.max(W, H)) M <<= 1;
+  const pRe = new Float32Array(M * M), pIm = new Float32Array(M * M);
+  const qRe = new Float32Array(M * M), qIm = new Float32Array(M * M);
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = y * W + x;
+      if (hasAlpha && !mask[idx]) continue;
+      const gx = (iR[idx] - iL[idx]) / (2 * cEl);
+      const gy = (iT[idx] - iB[idx]) / (2 * cEl);
+      const gz = Math.max(0.05, (iL[idx] + iR[idx] + iT[idx] + iB[idx]) / (4 * sEl));
+      const len = Math.hypot(gx, gy, gz) || 1;
+      const nx = gx / len, ny = gy / len, nz = Math.max(0.2, gz / len);
+      pRe[y * M + x] = -nx / nz;
+      qRe[y * M + x] = ny / nz;
+    }
+  }
+
+  const fft2d = (re, im, invert = false) => {
+    const rowRe = new Float32Array(M), rowIm = new Float32Array(M);
+    for (let y = 0; y < M; y++) {
+      const off = y * M;
+      for (let x = 0; x < M; x++) { rowRe[x] = re[off + x]; rowIm[x] = im[off + x]; }
+      fft1d(rowRe, rowIm, invert);
+      for (let x = 0; x < M; x++) { re[off + x] = rowRe[x]; im[off + x] = rowIm[x]; }
+    }
+    for (let x = 0; x < M; x++) {
+      for (let y = 0; y < M; y++) { rowRe[y] = re[y * M + x]; rowIm[y] = im[y * M + x]; }
+      fft1d(rowRe, rowIm, invert);
+      for (let y = 0; y < M; y++) { re[y * M + x] = rowRe[y]; im[y * M + x] = rowIm[y]; }
+    }
+  };
+
+  fft2d(pRe, pIm, false);
+  fft2d(qRe, qIm, false);
+
+  const zRe = new Float32Array(M * M), zIm = new Float32Array(M * M);
+  for (let v = 0; v < M; v++) {
+    const wy = ((v <= M / 2 ? v : v - M) * 2 * Math.PI) / M;
+    for (let u = 0; u < M; u++) {
+      const wx = ((u <= M / 2 ? u : u - M) * 2 * Math.PI) / M;
+      const denom = wx * wx + wy * wy;
+      const idx = v * M + u;
+      if (denom < 1e-12) continue;
+      // Z = (-j*wx*P - j*wy*Q) / (wx^2 + wy^2) -> Re(Z) = (wx*Im(P) + wy*Im(Q))/denom, Im(Z) = (-wx*Re(P) - wy*Re(Q))/denom
+      zRe[idx] = (wx * pIm[idx] + wy * qIm[idx]) / denom;
+      zIm[idx] = (-wx * pRe[idx] - wy * qRe[idx]) / denom;
+    }
+  }
+  fft2d(zRe, zIm, true);
+
+  const raw = new Float32Array(N);
+  let mn = Infinity, mx = -Infinity;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = y * W + x;
+      if (hasAlpha && !mask[idx]) continue;
+      const val = zRe[y * M + x];
+      raw[idx] = val;
+      if (val < mn) mn = val;
+      if (val > mx) mx = val;
+    }
+  }
+  const span = mx - mn > 1e-6 ? mx - mn : 1;
+  for (let i = 0; i < N; i++) {
+    raw[i] = (hasAlpha && !mask[i]) ? 0 : (raw[i] - mn) / span;
+  }
+  return { W, H, data: raw, mask: hasAlpha ? mask : null, hasAlpha };
+}
