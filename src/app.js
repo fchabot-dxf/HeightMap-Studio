@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab, applyPhotoBrushDab, DEFAULT_PX_PER_MM } from './heightmap.js';
 
 const $ = (id) => document.getElementById(id);
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
@@ -23,7 +23,8 @@ const cutEl = $('in-cut'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
-const undoBtn = $('btn-undo'), brushToolsEl = $('brush-tools');
+const undoBtn = $('btn-undo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group');
+$('brush-slot').appendChild(brushGroup);
 
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
@@ -31,14 +32,26 @@ badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
 const worker = new Worker(new URL('./depth-worker.js', import.meta.url), { type: 'module' });
 let jobSeq = 0;
 
-let srcBitmap = null, fileName = 'relief';
+let srcBitmap = null, photoRgba = null, origPhotoRgba = null, photoW = 0, photoH = 0, fileName = 'relief';
 let crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
 let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let brushMode = 'off', painting = false, lastPaintPt = null, drag = null;
 const undoStack = [];
+const photoUndoStack = [];
 let threeState = null;
+
+function setPhotoFromBitmap(bmp) {
+  if (srcBitmap && srcBitmap.close) srcBitmap.close();
+  srcBitmap = bmp;
+  photoW = bmp.width; photoH = bmp.height;
+  const c = document.createElement('canvas'); c.width = photoW; c.height = photoH;
+  const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0);
+  photoRgba = ctx.getImageData(0, 0, photoW, photoH).data;
+  origPhotoRgba = new Uint8ClampedArray(photoRgba);
+  photoUndoStack.length = 0;
+}
 
 const per = () => (unitEl.value === 'in' ? 25.4 : 1);
 const widthMm = () => Math.max(1, (Number(widthEl.value) || 0) * per() || 120);
@@ -61,8 +74,7 @@ fileIn.addEventListener('change', async () => {
   fileIn.value = '';
   if (!f) return;
   fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
-  if (srcBitmap && srcBitmap.close) srcBitmap.close();
-  srcBitmap = await createImageBitmap(f);
+  setPhotoFromBitmap(await createImageBitmap(f));
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
   raw = null; mask = null; origMask = null;
   setStage('crop');
@@ -74,6 +86,7 @@ function setStage(next) {
   progBox.hidden = next !== 'loading';
   cropGroup.hidden = next !== 'crop';
   editGroup.hidden = next !== 'preview';
+  brushGroup.hidden = next !== 'crop' && next !== 'preview';
   viewSwitch.hidden = next !== 'preview';
   if (next !== 'preview') viewMode = '2d';
   canvas2d.hidden = next === 'empty' || (next === 'preview' && viewMode !== '2d');
@@ -82,14 +95,16 @@ function setStage(next) {
 }
 
 function renderCrop() {
-  if (!srcBitmap || stageMode !== 'crop') return;
-  const scale = Math.min(1, 700 / Math.max(srcBitmap.width, srcBitmap.height));
-  const W = Math.max(40, Math.round(srcBitmap.width * scale));
-  const H = Math.max(40, Math.round(srcBitmap.height * scale));
+  if (!photoRgba || stageMode !== 'crop') return;
+  const scale = Math.min(1, 700 / Math.max(photoW, photoH));
+  const W = Math.max(40, Math.round(photoW * scale));
+  const H = Math.max(40, Math.round(photoH * scale));
   canvas2d.width = W; canvas2d.height = H;
   const ctx = canvas2d.getContext('2d');
   ctx.clearRect(0, 0, W, H);
-  ctx.drawImage(srcBitmap, 0, 0, W, H);
+  const tmp = document.createElement('canvas'); tmp.width = photoW; tmp.height = photoH;
+  tmp.getContext('2d').putImageData(new ImageData(photoRgba, photoW, photoH), 0, 0);
+  ctx.drawImage(tmp, 0, 0, W, H);
   const x = crop.x0 * W, y = crop.y0 * H, w = (crop.x1 - crop.x0) * W, h = (crop.y1 - crop.y0) * H;
   ctx.fillStyle = 'rgba(0,0,0,0.5)';
   ctx.fillRect(0, 0, W, y);
@@ -211,7 +226,7 @@ function renderAll() {
   valBrush.textContent = `${brushEl.value} px`;
   valHard.textContent = `${hardEl.value}%`;
   valOp.textContent = `${opEl.value}%`;
-  undoBtn.disabled = undoStack.length === 0;
+  undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
     if (viewMode === '2d') render2dPreview();
@@ -237,13 +252,13 @@ $('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1:
 $('btn-back-crop').addEventListener('click', () => setStage('crop'));
 
 async function runImageOp(op) {
-  if (!srcBitmap) return;
+  if (!photoRgba) return;
   setStage('loading');
-  const sx = Math.round(crop.x0 * srcBitmap.width);
-  const sy = Math.round(crop.y0 * srcBitmap.height);
-  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * srcBitmap.width));
-  const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * srcBitmap.height));
-  const cropped = await createImageBitmap(srcBitmap, sx, sy, sw, sh);
+  const sx = Math.round(crop.x0 * photoW);
+  const sy = Math.round(crop.y0 * photoH);
+  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW));
+  const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
+  const cropped = await createImageBitmap(new ImageData(photoRgba, photoW, photoH), sx, sy, sw, sh);
   const id = ++jobSeq;
   const onMsg = async (ev) => {
     const m = ev.data || {};
@@ -262,8 +277,7 @@ async function runImageOp(op) {
     } else if (m.type === 'image-done') {
       worker.removeEventListener('message', onMsg);
       const imgData = new ImageData(m.rgba, m.w, m.h);
-      if (srcBitmap && srcBitmap.close) srcBitmap.close();
-      srcBitmap = await createImageBitmap(imgData);
+      setPhotoFromBitmap(await createImageBitmap(imgData));
       crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
       setStage('crop');
     } else if (m.type === 'done') {
@@ -293,6 +307,12 @@ const normPt = (ev) => {
 };
 
 const pushUndo = () => {
+  if (stageMode === 'crop' && photoRgba) {
+    photoUndoStack.push(new Uint8ClampedArray(photoRgba));
+    if (photoUndoStack.length > 15) photoUndoStack.shift();
+    undoBtn.disabled = false;
+    return;
+  }
   if (!raw) return;
   undoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
   if (undoStack.length > 15) undoStack.shift();
@@ -300,7 +320,26 @@ const pushUndo = () => {
 };
 
 const paintStrokeTo = (ev) => {
-  if (stageMode !== 'preview' || brushMode === 'off' || !raw) return;
+  if (brushMode === 'off') return;
+  if (stageMode === 'crop' && photoRgba) {
+    const p = normPt(ev), cx = p.x * photoW, cy = p.y * photoH;
+    const radius = Math.max(2, (Number(brushEl.value) || 12) * (photoW / 320));
+    const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100 };
+    if (!lastPaintPt) {
+      applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, cx, cy, opts);
+    } else {
+      const dist = Math.hypot(cx - lastPaintPt.x, cy - lastPaintPt.y);
+      const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.3)));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t, opts);
+      }
+    }
+    lastPaintPt = { x: cx, y: cy };
+    renderCrop();
+    return;
+  }
+  if (stageMode !== 'preview' || !raw) return;
   if ((brushMode === 'erase' || brushMode === 'restore') && !mask) mask = new Uint8Array(srcW * srcH).fill(1);
   const p = normPt(ev), cx = p.x * srcW, cy = p.y * srcH;
   const radius = Math.max(2, (Number(brushEl.value) || 12) * (srcW / 220));
@@ -328,6 +367,13 @@ for (const btn of brushToolsEl.querySelectorAll('button')) {
 }
 
 undoBtn.addEventListener('click', () => {
+  if (stageMode === 'crop') {
+    const prev = photoUndoStack.pop();
+    if (!prev) return;
+    photoRgba = prev;
+    renderAll();
+    return;
+  }
   const prev = undoStack.pop();
   if (!prev) return;
   raw = prev.raw; mask = prev.mask;
@@ -335,6 +381,12 @@ undoBtn.addEventListener('click', () => {
 });
 
 $('btn-restore').addEventListener('click', () => {
+  if (stageMode === 'crop' && photoRgba && origPhotoRgba) {
+    pushUndo();
+    photoRgba = new Uint8ClampedArray(origPhotoRgba);
+    renderAll();
+    return;
+  }
   if (!raw || !origRaw) return;
   pushUndo();
   raw = new Float32Array(origRaw);
@@ -343,7 +395,7 @@ $('btn-restore').addEventListener('click', () => {
 });
 
 canvas2d.addEventListener('pointerdown', (ev) => {
-  if (stageMode === 'preview' && brushMode !== 'off' && raw) {
+  if ((stageMode === 'crop' || stageMode === 'preview') && brushMode !== 'off' && (photoRgba || raw)) {
     canvas2d.setPointerCapture(ev.pointerId);
     pushUndo();
     painting = true;
@@ -351,7 +403,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
     paintStrokeTo(ev);
     return;
   }
-  if (stageMode !== 'crop' || !srcBitmap) return;
+  if (stageMode !== 'crop' || !photoRgba) return;
   const p = normPt(ev), tol = 0.08, near = (a, b) => Math.abs(a - b) < tol;
   const L = near(p.x, crop.x0), R = near(p.x, crop.x1), T = near(p.y, crop.y0), B = near(p.y, crop.y1);
   let kind = null;
@@ -363,7 +415,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
 });
 
 canvas2d.addEventListener('pointermove', (ev) => {
-  if (stageMode === 'preview' && painting) { paintStrokeTo(ev); return; }
+  if ((stageMode === 'crop' || stageMode === 'preview') && painting) { paintStrokeTo(ev); return; }
   if (!drag || stageMode !== 'crop') return;
   const p = normPt(ev), minS = 0.08, o = drag.orig;
   if (drag.kind === 'move') {

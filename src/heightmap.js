@@ -209,6 +209,89 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
   }
 }
 
+/**
+ * Apply a circular brush dab onto an RGBA Uint8ClampedArray photo (`origRgba` optional for 'restore').
+ * `mode`: 'paint' (dodge/brighten), 'burn' (darken), 'blur', 'erase' (alpha -> 0), 'restore' (restore origRgba + alpha 255).
+ */
+export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint', radius = 12, hardness = 0.7, opacity = 0.4 } = {}) {
+  const rad = Math.max(1, Number(radius) || 12);
+  const hard = Math.max(0, Math.min(1, Number(hardness) ?? 0.7));
+  const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.4));
+  const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
+  const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
+  const r2 = rad * rad;
+
+  const weightAt = (dx, dy) => {
+    const d2 = dx * dx + dy * dy;
+    if (d2 > r2) return 0;
+    const t = Math.sqrt(d2) / rad;
+    if (t <= hard) return 1;
+    const u = (t - hard) / Math.max(1e-6, 1 - hard);
+    const s = 1 - u * u;
+    return s * s;
+  };
+
+  if (mode === 'blur') {
+    const bw = x1 - x0 + 1;
+    const snap = new Uint8ClampedArray(bw * (y1 - y0 + 1) * 4);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const sp = ((y - y0) * bw + (x - x0)) * 4, p = (y * W + x) * 4;
+        snap[sp] = rgba[p]; snap[sp + 1] = rgba[p + 1]; snap[sp + 2] = rgba[p + 2]; snap[sp + 3] = rgba[p + 3];
+      }
+    }
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        const w = weightAt(x - cx, dy) * op;
+        if (w <= 0) continue;
+        let r = 0, g = 0, b = 0, cnt = 0;
+        for (let ky = -1; ky <= 1; ky++) {
+          const yy = y + ky; if (yy < y0 || yy > y1) continue;
+          for (let kx = -1; kx <= 1; kx++) {
+            const xx = x + kx; if (xx < x0 || xx > x1) continue;
+            const sp = ((yy - y0) * bw + (xx - x0)) * 4;
+            r += snap[sp]; g += snap[sp + 1]; b += snap[sp + 2]; cnt++;
+          }
+        }
+        const p = (y * W + x) * 4;
+        if (cnt > 0) {
+          rgba[p] = Math.round(rgba[p] * (1 - w) + (r / cnt) * w);
+          rgba[p + 1] = Math.round(rgba[p + 1] * (1 - w) + (g / cnt) * w);
+          rgba[p + 2] = Math.round(rgba[p + 2] * (1 - w) + (b / cnt) * w);
+        }
+      }
+    }
+    return;
+  }
+
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - cy;
+    for (let x = x0; x <= x1; x++) {
+      const w = weightAt(x - cx, dy) * op;
+      if (w <= 0) continue;
+      const p = (y * W + x) * 4;
+      if (mode === 'erase') {
+        rgba[p + 3] = Math.round(rgba[p + 3] * (1 - w));
+      } else if (mode === 'restore') {
+        if (origRgba) {
+          rgba[p] = Math.round(rgba[p] * (1 - w) + origRgba[p] * w);
+          rgba[p + 1] = Math.round(rgba[p + 1] * (1 - w) + origRgba[p + 1] * w);
+          rgba[p + 2] = Math.round(rgba[p + 2] * (1 - w) + origRgba[p + 2] * w);
+          rgba[p + 3] = Math.round(rgba[p + 3] * (1 - w) + origRgba[p + 3] * w);
+        } else {
+          rgba[p + 3] = Math.round(rgba[p + 3] * (1 - w) + 255 * w);
+        }
+      } else {
+        const tgt = mode === 'burn' ? 0 : 255;
+        rgba[p] = Math.round(rgba[p] * (1 - w) + tgt * w);
+        rgba[p + 1] = Math.round(rgba[p + 1] * (1 - w) + tgt * w);
+        rgba[p + 2] = Math.round(rgba[p + 2] * (1 - w) + tgt * w);
+      }
+    }
+  }
+}
+
 /** Encode Float32Array triangles (9 floats/tri) as a standard binary STL Uint8Array. */
 export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
   const count = Math.floor(tris.length / 9);

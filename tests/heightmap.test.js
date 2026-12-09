@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab, applyPhotoBrushDab } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -50,5 +50,16 @@ applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'erase', radius: 3 });
 ok(bMask[10 * 20 + 10] === 0, 'erase sets mask to 0');
 applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'restore', radius: 3 });
 ok(bMask[10 * 20 + 10] === 1, 'restore sets mask back to 1');
+
+// Pre-analysis photo brushes
+const pRgba = new Uint8ClampedArray(20 * 20 * 4).fill(120);
+for (let i = 0; i < 20 * 20; i++) pRgba[i * 4 + 3] = 255;
+const pOrig = new Uint8ClampedArray(pRgba);
+applyPhotoBrushDab(pRgba, pOrig, 20, 20, 10, 10, { mode: 'paint', radius: 4, hardness: 1, opacity: 0.5 });
+ok(pRgba[(10 * 20 + 10) * 4] > 170, 'photo paint brightens RGB');
+applyPhotoBrushDab(pRgba, pOrig, 20, 20, 10, 10, { mode: 'erase', radius: 4, hardness: 1, opacity: 1 });
+ok(pRgba[(10 * 20 + 10) * 4 + 3] === 0, 'photo erase sets alpha to 0');
+applyPhotoBrushDab(pRgba, pOrig, 20, 20, 10, 10, { mode: 'restore', radius: 4, hardness: 1, opacity: 1 });
+ok(pRgba[(10 * 20 + 10) * 4 + 3] === 255 && pRgba[(10 * 20 + 10) * 4] === 120, 'photo restore brings back orig RGBA');
 
 console.log(`heightmap.test.js: ${checks} checks passed`);

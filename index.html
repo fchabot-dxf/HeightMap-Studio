@@ -88,7 +88,7 @@
       </div>
       <aside>
         <div class="group" id="crop-group" hidden>
-          <div style="font-size:13px;color:var(--muted)">Drag corners on the photo to crop, or run AI cleanup before depth analysis.</div>
+          <div style="font-size:13px;color:var(--muted)">Crop or paint/erase on the photo before running AI depth.</div>
           <div class="row2">
             <button type="button" id="btn-rmbg">Remove BG</button>
             <button type="button" id="btn-upscale">Upscale 2x</button>
@@ -98,6 +98,7 @@
             <button type="button" class="primary" id="btn-analyze">Analyze Depth</button>
           </div>
         </div>
+        <div class="group" id="brush-slot"></div>
         <div class="group" id="edit-group" hidden>
           <div class="row2">
             <label class="fld"><span>Unit</span>
@@ -121,10 +122,10 @@
             <span class="lbl-top"><span>Smoothing</span><span id="val-smooth">1</span></span>
             <input type="range" id="in-smooth" min="0" max="4" value="1">
           </label>
-          <div class="group" style="padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+          <div class="group" id="brush-group" hidden style="padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
             <div class="lbl-top" style="font-size:12px;color:var(--muted)"><span>Brush Tools</span><button type="button" id="btn-undo" style="min-height:26px;padding:2px 8px;font-size:11px" disabled>Undo</button></div>
             <div class="brush-tools" id="brush-tools">
-              <button type="button" data-brush="off" aria-pressed="true">Off</button>
+              <button type="button" data-brush="off" aria-pressed="true">Crop/Off</button>
               <button type="button" data-brush="paint" aria-pressed="false">Paint</button>
               <button type="button" data-brush="burn" aria-pressed="false">Burn</button>
               <button type="button" data-brush="blur" aria-pressed="false">Blur</button>
