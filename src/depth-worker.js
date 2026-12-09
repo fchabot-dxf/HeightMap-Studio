@@ -145,11 +145,11 @@ self.addEventListener('message', async (ev) => {
     const modelMap = {
       small: { id: MODEL_SMALL, label: 'Small', maxDim: 518 },
       base: { id: MODEL_BASE, label: 'Base', maxDim: 700 },
-      large: { id: MODEL_LARGE, label: 'Large', maxDim: 700 },
+      large: { id: MODEL_LARGE, label: 'Large', maxDim: 518, dtype: hw.device === 'webgpu' ? 'fp32' : 'q8' },
     };
     const picked = modelMap[chosen];
-    const cfg = { ...hw, modelLabel: picked.label, maxDim: picked.maxDim };
-    const { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}`, 'depth-estimation', picked.id, cfg, postProgress);
+    const cfg = { ...hw, modelLabel: picked.label, maxDim: picked.maxDim, dtype: picked.dtype || hw.dtype };
+    let { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}:${cfg.dtype}`, 'depth-estimation', picked.id, cfg, postProgress);
     postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
     const { ctx, w, h } = bitmapToCanvas(bitmap, used.maxDim || 518);
     const imgData = ctx.getImageData(0, 0, w, h);
@@ -165,33 +165,52 @@ self.addEventListener('message', async (ev) => {
       }
     }
     const rawImg = new mod.RawImage(rgba, w, h, 4);
-    const out = await pipe(rawImg);
-    const depth = out && out.predicted_depth ? out.predicted_depth : null;
-    if (!depth || !depth.data || !depth.dims) throw new Error('Depth model returned no depth map');
-    const dims = depth.dims;
-    const H = dims[dims.length - 2], W = dims[dims.length - 1];
-    const mask = hasAlpha ? new Uint8Array(W * H) : null;
-    if (mask) {
-      for (let y = 0; y < H; y++) {
-        const sy = Math.min(h - 1, Math.round((y / Math.max(1, H - 1)) * (h - 1)));
-        for (let x = 0; x < W; x++) {
-          const sx = Math.min(w - 1, Math.round((x / Math.max(1, W - 1)) * (w - 1)));
-          mask[y * W + x] = alpha[sy * w + sx];
+    let out = await pipe(rawImg);
+    const extractDepth = (res) => {
+      const depth = res && res.predicted_depth ? res.predicted_depth : null;
+      if (!depth || !depth.data || !depth.dims) return null;
+      const dims = depth.dims;
+      const H = dims[dims.length - 2], W = dims[dims.length - 1];
+      const mask = hasAlpha ? new Uint8Array(W * H) : null;
+      if (mask) {
+        for (let y = 0; y < H; y++) {
+          const sy = Math.min(h - 1, Math.round((y / Math.max(1, H - 1)) * (h - 1)));
+          for (let x = 0; x < W; x++) {
+            const sx = Math.min(w - 1, Math.round((x / Math.max(1, W - 1)) * (w - 1)));
+            mask[y * W + x] = alpha[sy * w + sx];
+          }
         }
       }
+      let mn = Infinity, mx = -Infinity, finite = 0;
+      for (let i = 0; i < depth.data.length; i++) {
+        if (mask && !mask[i]) continue;
+        const v = depth.data[i];
+        if (!Number.isFinite(v)) continue;
+        finite++;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+      if (finite === 0 || mx - mn <= 1e-6) return null;
+      const span = mx - mn;
+      const raw = new Float32Array(depth.data.length);
+      for (let i = 0; i < depth.data.length; i++) {
+        const v = depth.data[i];
+        raw[i] = (mask && !mask[i]) || !Number.isFinite(v) ? 0 : (v - mn) / span;
+      }
+      return { W, H, raw, mask };
+    };
+
+    let parsed = extractDepth(out);
+    if (!parsed && used.device !== 'wasm') {
+      const wasmCfg = { ...cfg, device: 'wasm', dtype: 'q8' };
+      const fb = await getCachedPipeline(`depth:${picked.id}:wasm-q8`, 'depth-estimation', picked.id, wasmCfg, postProgress);
+      used = fb.cfg;
+      postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+      out = await fb.pipe(new fb.mod.RawImage(rgba, w, h, 4));
+      parsed = extractDepth(out);
     }
-    const raw = new Float32Array(depth.data.length);
-    let mn = Infinity, mx = -Infinity;
-    for (let i = 0; i < depth.data.length; i++) {
-      if (mask && !mask[i]) continue;
-      const v = depth.data[i];
-      if (v < mn) mn = v;
-      if (v > mx) mx = v;
-    }
-    const span = mx - mn > 1e-6 ? mx - mn : 1;
-    for (let i = 0; i < depth.data.length; i++) {
-      raw[i] = (mask && !mask[i]) ? 0 : (depth.data[i] - mn) / span;
-    }
+    if (!parsed) throw new Error(`${picked.label} model produced empty/NaN depth (try Base or Small)`);
+    const { W, H, raw, mask } = parsed;
     const xfer = mask ? [raw.buffer, mask.buffer] : [raw.buffer];
     self.postMessage({ id, type: 'done', W, H, data: raw, mask, hasAlpha, backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel }, xfer);
   } catch (err) {
