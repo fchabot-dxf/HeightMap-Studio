@@ -49,7 +49,8 @@ let threeState = null;
 let threePromise = null;
 
 let srcFileLabel = 'relief';
-let srcOriginLabel = 'Local file';
+let srcOriginLabel = 'Picked file';
+let srcThumbUrl = null;
 function updateSourceCard() {
   const card = $('source-card');
   if (!card) return;
@@ -57,6 +58,21 @@ function updateSourceCard() {
   if (card.hidden) return;
   $('src-name').textContent = srcFileLabel || fileName || 'relief';
   $('src-origin').textContent = srcOriginLabel;
+  const thumbEl = $('src-thumb');
+  if (photoRgba && photoW && photoH) {
+    const c = document.createElement('canvas'); c.width = 84; c.height = 84;
+    const srcC = document.createElement('canvas'); srcC.width = photoW; srcC.height = photoH;
+    srcC.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(photoRgba), photoW, photoH), 0, 0);
+    c.getContext('2d').drawImage(srcC, 0, 0, 84, 84);
+    c.toBlob((blob) => {
+      if (!blob) return;
+      if (srcThumbUrl) URL.revokeObjectURL(srcThumbUrl);
+      srcThumbUrl = URL.createObjectURL(blob);
+      thumbEl.src = srcThumbUrl;
+    }, 'image/png');
+  } else if (psFrames[0]?.url) {
+    thumbEl.src = psFrames[0].url;
+  }
 }
 
 function setPhotoFromBitmap(bmp) {
