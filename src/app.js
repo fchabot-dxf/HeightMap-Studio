@@ -4,7 +4,7 @@ import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, h
 const $ = (id) => document.getElementById(id);
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 const maxPxPerMm = isMobile ? 4.5 : 5.0;
-const maxCap = isMobile ? 320 : 500;
+const maxCap = isMobile ? 480 : 800;
 
 const badgeEl = $('model-badge');
 const stageEl = $('stage');
@@ -366,7 +366,8 @@ async function runImageOp(op) {
     }
   };
   worker.addEventListener('message', onMsg);
-  worker.postMessage({ id, op, bitmap: cropped }, [cropped]);
+  const model = $('in-model') ? $('in-model').value : 'auto';
+  worker.postMessage({ id, op, bitmap: cropped, model }, [cropped]);
 }
 
 $('btn-rmbg').addEventListener('click', () => runImageOp('remove-bg'));

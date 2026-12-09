@@ -3,6 +3,7 @@
 const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
 const MODEL_SMALL = 'onnx-community/depth-anything-v2-small';
 const MODEL_BASE = 'onnx-community/depth-anything-v2-base';
+const MODEL_LARGE = 'onnx-community/depth-anything-v2-large';
 const MODEL_RMBG = 'briaai/RMBG-1.4';
 const MODEL_UPSCALE = 'Xenova/swin2SR-classical-sr-x2-64';
 
@@ -85,7 +86,7 @@ function bitmapToCanvas(bitmap, maxDim) {
 }
 
 self.addEventListener('message', async (ev) => {
-  const { id, op = 'depth', bitmap } = ev.data || {};
+  const { id, op = 'depth', bitmap, model = 'auto' } = ev.data || {};
   if (!id || !bitmap) return;
   const postProgress = (p) => self.postMessage({ id, type: 'progress', ...p });
   try {
@@ -138,10 +139,17 @@ self.addEventListener('message', async (ev) => {
     }
 
     // Default: Depth Anything V2
-    const useBase = !hw.mobile && hw.device === 'webgpu';
-    const modelId = useBase ? MODEL_BASE : MODEL_SMALL;
-    const cfg = { ...hw, modelLabel: useBase ? 'Base' : 'Small', maxDim: useBase ? 700 : 518 };
-    const { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${modelId}`, 'depth-estimation', modelId, cfg, postProgress);
+    const chosen = model === 'small' || model === 'base' || model === 'large'
+      ? model
+      : (!hw.mobile && hw.device === 'webgpu' ? 'base' : 'small');
+    const modelMap = {
+      small: { id: MODEL_SMALL, label: 'Small', maxDim: 518 },
+      base: { id: MODEL_BASE, label: 'Base', maxDim: 700 },
+      large: { id: MODEL_LARGE, label: 'Large', maxDim: 700 },
+    };
+    const picked = modelMap[chosen];
+    const cfg = { ...hw, modelLabel: picked.label, maxDim: picked.maxDim };
+    const { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}`, 'depth-estimation', picked.id, cfg, postProgress);
     postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
     const { ctx, w, h } = bitmapToCanvas(bitmap, used.maxDim || 518);
     const imgData = ctx.getImageData(0, 0, w, h);
