@@ -117,6 +117,9 @@ function setStage(next) {
   else if (next === 'preview') editGroup.insertBefore(brushGroup, invertEl.closest('label'));
   if (next === 'crop' || next === 'preview') syncBrushLabels(next);
   viewSwitch.hidden = next !== 'preview';
+  $('btn-back-crop').hidden = next !== 'preview';
+  $('btn-analyze').hidden = next !== 'crop';
+  $('btn-upload').classList.toggle('primary', next === 'empty');
   canvas2d.style.cursor = (next === 'crop' || next === 'preview') && brushMode !== 'off' ? 'crosshair' : '';
   if (next === 'preview') {
     viewMode = !isMobile && window.innerWidth > 780 ? 'split' : '2d';
