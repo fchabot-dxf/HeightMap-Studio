@@ -62,6 +62,10 @@
     .brush-tools button { min-height: 34px; padding: 4px 6px; font-size: 12px; }
     .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
     .view-switch button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 10px; }
+    .side-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--field); flex-shrink: 0; }
+    .side-tabs button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; background: transparent; }
+    .side-tabs button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+    .side-pane[hidden] { display: none; }
     .exports { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
     .modal-bg { position: fixed; inset: 0; z-index: 50; background: rgba(6,9,15,0.8); display: flex; align-items: center; justify-content: center; padding: 14px; }
     .modal-bg[hidden] { display: none; }
@@ -147,65 +151,113 @@
           </div>
         </div>
         <div class="group" id="crop-group" hidden>
-          <div class="card">
-            <div class="sec-title">Photo Prep & AI</div>
-            <div class="row2">
-              <button type="button" id="btn-rmbg">Remove BG</button>
-              <button type="button" id="btn-upscale">Upscale 2x</button>
+          <div class="side-tabs" id="crop-tabs">
+            <button type="button" data-pane="prep" aria-pressed="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8 19 13"/><path d="M15 9h.01"/><path d="M17.8 6.2 19 5"/><path d="m3 21 9-9"/><path d="M12.2 6.2 11 5"/></svg>
+              <span>Prep</span>
+            </button>
+            <button type="button" data-pane="brush" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></svg>
+              <span>Brush</span>
+            </button>
+          </div>
+          <div class="side-pane group" id="crop-pane-prep">
+            <div class="card">
+              <div class="sec-title">Photo Prep & AI</div>
+              <div class="row2">
+                <button type="button" id="btn-rmbg">Remove BG</button>
+                <button type="button" id="btn-upscale">Upscale 2x</button>
+              </div>
+              <label class="fld"><span>Depth Mode / Model</span>
+                <select id="in-model">
+                  <option value="auto">AI Depth · Auto (PC Base / Mobile Small)</option>
+                  <option value="small">AI Depth · Small (Fast)</option>
+                  <option value="base">AI Depth · Base (Balanced)</option>
+                  <option value="large">AI Depth · Large (Highest Detail)</option>
+                  <option value="texture">Texture Relief (Stone / Wood / Grain)</option>
+                  <option value="photometric">Photometric Stereo (4 Lights)</option>
+                </select>
+              </label>
+              <div class="row2">
+                <button type="button" id="btn-reset-crop">Reset Crop</button>
+                <button type="button" id="btn-ps-open">Photometric 4-Shot</button>
+              </div>
             </div>
-            <label class="fld"><span>Depth Mode / Model</span>
-              <select id="in-model">
-                <option value="auto">AI Depth · Auto (PC Base / Mobile Small)</option>
-                <option value="small">AI Depth · Small (Fast)</option>
-                <option value="base">AI Depth · Base (Balanced)</option>
-                <option value="large">AI Depth · Large (Highest Detail)</option>
-                <option value="texture">Texture Relief (Stone / Wood / Grain)</option>
-                <option value="photometric">Photometric Stereo (4 Lights)</option>
-              </select>
-            </label>
-            <div class="row2">
-              <button type="button" id="btn-reset-crop">Reset Crop</button>
-              <button type="button" id="btn-ps-open">Photometric 4-Shot</button>
-            </div>
+          </div>
+          <div class="side-pane group" id="crop-pane-brush" hidden>
+            <div class="group" id="brush-slot"></div>
           </div>
         </div>
-        <div class="group" id="brush-slot"></div>
         <div class="group" id="edit-group" hidden>
-          <div class="card">
-            <div class="sec-title">Dimensions</div>
-            <div class="row2">
-              <label class="fld"><span>Unit</span>
-                <select id="in-unit"><option value="mm">mm</option><option value="in">in</option></select>
+          <div class="side-tabs" id="edit-tabs">
+            <button type="button" data-pane="tune" aria-pressed="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
+              <span>Tune</span>
+            </button>
+            <button type="button" data-pane="sculpt" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></svg>
+              <span>Sculpt</span>
+            </button>
+            <button type="button" data-pane="export" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+              <span>Export</span>
+            </button>
+          </div>
+          <div class="side-pane group" id="edit-pane-tune">
+            <div class="card">
+              <div class="sec-title">Dimensions</div>
+              <div class="row2">
+                <label class="fld"><span>Unit</span>
+                  <select id="in-unit"><option value="mm">mm</option><option value="in">in</option></select>
+                </label>
+                <label class="fld"><span>Width</span><input type="number" id="in-width" step="any" min="1" value="120"></label>
+              </div>
+              <label class="fld"><span>Base (back)</span><input type="number" id="in-base" step="any" min="0" value="0"></label>
+              <label class="fld">
+                <span class="lbl-top"><span>Depth Z</span><span id="val-depth">12.0 mm</span></span>
+                <input type="range" id="in-depth" min="1" max="50" step="0.5" value="12">
               </label>
-              <label class="fld"><span>Width</span><input type="number" id="in-width" step="any" min="1" value="120"></label>
+              <label class="fld">
+                <span class="lbl-top"><span>Resolution (px/mm)</span><span id="val-res">3.0 px/mm</span></span>
+                <input type="range" id="in-res" min="1.5" max="5.0" step="0.5" value="3.0">
+              </label>
             </div>
-            <label class="fld"><span>Base (back)</span><input type="number" id="in-base" step="any" min="0" value="0"></label>
-            <label class="fld">
-              <span class="lbl-top"><span>Depth Z</span><span id="val-depth">12.0 mm</span></span>
-              <input type="range" id="in-depth" min="1" max="50" step="0.5" value="12">
-            </label>
-            <label class="fld">
-              <span class="lbl-top"><span>Resolution (px/mm)</span><span id="val-res">3.0 px/mm</span></span>
-              <input type="range" id="in-res" min="1.5" max="5.0" step="0.5" value="3.0">
-            </label>
+            <div class="card">
+              <div class="sec-title">Relief Tuning</div>
+              <label class="fld">
+                <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
+                <input type="range" id="in-cut" min="0" max="85" value="15">
+              </label>
+              <label class="fld">
+                <span class="lbl-top"><span>Sink into floor</span><span id="val-sink">0%</span></span>
+                <input type="range" id="in-sink" min="0" max="85" value="0">
+              </label>
+              <label class="fld">
+                <span class="lbl-top"><span>Smoothing</span><span id="val-smooth">1</span></span>
+                <input type="range" id="in-smooth" min="0" max="4" value="1">
+              </label>
+              <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
+            </div>
           </div>
-          <div class="card">
-            <div class="sec-title">Relief Tuning</div>
-            <label class="fld">
-              <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
-              <input type="range" id="in-cut" min="0" max="85" value="15">
-            </label>
-            <label class="fld">
-              <span class="lbl-top"><span>Sink into floor</span><span id="val-sink">0%</span></span>
-              <input type="range" id="in-sink" min="0" max="85" value="0">
-            </label>
-            <label class="fld">
-              <span class="lbl-top"><span>Smoothing</span><span id="val-smooth">1</span></span>
-              <input type="range" id="in-smooth" min="0" max="4" value="1">
-            </label>
-            <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
+          <div class="side-pane group" id="edit-pane-sculpt" hidden>
+            <div class="group" id="edit-brush-slot"></div>
           </div>
-          <div class="group" id="edit-brush-slot"></div>
+          <div class="side-pane group" id="edit-pane-export" hidden>
+            <div class="card exports">
+              <div class="sec-title">Export</div>
+              <label class="fld"><span>Geometry</span>
+                <select id="in-stl-mode">
+                  <option value="solid">Solid (Flat back + walls)</option>
+                  <option value="surface">Surface only</option>
+                </select>
+              </label>
+              <button type="button" class="primary" id="btn-stl">Download STL</button>
+              <div class="row2">
+                <button type="button" id="btn-step">STEP</button>
+                <button type="button" id="btn-png">Heightmap PNG</button>
+              </div>
+            </div>
+          </div>
           <div class="card" id="brush-group" hidden>
             <div class="lbl-top" style="align-items:center"><span class="sec-title" id="brush-title">Brush Tools</span><span style="display:flex;gap:4px"><button type="button" id="btn-undo" style="min-height:26px;padding:2px 8px;font-size:11px" disabled>Undo</button><button type="button" id="btn-redo" style="min-height:26px;padding:2px 8px;font-size:11px" disabled>Redo</button></span></div>
             <div class="brush-tools" id="brush-tools">
@@ -232,20 +284,6 @@
               </label>
             </div>
             <button type="button" id="btn-restore" style="min-height:32px;font-size:12px">Reset Edits</button>
-          </div>
-          <div class="card exports">
-            <div class="sec-title">Export</div>
-            <label class="fld"><span>Geometry</span>
-              <select id="in-stl-mode">
-                <option value="solid">Solid (Flat back + walls)</option>
-                <option value="surface">Surface only</option>
-              </select>
-            </label>
-            <button type="button" class="primary" id="btn-stl">Download STL</button>
-            <div class="row2">
-              <button type="button" id="btn-step">STEP</button>
-              <button type="button" id="btn-png">Heightmap PNG</button>
-            </div>
           </div>
         </div>
       </aside>
