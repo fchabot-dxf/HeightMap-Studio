@@ -1,0 +1,34 @@
+# HeightMap Studio — Agent Guide
+
+Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / PNG** application. Pure ES modules with no build step or bundler required.
+
+## Repository Layout
+- `index.html`: Single-page app shell, styles, responsive layout (desktop `2D | 3D | Split` view, mobile `2D | 3D` view).
+- `src/app.js`: UI controller, stage flow (`empty` -> `crop` -> `loading` -> `preview`), Three.js 3D preview (`OrbitControls`), pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, and STL/PNG exports.
+- `src/depth-worker.js`: Web Worker using `@huggingface/transformers@3.5.1`:
+  - Depth estimation: `Depth Anything V2` (PC WebGPU Base vs Mobile WASM Small).
+  - Background removal: `briaai/RMBG-1.4`.
+  - Upscale 2x: `Xenova/swin2SR-classical-sr-x2-64`.
+- `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `heightmapToMesh`, `trisToBinaryStl`, `applyBrushDab`, `applyPhotoBrushDab`). Keep this file free of DOM/browser globals so Node tests run directly.
+- `tests/heightmap.test.js`: Node ESM unit tests for mesh generation, STL output, `px/mm` scaling, and brush engines.
+
+## Verification
+Run syntax checks and unit tests before every commit:
+```powershell
+node --check src/app.js
+node --check src/heightmap.js
+node --check src/depth-worker.js
+node tests/heightmap.test.js
+```
+
+## Deployment (Cloudflare Pages)
+- Project name: `heightmap-studio` (`https://heightmap-studio.pages.dev`)
+- Deploy from repo root (use `wrangler.cmd` on Windows if PowerShell blocks `.ps1`):
+```powershell
+wrangler.cmd pages deploy . --project-name=heightmap-studio --branch=main
+```
+
+## Conventions
+- Keep changes minimal, pure-JS, and dependency-free outside CDN ESM imports.
+- Pre-analysis brushes edit `photoRgba` before `Analyze Depth`; post-analysis `Sculpt Depth` edits `raw`/`mask` without mutating the source photo.
+- Always commit and push changes to `origin main`.
