@@ -43,6 +43,7 @@ let brushMode = 'off', painting = false, lastPaintPt = null, drag = null;
 const undoStack = [];
 const photoUndoStack = [];
 let threeState = null;
+let threePromise = null;
 
 function setPhotoFromBitmap(bmp) {
   if (srcBitmap && srcBitmap.close) srcBitmap.close();
@@ -187,39 +188,55 @@ function render2dPreview() {
 async function render3dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '3d' && viewMode !== 'split')) return;
   if (!threeState) {
-    const [THREE, { OrbitControls }] = await Promise.all([
-      import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js'),
-      import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js'),
-    ]);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    view3dEl.appendChild(renderer.domElement);
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
-    camera.position.set(0, -140, 160);
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const dl = new THREE.DirectionalLight(0xffffff, 0.95);
-    dl.position.set(80, -100, 220);
-    scene.add(dl);
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05 }));
-    scene.add(mesh);
-    const tick = () => {
-      if ((viewMode === '3d' || viewMode === 'split') && stageMode === 'preview') {
-        const r = view3dEl.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          renderer.setSize(r.width, r.height, false);
-          camera.aspect = r.width / r.height;
-          camera.updateProjectionMatrix();
-        }
-        controls.update();
-        renderer.render(scene, camera);
-      }
-      requestAnimationFrame(tick);
-    };
-    tick();
-    threeState = { THREE, mesh, camera, controls };
+    if (!threePromise) {
+      threePromise = (async () => {
+        const [THREE, { OrbitControls }] = await Promise.all([
+          import('three'),
+          import('three/addons/controls/OrbitControls.js'),
+        ]);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        renderer.domElement.style.width = '100%';
+        renderer.domElement.style.height = '100%';
+        renderer.domElement.style.display = 'block';
+        view3dEl.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
+        camera.up.set(0, 0, 1);
+        camera.position.set(0, -140, 160);
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+        const dl = new THREE.DirectionalLight(0xffffff, 0.95);
+        dl.position.set(80, -100, 220);
+        scene.add(dl);
+        const fill = new THREE.DirectionalLight(0x93c5fd, 0.25);
+        fill.position.set(-100, 120, 80);
+        scene.add(fill);
+        const mesh = new THREE.Mesh(
+          new THREE.BufferGeometry(),
+          new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
+        );
+        scene.add(mesh);
+        const tick = () => {
+          if ((viewMode === '3d' || viewMode === 'split') && stageMode === 'preview') {
+            const r = view3dEl.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              renderer.setSize(r.width, r.height, false);
+              camera.aspect = r.width / r.height;
+              camera.updateProjectionMatrix();
+            }
+            controls.update();
+            renderer.render(scene, camera);
+          }
+          requestAnimationFrame(tick);
+        };
+        tick();
+        threeState = { THREE, mesh, camera, controls };
+        return threeState;
+      })();
+    }
+    await threePromise;
   }
   const { tris, widthMm: w, heightMm: h, totalDepthMm: d } = heightmapToMesh(raw, srcW, srcH, {
     widthMm: widthMm(),
