@@ -49,12 +49,14 @@ let threeState = null;
 let threePromise = null;
 
 let srcFileLabel = 'relief';
+let srcOriginLabel = 'Local file';
 function updateSourceCard() {
   const card = $('source-card');
   if (!card) return;
   card.hidden = stageMode === 'empty' || (!photoRgba && !raw);
   if (card.hidden) return;
   $('src-name').textContent = srcFileLabel || fileName || 'relief';
+  $('src-origin').textContent = srcOriginLabel;
 }
 
 function setPhotoFromBitmap(bmp) {
@@ -95,20 +97,21 @@ for (const b of [$('btn-camera'), $('btn-camera-empty'), $('btn-replace-cam')]) 
   b.addEventListener('click', () => cameraIn.click());
 }
 
-const loadImageFile = async (input) => {
+const loadImageFile = async (input, fromCamera = false) => {
   const f = input.files && input.files[0];
   input.value = '';
   if (!f) return;
-  srcFileLabel = f.webkitRelativePath || f.name || 'relief';
+  srcFileLabel = f.webkitRelativePath || f.name || (fromCamera ? 'camera-photo.jpg' : 'relief');
   fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
   setPhotoFromBitmap(await createImageBitmap(f));
+  srcOriginLabel = `${fromCamera ? 'Camera' : 'Picked file'} · ${photoW}×${photoH} (path hidden by browser)`;
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
   raw = null; mask = null; origMask = null;
   setStage('crop');
 };
 
-fileIn.addEventListener('change', () => loadImageFile(fileIn));
-cameraIn.addEventListener('change', () => loadImageFile(cameraIn));
+fileIn.addEventListener('change', () => loadImageFile(fileIn, false));
+cameraIn.addEventListener('change', () => loadImageFile(cameraIn, true));
 
 function syncViewVisibility() {
   const show3d = stageMode === 'preview' && (viewMode === '3d' || viewMode === 'split');
@@ -812,6 +815,8 @@ psBuildBtn.addEventListener('click', () => {
   undoStack.length = 0; redoStack.length = 0;
   srcW = res.W; srcH = res.H;
   fileName = 'photometric-relief';
+  srcFileLabel = 'Photometric 4-Light';
+  srcOriginLabel = `4 shots · ${srcW}×${srcH}`;
   badgeEl.textContent = 'Photometric · 4-Light';
   psModal.hidden = true;
   setStage('preview');
@@ -870,6 +875,8 @@ async function serializeProject(id, name) {
 async function restoreProject(rec) {
   if (!rec) return;
   fileName = rec.name || 'relief';
+  srcFileLabel = rec.name || 'relief';
+  srcOriginLabel = 'Saved project (in browser storage)';
   if (rec.photoBlob) {
     setPhotoFromBitmap(await createImageBitmap(rec.photoBlob));
   } else {
