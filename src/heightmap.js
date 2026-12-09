@@ -133,6 +133,82 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
   return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, W, H, data };
 }
 
+/**
+ * Apply a single circular brush dab to `raw` (Float32Array [0..1]) and/or `mask` (Uint8Array 0|1) in-place.
+ * `mode`: 'paint' (raise toward 1), 'burn' (lower toward 0), 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1).
+ */
+export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius = 10, hardness = 0.7, opacity = 0.5 } = {}) {
+  const rad = Math.max(1, Number(radius) || 10);
+  const hard = Math.max(0, Math.min(1, Number(hardness) ?? 0.7));
+  const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.5));
+  const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
+  const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
+  const r2 = rad * rad;
+
+  const weightAt = (dx, dy) => {
+    const d2 = dx * dx + dy * dy;
+    if (d2 > r2) return 0;
+    const t = Math.sqrt(d2) / rad;
+    if (t <= hard) return 1;
+    const u = (t - hard) / Math.max(1e-6, 1 - hard);
+    const s = 1 - u * u;
+    return s * s;
+  };
+
+  if (mode === 'erase' || mode === 'restore') {
+    if (!mask) return;
+    const val = mode === 'erase' ? 0 : 1;
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        if ((x - cx) * (x - cx) + dy * dy <= r2) mask[y * W + x] = val;
+      }
+    }
+    return;
+  }
+
+  if (mode === 'blur') {
+    const src = new Float32Array((y1 - y0 + 1) * (x1 - x0 + 1));
+    const bw = x1 - x0 + 1;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) src[(y - y0) * bw + (x - x0)] = raw[y * W + x];
+    }
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        const w = weightAt(x - cx, dy) * op;
+        if (w <= 0) continue;
+        let sum = 0, cnt = 0;
+        for (let ky = -1; ky <= 1; ky++) {
+          const yy = y + ky;
+          if (yy < y0 || yy > y1) continue;
+          for (let kx = -1; kx <= 1; kx++) {
+            const xx = x + kx;
+            if (xx < x0 || xx > x1) continue;
+            sum += src[(yy - y0) * bw + (xx - x0)];
+            cnt++;
+          }
+        }
+        const avg = cnt > 0 ? sum / cnt : raw[y * W + x];
+        raw[y * W + x] = raw[y * W + x] * (1 - w) + avg * w;
+      }
+    }
+    return;
+  }
+
+  const target = mode === 'burn' ? 0 : 1;
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - cy;
+    for (let x = x0; x <= x1; x++) {
+      const w = weightAt(x - cx, dy) * op;
+      if (w <= 0) continue;
+      const idx = y * W + x;
+      raw[idx] = raw[idx] * (1 - w) + target * w;
+      if (mask && mode === 'paint' && w > 0.15) mask[idx] = 1;
+    }
+  }
+}
+
 /** Encode Float32Array triangles (9 floats/tri) as a standard binary STL Uint8Array. */
 export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
   const count = Math.floor(tris.length / 9);

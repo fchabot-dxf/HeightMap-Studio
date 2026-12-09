@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -34,5 +34,21 @@ const stl = trisToBinaryStl(tris, 'test-mitten');
 const view = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
 const triCount = view.getUint32(80, true);
 ok(triCount === tris.length / 9 && stl.byteLength === 84 + triCount * 50, `valid binary STL (${triCount} tris, ${stl.byteLength} bytes)`);
+
+// Brush tools: paint, burn, blur, erase, restore
+const bRaw = new Float32Array(20 * 20).fill(0.5);
+const bMask = new Uint8Array(20 * 20).fill(1);
+applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'paint', radius: 4, hardness: 1, opacity: 0.5 });
+ok(Math.abs(bRaw[10 * 20 + 10] - 0.75) < 1e-6, 'paint raises center by 50% opacity toward 1');
+applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'burn', radius: 4, hardness: 1, opacity: 0.5 });
+ok(bRaw[10 * 20 + 10] < 0.5, 'burn lowers height toward 0');
+bRaw.fill(0);
+bRaw[10 * 20 + 10] = 1;
+applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'blur', radius: 4, hardness: 0.5, opacity: 1 });
+ok(bRaw[10 * 20 + 10] < 0.5, 'blur blends sharp peak toward neighbors');
+applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'erase', radius: 3 });
+ok(bMask[10 * 20 + 10] === 0, 'erase sets mask to 0');
+applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'restore', radius: 3 });
+ok(bMask[10 * 20 + 10] === 1, 'restore sets mask back to 1');
 
 console.log(`heightmap.test.js: ${checks} checks passed`);

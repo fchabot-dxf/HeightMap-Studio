@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, applyBrushDab, DEFAULT_PX_PER_MM } from './heightmap.js';
 
 const $ = (id) => document.getElementById(id);
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
@@ -21,7 +21,9 @@ const editGroup = $('edit-group');
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
 const cutEl = $('in-cut'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
-const eraseBtn = $('btn-erase'), brushEl = $('in-brush');
+const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
+const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
+const undoBtn = $('btn-undo'), brushToolsEl = $('brush-tools');
 
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
@@ -33,8 +35,9 @@ let srcBitmap = null, fileName = 'relief';
 let crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
 let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
-let raw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
-let erasing = false, painting = false, drag = null;
+let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
+let brushMode = 'off', painting = false, lastPaintPt = null, drag = null;
+const undoStack = [];
 let threeState = null;
 
 const per = () => (unitEl.value === 'in' ? 25.4 : 1);
@@ -205,6 +208,10 @@ function renderAll() {
   }
   valCut.textContent = `${cutEl.value}%`;
   valSmooth.textContent = `${smoothEl.value}`;
+  valBrush.textContent = `${brushEl.value} px`;
+  valHard.textContent = `${hardEl.value}%`;
+  valOp.textContent = `${opEl.value}%`;
+  undoBtn.disabled = undoStack.length === 0;
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
     if (viewMode === '2d') render2dPreview();
@@ -212,7 +219,7 @@ function renderAll() {
   }
 }
 
-for (const el of [widthEl, depthEl, resEl, cutEl, smoothEl, invertEl]) {
+for (const el of [widthEl, depthEl, resEl, cutEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
   el.addEventListener('input', renderAll);
 }
 
@@ -261,7 +268,10 @@ async function runImageOp(op) {
       setStage('crop');
     } else if (m.type === 'done') {
       worker.removeEventListener('message', onMsg);
-      raw = m.data; mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null; srcW = m.W; srcH = m.H;
+      raw = m.data; origRaw = new Float32Array(m.data);
+      mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
+      undoStack.length = 0;
+      srcW = m.W; srcH = m.H;
       if (m.hasAlpha) cutEl.value = '0';
       setStage('preview');
     } else if (m.type === 'error') {
@@ -282,39 +292,63 @@ const normPt = (ev) => {
   return { x: Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width))), y: Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height))) };
 };
 
-const paintEraseAt = (ev) => {
-  if (stageMode !== 'preview' || !erasing || !raw) return;
-  if (!mask) mask = new Uint8Array(srcW * srcH).fill(1);
+const pushUndo = () => {
+  if (!raw) return;
+  undoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
+  if (undoStack.length > 15) undoStack.shift();
+  undoBtn.disabled = false;
+};
+
+const paintStrokeTo = (ev) => {
+  if (stageMode !== 'preview' || brushMode === 'off' || !raw) return;
+  if ((brushMode === 'erase' || brushMode === 'restore') && !mask) mask = new Uint8Array(srcW * srcH).fill(1);
   const p = normPt(ev), cx = p.x * srcW, cy = p.y * srcH;
-  const rad = Math.max(2, (Number(brushEl.value) || 12) * (srcW / 220)), r2 = rad * rad;
-  const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(srcW - 1, Math.ceil(cx + rad));
-  const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(srcH - 1, Math.ceil(cy + rad));
-  for (let y = y0; y <= y1; y++) {
-    const dy = y - cy;
-    for (let x = x0; x <= x1; x++) {
-      if ((x - cx) * (x - cx) + dy * dy <= r2) mask[y * srcW + x] = 0;
+  const radius = Math.max(2, (Number(brushEl.value) || 12) * (srcW / 220));
+  const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100 };
+  if (!lastPaintPt) {
+    applyBrushDab(raw, mask, srcW, srcH, cx, cy, opts);
+  } else {
+    const dist = Math.hypot(cx - lastPaintPt.x, cy - lastPaintPt.y);
+    const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.3)));
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      applyBrushDab(raw, mask, srcW, srcH, lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t, opts);
     }
   }
+  lastPaintPt = { x: cx, y: cy };
   render2dPreview();
 };
 
-eraseBtn.addEventListener('click', () => {
-  erasing = !erasing;
-  eraseBtn.setAttribute('aria-pressed', String(erasing));
-  canvas2d.style.cursor = erasing ? 'crosshair' : '';
+for (const btn of brushToolsEl.querySelectorAll('button')) {
+  btn.addEventListener('click', () => {
+    brushMode = btn.dataset.brush;
+    for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === brushMode));
+    canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair';
+  });
+}
+
+undoBtn.addEventListener('click', () => {
+  const prev = undoStack.pop();
+  if (!prev) return;
+  raw = prev.raw; mask = prev.mask;
+  renderAll();
 });
 
 $('btn-restore').addEventListener('click', () => {
-  if (!raw) return;
+  if (!raw || !origRaw) return;
+  pushUndo();
+  raw = new Float32Array(origRaw);
   mask = origMask ? new Uint8Array(origMask) : null;
   renderAll();
 });
 
 canvas2d.addEventListener('pointerdown', (ev) => {
-  if (stageMode === 'preview' && erasing && raw) {
+  if (stageMode === 'preview' && brushMode !== 'off' && raw) {
     canvas2d.setPointerCapture(ev.pointerId);
+    pushUndo();
     painting = true;
-    paintEraseAt(ev);
+    lastPaintPt = null;
+    paintStrokeTo(ev);
     return;
   }
   if (stageMode !== 'crop' || !srcBitmap) return;
@@ -329,7 +363,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
 });
 
 canvas2d.addEventListener('pointermove', (ev) => {
-  if (stageMode === 'preview' && painting) { paintEraseAt(ev); return; }
+  if (stageMode === 'preview' && painting) { paintStrokeTo(ev); return; }
   if (!drag || stageMode !== 'crop') return;
   const p = normPt(ev), minS = 0.08, o = drag.orig;
   if (drag.kind === 'move') {
@@ -345,8 +379,8 @@ canvas2d.addEventListener('pointermove', (ev) => {
   renderCrop();
 });
 
-canvas2d.addEventListener('pointerup', () => { drag = null; painting = false; });
-canvas2d.addEventListener('pointercancel', () => { drag = null; painting = false; });
+canvas2d.addEventListener('pointerup', () => { drag = null; painting = false; lastPaintPt = null; });
+canvas2d.addEventListener('pointercancel', () => { drag = null; painting = false; lastPaintPt = null; });
 
 function downloadBlob(blob, name) {
   const url = URL.createObjectURL(blob);
