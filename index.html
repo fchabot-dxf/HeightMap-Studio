@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>HeightMap Studio</title>
+  <style>
+    :root {
+      --bg: #0e1118;
+      --panel: #161b26;
+      --field: #1f2636;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --border: rgba(255,255,255,0.1);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px 'IBM Plex Sans', system-ui, -apple-system, sans-serif; }
+    .app { display: flex; flex-direction: column; height: 100dvh; }
+    header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .badge { font-size: 11px; padding: 3px 8px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--muted); white-space: nowrap; }
+    .hdr-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+    button { font: inherit; color: inherit; background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; min-height: 38px; cursor: pointer; font-weight: 500; }
+    button.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+    button[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 320px; }
+    .stage { position: relative; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; background: repeating-conic-gradient(#171c28 0% 25%, #111520 0% 50%) 0 0 / 20px 20px; overflow: hidden; }
+    #view-2d, #view-3d { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
+    #view-3d { width: 100%; height: 100%; }
+    #view-2d[hidden], #view-3d[hidden] { display: none; }
+    .empty { text-align: center; color: var(--muted); max-width: 320px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
+    .empty[hidden] { display: none; }
+    .progress-box { position: absolute; inset: auto 16px 16px 16px; max-width: 360px; margin: 0 auto; background: rgba(22,27,38,0.95); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .progress-box[hidden] { display: none; }
+    .bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,0.12); overflow: hidden; }
+    .bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width 150ms ease; }
+    aside { background: var(--panel); border-left: 1px solid var(--border); padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .group { display: flex; flex-direction: column; gap: 8px; }
+    .group[hidden] { display: none; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    label.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .lbl-top { display: flex; justify-content: space-between; }
+    input[type="number"], select { height: 38px; border-radius: 8px; border: 1px solid var(--border); background: var(--field); color: var(--text); padding: 0 10px; font-size: 14px; width: 100%; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); height: 28px; }
+    .chk { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+    .erase-row { display: flex; align-items: center; gap: 8px; }
+    .erase-row input[type="range"] { flex: 1; }
+    .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
+    .view-switch button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 10px; }
+    .exports { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    @media (max-width: 780px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+      aside { border-left: 0; border-top: 1px solid var(--border); max-height: 46dvh; }
+      header h1 { font-size: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>HeightMap Studio</h1>
+      <span class="badge" id="model-badge">Ready</span>
+      <div class="hdr-actions">
+        <div class="view-switch" id="view-switch" hidden>
+          <button type="button" data-mode="2d" aria-pressed="true">2D</button>
+          <button type="button" data-mode="3d" aria-pressed="false">3D</button>
+        </div>
+        <button type="button" class="primary" id="btn-upload">Open Photo</button>
+        <input type="file" id="file-input" accept="image/*" hidden>
+      </div>
+    </header>
+    <main>
+      <div class="stage" id="stage">
+        <div class="empty" id="empty-state">
+          <div>Turn any photo or transparent PNG into a 3D relief STL right in your browser (Depth Anything V2).</div>
+          <button type="button" class="primary" id="btn-upload-empty">Choose Photo / Image</button>
+        </div>
+        <canvas id="view-2d" hidden></canvas>
+        <div id="view-3d" hidden></div>
+        <div class="progress-box" id="progress-box" hidden>
+          <div id="progress-msg">Loading depth model…</div>
+          <div class="bar"><div class="bar-fill" id="progress-bar"></div></div>
+        </div>
+      </div>
+      <aside>
+        <div class="group" id="crop-group" hidden>
+          <div style="font-size:13px;color:var(--muted)">Drag corners on the photo to crop your subject before running AI depth.</div>
+          <div class="row2">
+            <button type="button" id="btn-reset-crop">Reset Crop</button>
+            <button type="button" class="primary" id="btn-analyze">Analyze Depth</button>
+          </div>
+        </div>
+        <div class="group" id="edit-group" hidden>
+          <div class="row2">
+            <label class="fld"><span>Unit</span>
+              <select id="in-unit"><option value="mm">mm</option><option value="in">in</option></select>
+            </label>
+            <label class="fld"><span>Width</span><input type="number" id="in-width" step="any" min="1" value="120"></label>
+          </div>
+          <div class="row2">
+            <label class="fld"><span>Depth Z</span><input type="number" id="in-depth" step="any" min="0.5" value="12"></label>
+            <div style="display:flex;align-items:flex-end"><button type="button" id="btn-back-crop" style="width:100%">Back to Crop</button></div>
+          </div>
+          <label class="fld">
+            <span class="lbl-top"><span>Resolution (px/mm)</span><span id="val-res">3.0 px/mm</span></span>
+            <input type="range" id="in-res" min="1.5" max="5.0" step="0.5" value="3.0">
+          </label>
+          <label class="fld">
+            <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
+            <input type="range" id="in-cut" min="0" max="85" value="15">
+          </label>
+          <label class="fld">
+            <span class="lbl-top"><span>Smoothing</span><span id="val-smooth">1</span></span>
+            <input type="range" id="in-smooth" min="0" max="4" value="1">
+          </label>
+          <div class="erase-row">
+            <button type="button" id="btn-erase" aria-pressed="false">Eraser</button>
+            <input type="range" id="in-brush" min="3" max="30" value="12" title="Brush size">
+            <button type="button" id="btn-restore">Restore</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
+          <div class="exports">
+            <button type="button" class="primary" id="btn-stl">Download STL</button>
+            <button type="button" id="btn-png">Download Heightmap PNG</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

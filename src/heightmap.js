@@ -1,0 +1,164 @@
+// src/heightmap.js — Pure heightmap processing (cutoff, smooth, invert, alpha mask), px/mm sizing, watertight mesh & binary STL writer.
+
+const MIN_GRID_SIDE = 96;
+const MAX_GRID_SIDE = 320;
+export const DEFAULT_PX_PER_MM = 3;
+
+/** Compute target longest grid side in pixels from physical `widthMm` and desired `pxPerMm` (clamped to [96, maxCap]). */
+export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_MM, maxCap = MAX_GRID_SIDE) {
+  const wMm = Math.max(1, Number(widthMm) || 120);
+  const hMm = wMm * (srcH / srcW);
+  const target = Math.round(Math.max(wMm, hMm) * Math.max(0.5, Number(pxPerMm) || DEFAULT_PX_PER_MM));
+  return Math.max(MIN_GRID_SIDE, Math.min(Math.max(MIN_GRID_SIDE, maxCap), target));
+}
+
+/** Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95], and separable box blur `smooth` (0..4). */
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+  const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+  const W = Math.max(2, Math.round(srcW * scale));
+  const H = Math.max(2, Math.round(srcH * scale));
+  let grid = new Float32Array(W * H);
+  const outMask = mask ? new Uint8Array(W * H) : null;
+  for (let y = 0; y < H; y++) {
+    const sy = (y / (H - 1)) * (srcH - 1);
+    const y0 = Math.floor(sy), y1 = Math.min(srcH - 1, y0 + 1), ty = sy - y0;
+    for (let x = 0; x < W; x++) {
+      const sx = (x / (W - 1)) * (srcW - 1);
+      const x0 = Math.floor(sx), x1 = Math.min(srcW - 1, x0 + 1), tx = sx - x0;
+      const idx = y * W + x;
+      if (outMask) {
+        const m = mask[Math.round(sy) * srcW + Math.round(sx)];
+        outMask[idx] = m;
+        if (!m) { grid[idx] = 0; continue; }
+      }
+      const v00 = raw[y0 * srcW + x0], v10 = raw[y0 * srcW + x1];
+      const v01 = raw[y1 * srcW + x0], v11 = raw[y1 * srcW + x1];
+      let v = (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+      if (invert) v = 1 - v;
+      grid[idx] = v;
+    }
+  }
+  const passes = Math.max(0, Math.min(4, Math.round(Number(smooth) || 0)));
+  if (passes > 0) {
+    let tmp = new Float32Array(W * H);
+    for (let p = 0; p < passes; p++) {
+      for (let y = 0; y < H; y++) {
+        const row = y * W;
+        for (let x = 0; x < W; x++) {
+          const xm = x > 0 ? x - 1 : 0, xp = x + 1 < W ? x + 1 : W - 1;
+          tmp[row + x] = (grid[row + xm] + 2 * grid[row + x] + grid[row + xp]) * 0.25;
+        }
+      }
+      for (let y = 0; y < H; y++) {
+        const ym = y > 0 ? y - 1 : 0, yp = y + 1 < H ? y + 1 : H - 1;
+        for (let x = 0; x < W; x++) {
+          const idx = y * W + x;
+          grid[idx] = outMask && !outMask[idx] ? 0 : (tmp[ym * W + x] + 2 * tmp[y * W + x] + tmp[yp * W + x]) * 0.25;
+        }
+      }
+    }
+  }
+  let mn = Infinity, mx = -Infinity;
+  for (let i = 0; i < grid.length; i++) {
+    if (outMask && !outMask[i]) continue;
+    if (grid[i] < mn) mn = grid[i];
+    if (grid[i] > mx) mx = grid[i];
+  }
+  const span = mx - mn > 1e-6 ? mx - mn : 1;
+  const cut = Math.max(0, Math.min(0.95, Number(cutoff) || 0));
+  const denom = 1 - cut;
+  for (let i = 0; i < grid.length; i++) {
+    if (outMask && !outMask[i]) { grid[i] = 0; continue; }
+    const n = (grid[i] - mn) / span;
+    grid[i] = n <= cut ? 0 : (n - cut) / denom;
+  }
+  return { W, H, data: grid };
+}
+
+/**
+ * Convert processed heightmap grid [0..1] into a watertight Float32Array triangle mesh (9 floats/tri).
+ * Top surface has z in [0..depthMm] (y flipped so image top = +Y), with a flat base at z = 0 and closed side walls.
+ */
+export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, cutoff = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, smooth, invert, mask, maxSide });
+  const wMm = Math.max(1, Number(widthMm) || 120);
+  const hMm = wMm * (srcH / srcW);
+  const zMm = Math.max(0.5, Number(depthMm) || 12);
+
+  const topTris = (W - 1) * (H - 1) * 2;
+  const sideTris = 2 * ((W - 1) * 2 + (H - 1) * 2);
+  const botTris = 2;
+  const tris = new Float32Array((topTris + sideTris + botTris) * 9);
+  let ptr = 0;
+  const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+    tris[ptr++] = ax; tris[ptr++] = ay; tris[ptr++] = az;
+    tris[ptr++] = bx; tris[ptr++] = by; tris[ptr++] = bz;
+    tris[ptr++] = cx; tris[ptr++] = cy; tris[ptr++] = cz;
+  };
+  const px = (i) => (i / (W - 1)) * wMm;
+  const py = (j) => ((H - 1 - j) / (H - 1)) * hMm;
+  const pz = (i, j) => data[j * W + i] * zMm;
+
+  for (let j = 0; j < H - 1; j++) {
+    const y0 = py(j), y1 = py(j + 1);
+    for (let i = 0; i < W - 1; i++) {
+      const x0 = px(i), x1 = px(i + 1);
+      const z00 = pz(i, j), z10 = pz(i + 1, j), z01 = pz(i, j + 1), z11 = pz(i + 1, j + 1);
+      push(x0, y0, z00, x0, y1, z01, x1, y1, z11);
+      push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
+    }
+  }
+  push(0, 0, 0, wMm, hMm, 0, 0, hMm, 0);
+  push(0, 0, 0, wMm, 0, 0, wMm, hMm, 0);
+
+  for (let i = 0; i < W - 1; i++) {
+    const x0 = px(i), x1 = px(i + 1);
+    const zt0 = pz(i, 0), zt1 = pz(i + 1, 0);
+    push(x0, hMm, 0, x0, hMm, zt0, x1, hMm, zt1);
+    push(x0, hMm, 0, x1, hMm, zt1, x1, hMm, 0);
+    const zb0 = pz(i, H - 1), zb1 = pz(i + 1, H - 1);
+    push(x0, 0, 0, x1, 0, zb1, x0, 0, zb0);
+    push(x0, 0, 0, x1, 0, 0, x1, 0, zb1);
+  }
+  for (let j = 0; j < H - 1; j++) {
+    const y0 = py(j), y1 = py(j + 1);
+    const zl0 = pz(0, j), zl1 = pz(0, j + 1);
+    push(0, y0, 0, 0, y1, zl1, 0, y0, zl0);
+    push(0, y0, 0, 0, y1, 0, 0, y1, zl1);
+    const zr0 = pz(W - 1, j), zr1 = pz(W - 1, j + 1);
+    push(wMm, y0, 0, wMm, y0, zr0, wMm, y1, zr1);
+    push(wMm, y0, 0, wMm, y1, zr1, wMm, y1, 0);
+  }
+
+  return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, W, H, data };
+}
+
+/** Encode Float32Array triangles (9 floats/tri) as a standard binary STL Uint8Array. */
+export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
+  const count = Math.floor(tris.length / 9);
+  const buf = new ArrayBuffer(84 + count * 50);
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  const hdr = new TextEncoder().encode(String(label).slice(0, 79));
+  bytes.set(hdr, 0);
+  view.setUint32(80, count, true);
+  let off = 84;
+  for (let i = 0; i < count; i++) {
+    const b = i * 9;
+    const ax = tris[b], ay = tris[b + 1], az = tris[b + 2];
+    const bx = tris[b + 3], by = tris[b + 4], bz = tris[b + 5];
+    const cx = tris[b + 6], cy = tris[b + 7], cz = tris[b + 8];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-12) { nx /= len; ny /= len; nz /= len; } else { nx = 0; ny = 0; nz = 1; }
+    view.setFloat32(off, nx, true); view.setFloat32(off + 4, ny, true); view.setFloat32(off + 8, nz, true);
+    view.setFloat32(off + 12, ax, true); view.setFloat32(off + 16, ay, true); view.setFloat32(off + 20, az, true);
+    view.setFloat32(off + 24, bx, true); view.setFloat32(off + 28, by, true); view.setFloat32(off + 32, bz, true);
+    view.setFloat32(off + 36, cx, true); view.setFloat32(off + 40, cy, true); view.setFloat32(off + 44, cz, true);
+    view.setUint16(off + 48, 0, true);
+    off += 50;
+  }
+  return bytes;
+}

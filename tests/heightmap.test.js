@@ -1,0 +1,38 @@
+// tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
+import assert from 'node:assert/strict';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl } from '../src/heightmap.js';
+
+let checks = 0;
+const ok = (c, m) => { assert.ok(c, m); checks++; };
+
+const W = 40, H = 30;
+const raw = new Float32Array(W * H);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const dx = (x - W / 2) / 10, dy = (y - H / 2) / 10;
+    const r2 = dx * dx + dy * dy;
+    raw[y * W + x] = r2 < 1 ? 0.1 + 0.9 * Math.sqrt(1 - r2) : 0.1;
+  }
+}
+
+ok(gridSideForWidth(100, W, H, 3) === 300, '3 px/mm on 100 mm -> 300 px');
+ok(gridSideForWidth(100, W, H, 5, 500) === 500, '5 px/mm on 100 mm -> 500 px on PC');
+ok(gridSideForWidth(20, W, H, 1.5) === 96, 'clamped to 96 px min');
+
+const proc = processDepthGrid(raw, W, H, { cutoff: 0.2, smooth: 1 });
+ok(proc.data[0] === 0, 'cutoff clears background');
+ok(proc.data[Math.floor(H / 2) * W + Math.floor(W / 2)] > 0.8, 'center dome preserved');
+
+const mask = new Uint8Array(W * H);
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) mask[y * W + x] = (x >= 10 && x <= 30 && y >= 5 && y <= 25) ? 1 : 0;
+const masked = processDepthGrid(raw, W, H, { cutoff: 0, smooth: 1, invert: true, mask });
+ok(masked.data[0] === 0, 'transparent mask stays 0 even with invert + smooth');
+
+const { tris, widthMm, heightMm, depthMm } = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, cutoff: 0.2, smooth: 1 });
+ok(Math.abs(widthMm - 80) < 1e-6 && Math.abs(heightMm - 60) < 1e-6 && Math.abs(depthMm - 10) < 1e-6, 'exact physical mm');
+const stl = trisToBinaryStl(tris, 'test-mitten');
+const view = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
+const triCount = view.getUint32(80, true);
+ok(triCount === tris.length / 9 && stl.byteLength === 84 + triCount * 50, `valid binary STL (${triCount} tris, ${stl.byteLength} bytes)`);
+
+console.log(`heightmap.test.js: ${checks} checks passed`);

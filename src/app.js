@@ -1,0 +1,370 @@
+// src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, DEFAULT_PX_PER_MM } from './heightmap.js';
+
+const $ = (id) => document.getElementById(id);
+const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+const maxPxPerMm = isMobile ? 4.5 : 5.0;
+const maxCap = isMobile ? 320 : 500;
+
+const badgeEl = $('model-badge');
+const fileIn = $('file-input');
+const emptyEl = $('empty-state');
+const canvas2d = $('view-2d');
+const view3dEl = $('view-3d');
+const viewSwitch = $('view-switch');
+const progBox = $('progress-box');
+const progMsg = $('progress-msg');
+const progBar = $('progress-bar');
+const cropGroup = $('crop-group');
+const editGroup = $('edit-group');
+
+const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
+const cutEl = $('in-cut'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
+const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
+const eraseBtn = $('btn-erase'), brushEl = $('in-brush');
+
+resEl.max = String(maxPxPerMm);
+badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
+
+const worker = new Worker(new URL('./depth-worker.js', import.meta.url), { type: 'module' });
+let jobSeq = 0;
+
+let srcBitmap = null, fileName = 'relief';
+let crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
+let viewMode = '2d'; // '2d' | '3d'
+let raw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
+let erasing = false, painting = false, drag = null;
+let threeState = null;
+
+const per = () => (unitEl.value === 'in' ? 25.4 : 1);
+const widthMm = () => Math.max(1, (Number(widthEl.value) || 0) * per() || 120);
+const depthMm = () => Math.max(0.5, (Number(depthEl.value) || 0) * per() || 12);
+
+unitEl.addEventListener('change', () => {
+  const prev = unitEl.value === 'in' ? 1 : 25.4;
+  const next = per();
+  widthEl.value = Number(((Number(widthEl.value) * prev) / next).toFixed(2));
+  depthEl.value = Number(((Number(depthEl.value) * prev) / next).toFixed(2));
+  renderAll();
+});
+
+for (const b of [$('btn-upload'), $('btn-upload-empty')]) {
+  b.addEventListener('click', () => fileIn.click());
+}
+
+fileIn.addEventListener('change', async () => {
+  const f = fileIn.files && fileIn.files[0];
+  fileIn.value = '';
+  if (!f) return;
+  fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
+  if (srcBitmap && srcBitmap.close) srcBitmap.close();
+  srcBitmap = await createImageBitmap(f);
+  crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  raw = null; mask = null; origMask = null;
+  setStage('crop');
+});
+
+function setStage(next) {
+  stageMode = next;
+  emptyEl.hidden = next !== 'empty';
+  progBox.hidden = next !== 'loading';
+  cropGroup.hidden = next !== 'crop';
+  editGroup.hidden = next !== 'preview';
+  viewSwitch.hidden = next !== 'preview';
+  if (next !== 'preview') viewMode = '2d';
+  canvas2d.hidden = next === 'empty' || (next === 'preview' && viewMode !== '2d');
+  view3dEl.hidden = !(next === 'preview' && viewMode === '3d');
+  renderAll();
+}
+
+function renderCrop() {
+  if (!srcBitmap || stageMode !== 'crop') return;
+  const scale = Math.min(1, 700 / Math.max(srcBitmap.width, srcBitmap.height));
+  const W = Math.max(40, Math.round(srcBitmap.width * scale));
+  const H = Math.max(40, Math.round(srcBitmap.height * scale));
+  canvas2d.width = W; canvas2d.height = H;
+  const ctx = canvas2d.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(srcBitmap, 0, 0, W, H);
+  const x = crop.x0 * W, y = crop.y0 * H, w = (crop.x1 - crop.x0) * W, h = (crop.y1 - crop.y0) * H;
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, W, y);
+  ctx.fillRect(0, y + h, W, H - (y + h));
+  ctx.fillRect(0, y, x, h);
+  ctx.fillRect(x + w, y, W - (x + w), h);
+  ctx.strokeStyle = '#3b82f6';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+  const hs = 12;
+  ctx.fillStyle = '#fff';
+  for (const [hx, hy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+    ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+    ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+  }
+}
+
+function currentProcessed(sideOverride = null) {
+  const pxMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
+  const maxSide = sideOverride || gridSideForWidth(widthMm(), srcW, srcH, pxMm, maxCap);
+  return processDepthGrid(raw, srcW, srcH, {
+    cutoff: Number(cutEl.value) / 100,
+    smooth: Number(smoothEl.value),
+    invert: invertEl.checked,
+    mask,
+    maxSide,
+  });
+}
+
+function render2dPreview() {
+  if (!raw || stageMode !== 'preview' || viewMode !== '2d') return;
+  const { W, H, data } = currentProcessed(320);
+  canvas2d.width = W; canvas2d.height = H;
+  const ctx = canvas2d.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i], p = i * 4;
+    if (v <= 0) {
+      img.data[p] = 0; img.data[p + 1] = 0; img.data[p + 2] = 0; img.data[p + 3] = 0;
+    } else {
+      const g = Math.round(35 + v * 220);
+      img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+async function render3dPreview() {
+  if (!raw || stageMode !== 'preview' || viewMode !== '3d') return;
+  if (!threeState) {
+    const [THREE, { OrbitControls }] = await Promise.all([
+      import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js'),
+      import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js'),
+    ]);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    view3dEl.appendChild(renderer.domElement);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
+    camera.position.set(0, -140, 160);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    const dl = new THREE.DirectionalLight(0xffffff, 0.95);
+    dl.position.set(80, -100, 220);
+    scene.add(dl);
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05 }));
+    scene.add(mesh);
+    const tick = () => {
+      if (viewMode === '3d' && stageMode === 'preview') {
+        const r = view3dEl.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          renderer.setSize(r.width, r.height, false);
+          camera.aspect = r.width / r.height;
+          camera.updateProjectionMatrix();
+        }
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      requestAnimationFrame(tick);
+    };
+    tick();
+    threeState = { THREE, mesh, camera, controls };
+  }
+  const { tris, widthMm: w, heightMm: h, depthMm: d } = heightmapToMesh(raw, srcW, srcH, {
+    widthMm: widthMm(),
+    depthMm: depthMm(),
+    cutoff: Number(cutEl.value) / 100,
+    smooth: Number(smoothEl.value),
+    invert: invertEl.checked,
+    mask,
+    maxSide: 180,
+  });
+  const geom = new threeState.THREE.BufferGeometry();
+  // Center geometry around origin
+  const centered = new Float32Array(tris.length);
+  for (let i = 0; i < tris.length; i += 3) {
+    centered[i] = tris[i] - w / 2;
+    centered[i + 1] = tris[i + 1] - h / 2;
+    centered[i + 2] = tris[i + 2] - d / 2;
+  }
+  geom.setAttribute('position', new threeState.THREE.BufferAttribute(centered, 3));
+  geom.computeVertexNormals();
+  threeState.mesh.geometry.dispose();
+  threeState.mesh.geometry = geom;
+}
+
+function renderAll() {
+  const pxMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
+  if (raw) {
+    const side = gridSideForWidth(widthMm(), srcW, srcH, pxMm, maxCap);
+    const scale = Math.min(1, side / Math.max(srcW, srcH));
+    valRes.textContent = `${pxMm.toFixed(1)} px/mm · ${Math.round(srcW * scale)}×${Math.round(srcH * scale)}`;
+  } else {
+    valRes.textContent = `${pxMm.toFixed(1)} px/mm`;
+  }
+  valCut.textContent = `${cutEl.value}%`;
+  valSmooth.textContent = `${smoothEl.value}`;
+  if (stageMode === 'crop') renderCrop();
+  if (stageMode === 'preview') {
+    if (viewMode === '2d') render2dPreview();
+    else render3dPreview();
+  }
+}
+
+for (const el of [widthEl, depthEl, resEl, cutEl, smoothEl, invertEl]) {
+  el.addEventListener('input', renderAll);
+}
+
+for (const btn of viewSwitch.querySelectorAll('button')) {
+  btn.addEventListener('click', () => {
+    viewMode = btn.dataset.mode;
+    for (const b of viewSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === viewMode));
+    canvas2d.hidden = viewMode !== '2d';
+    view3dEl.hidden = viewMode !== '3d';
+    renderAll();
+  });
+}
+
+$('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
+$('btn-back-crop').addEventListener('click', () => setStage('crop'));
+
+$('btn-analyze').addEventListener('click', async () => {
+  if (!srcBitmap) return;
+  setStage('loading');
+  const sx = Math.round(crop.x0 * srcBitmap.width);
+  const sy = Math.round(crop.y0 * srcBitmap.height);
+  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * srcBitmap.width));
+  const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * srcBitmap.height));
+  const cropped = await createImageBitmap(srcBitmap, sx, sy, sw, sh);
+  const id = ++jobSeq;
+  const onMsg = (ev) => {
+    const m = ev.data || {};
+    if (m.id !== id) return;
+    if (m.deviceLabel && m.backend && m.modelLabel) {
+      badgeEl.textContent = `${m.deviceLabel} · ${m.backend.toUpperCase()} · ${m.modelLabel}`;
+    }
+    if (m.type === 'progress') {
+      if (m.phase === 'download' && Number.isFinite(m.progress)) {
+        progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${m.progress}%`;
+        progBar.style.width = `${m.progress}%`;
+      } else if (m.phase === 'infer') {
+        progMsg.textContent = `Analyzing image (${m.backend})…`;
+        progBar.style.width = '100%';
+      }
+    } else if (m.type === 'done') {
+      worker.removeEventListener('message', onMsg);
+      raw = m.data; mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null; srcW = m.W; srcH = m.H;
+      if (m.hasAlpha) cutEl.value = '0';
+      setStage('preview');
+    } else if (m.type === 'error') {
+      worker.removeEventListener('message', onMsg);
+      progMsg.textContent = `Error: ${m.message}`;
+    }
+  };
+  worker.addEventListener('message', onMsg);
+  worker.postMessage({ id, bitmap: cropped }, [cropped]);
+});
+
+const normPt = (ev) => {
+  const r = canvas2d.getBoundingClientRect();
+  return { x: Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width))), y: Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height))) };
+};
+
+const paintEraseAt = (ev) => {
+  if (stageMode !== 'preview' || !erasing || !raw) return;
+  if (!mask) mask = new Uint8Array(srcW * srcH).fill(1);
+  const p = normPt(ev), cx = p.x * srcW, cy = p.y * srcH;
+  const rad = Math.max(2, (Number(brushEl.value) || 12) * (srcW / 220)), r2 = rad * rad;
+  const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(srcW - 1, Math.ceil(cx + rad));
+  const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(srcH - 1, Math.ceil(cy + rad));
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - cy;
+    for (let x = x0; x <= x1; x++) {
+      if ((x - cx) * (x - cx) + dy * dy <= r2) mask[y * srcW + x] = 0;
+    }
+  }
+  render2dPreview();
+};
+
+eraseBtn.addEventListener('click', () => {
+  erasing = !erasing;
+  eraseBtn.setAttribute('aria-pressed', String(erasing));
+  canvas2d.style.cursor = erasing ? 'crosshair' : '';
+});
+
+$('btn-restore').addEventListener('click', () => {
+  if (!raw) return;
+  mask = origMask ? new Uint8Array(origMask) : null;
+  renderAll();
+});
+
+canvas2d.addEventListener('pointerdown', (ev) => {
+  if (stageMode === 'preview' && erasing && raw) {
+    canvas2d.setPointerCapture(ev.pointerId);
+    painting = true;
+    paintEraseAt(ev);
+    return;
+  }
+  if (stageMode !== 'crop' || !srcBitmap) return;
+  const p = normPt(ev), tol = 0.08, near = (a, b) => Math.abs(a - b) < tol;
+  const L = near(p.x, crop.x0), R = near(p.x, crop.x1), T = near(p.y, crop.y0), B = near(p.y, crop.y1);
+  let kind = null;
+  if (L && T) kind = 'nw'; else if (R && T) kind = 'ne'; else if (L && B) kind = 'sw'; else if (R && B) kind = 'se';
+  else if (p.x >= crop.x0 && p.x <= crop.x1 && p.y >= crop.y0 && p.y <= crop.y1) kind = 'move';
+  if (!kind) return;
+  canvas2d.setPointerCapture(ev.pointerId);
+  drag = { kind, start: p, orig: { ...crop } };
+});
+
+canvas2d.addEventListener('pointermove', (ev) => {
+  if (stageMode === 'preview' && painting) { paintEraseAt(ev); return; }
+  if (!drag || stageMode !== 'crop') return;
+  const p = normPt(ev), minS = 0.08, o = drag.orig;
+  if (drag.kind === 'move') {
+    const dx = Math.max(-o.x0, Math.min(1 - o.x1, p.x - drag.start.x));
+    const dy = Math.max(-o.y0, Math.min(1 - o.y1, p.y - drag.start.y));
+    crop = { x0: o.x0 + dx, y0: o.y0 + dy, x1: o.x1 + dx, y1: o.y1 + dy };
+  } else {
+    if (drag.kind.includes('w')) crop.x0 = Math.min(o.x1 - minS, Math.max(0, p.x));
+    if (drag.kind.includes('e')) crop.x1 = Math.max(o.x0 + minS, Math.min(1, p.x));
+    if (drag.kind.includes('n')) crop.y0 = Math.min(o.y1 - minS, Math.max(0, p.y));
+    if (drag.kind.includes('s')) crop.y1 = Math.max(o.y0 + minS, Math.min(1, p.y));
+  }
+  renderCrop();
+});
+
+canvas2d.addEventListener('pointerup', () => { drag = null; painting = false; });
+canvas2d.addEventListener('pointercancel', () => { drag = null; painting = false; });
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$('btn-stl').addEventListener('click', () => {
+  if (!raw) return;
+  const pxPerMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
+  const wMm = widthMm(), dMm = depthMm();
+  const { tris } = heightmapToMesh(raw, srcW, srcH, {
+    widthMm: wMm, depthMm: dMm,
+    cutoff: Number(cutEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
+    maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
+  });
+  downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);
+});
+
+$('btn-png').addEventListener('click', () => {
+  if (!raw) return;
+  const { W, H, data } = currentProcessed();
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(W, H);
+  for (let i = 0; i < data.length; i++) {
+    const v = Math.round(Math.max(0, Math.min(1, data[i])) * 255), p = i * 4;
+    img.data[p] = v; img.data[p + 1] = v; img.data[p + 2] = v; img.data[p + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  c.toBlob((blob) => { if (blob) downloadBlob(blob, `${fileName}-heightmap.png`); }, 'image/png');
+});
