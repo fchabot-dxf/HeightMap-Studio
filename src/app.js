@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,9 +23,10 @@ const cropGroup = $('crop-group');
 const editGroup = $('edit-group');
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
-const cutEl = $('in-cut'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
+const cutEl = $('in-cut'), contrastEl = $('in-contrast'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const stlModeEl = $('in-stl-mode'), baseEl = $('in-base'), holesEl = $('in-holes');
-const valRes = $('val-res'), valCut = $('val-cut'), valSink = $('val-sink'), valSmooth = $('val-smooth');
+const valRes = $('val-res'), valCut = $('val-cut'), valContrast = $('val-contrast'), valSink = $('val-sink'), valSmooth = $('val-smooth');
+const pBrightEl = $('in-pbright'), pContEl = $('in-pcont'), valPBright = $('val-pbright'), valPCont = $('val-pcont');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
 const undoBtn = $('btn-undo'), redoBtn = $('btn-redo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
@@ -87,6 +88,8 @@ function setPhotoFromBitmap(bmp) {
   origPhotoRgba = new Uint8ClampedArray(photoRgba);
   photoUndoStack.length = 0;
   photoRedoStack.length = 0;
+  if (pBrightEl) pBrightEl.value = '0';
+  if (pContEl) pContEl.value = '100';
 }
 
 const per = () => (unitEl.value === 'in' ? 25.4 : 1);
@@ -223,6 +226,7 @@ function currentProcessed(sideOverride = null) {
   const maxSide = sideOverride || gridSideForWidth(widthMm(), srcW, srcH, pxMm, maxCap);
   return processDepthGrid(raw, srcW, srcH, {
     cutoff: Number(cutEl.value) / 100,
+    contrast: Number(contrastEl.value) / 100,
     sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
@@ -311,6 +315,7 @@ async function render3dPreview() {
     solid: stlModeEl.value === 'solid',
     holes: holesEl.checked,
     cutoff: Number(cutEl.value) / 100,
+    contrast: Number(contrastEl.value) / 100,
     sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
@@ -342,8 +347,11 @@ function renderAll() {
   }
   $('val-depth').textContent = `${Number(depthEl.value).toFixed(unitEl.value === 'in' ? 2 : 1)} ${unitEl.value}`;
   valCut.textContent = `${cutEl.value}%`;
+  valContrast.textContent = `${contrastEl.value}%`;
   valSink.textContent = `${sinkEl.value}%`;
   valSmooth.textContent = `${smoothEl.value}`;
+  valPBright.textContent = `${pBrightEl.value}`;
+  valPCont.textContent = `${pContEl.value}%`;
   valBrush.textContent = `${brushEl.value} px`;
   valHard.textContent = `${hardEl.value}%`;
   const isMagic = stageMode === 'crop' && brushMode === 'magic';
@@ -359,7 +367,7 @@ function renderAll() {
   }
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
   el.addEventListener('input', renderAll);
 }
 stlModeEl.addEventListener('change', renderAll);
@@ -381,6 +389,36 @@ window.addEventListener('resize', () => {
 });
 
 $('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
+let toneSnap = null;
+const beginTone = () => {
+  if (!photoRgba) return;
+  if (!toneSnap) { pushUndo(); toneSnap = new Uint8ClampedArray(photoRgba); }
+};
+const applyTone = () => {
+  if (!photoRgba) return;
+  if (!toneSnap) beginTone();
+  adjustPhotoTone(toneSnap, photoRgba, Number(pBrightEl.value), Number(pContEl.value) / 100);
+  renderAll();
+};
+for (const sl of [pBrightEl, pContEl]) {
+  sl.addEventListener('pointerdown', () => { toneSnap = null; beginTone(); });
+  sl.addEventListener('input', applyTone);
+  sl.addEventListener('change', () => { toneSnap = null; scheduleAutosave(); });
+}
+const doPhotoTransform = (op) => {
+  if (!photoRgba) return;
+  pushUndo();
+  const res = transformPhotoRgba(photoRgba, photoW, photoH, op);
+  photoRgba = res.rgba;
+  if (origPhotoRgba) origPhotoRgba = transformPhotoRgba(origPhotoRgba, photoW, photoH, op).rgba;
+  photoW = res.W; photoH = res.H;
+  if (op === 'rotate90') crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  updateSourceCard();
+  renderAll();
+  scheduleAutosave();
+};
+$('btn-rotate').addEventListener('click', () => doPhotoTransform('rotate90'));
+$('btn-flip').addEventListener('click', () => doPhotoTransform('fliph'));
 for (const btn of stageTabs.querySelectorAll('button')) {
   btn.addEventListener('click', () => {
     const t = btn.dataset.tab;
@@ -670,7 +708,7 @@ $('btn-stl').addEventListener('click', () => {
   const wMm = widthMm(), dMm = depthMm();
   const { tris } = heightmapToMesh(raw, srcW, srcH, {
     widthMm: wMm, depthMm: dMm, baseMm: baseMm(), solid: stlModeEl.value === 'solid', holes: holesEl.checked,
-    cutoff: Number(cutEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
+    cutoff: Number(cutEl.value) / 100, contrast: Number(contrastEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
   });
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);
@@ -680,7 +718,7 @@ $('btn-step').addEventListener('click', () => {
   if (!raw) return;
   const stepText = heightmapToStep(raw, srcW, srcH, {
     widthMm: widthMm(), depthMm: depthMm(), baseMm: baseMm(), solid: stlModeEl.value === 'solid',
-    cutoff: Number(cutEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
+    cutoff: Number(cutEl.value) / 100, contrast: Number(contrastEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: 64, label: fileName,
   });
   downloadBlob(new Blob([stepText], { type: 'application/step' }), `${fileName}-relief.step`);
@@ -885,7 +923,7 @@ async function serializeProject(id, name) {
     origMask: origMask ? new Uint8Array(origMask) : null,
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
-      res: resEl.value, cut: cutEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
+      res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
       stlMode: stlModeEl.value, holes: holesEl.checked, model: $('in-model') ? $('in-model').value : 'auto',
     },
   };
@@ -919,6 +957,7 @@ async function restoreProject(rec) {
   if (s.base != null) baseEl.value = s.base;
   if (s.res) resEl.value = s.res;
   if (s.cut != null) cutEl.value = s.cut;
+  if (s.contrast != null) contrastEl.value = s.contrast;
   if (s.sink != null) sinkEl.value = s.sink;
   if (s.smooth != null) smoothEl.value = s.smooth;
   invertEl.checked = !!s.invert;
@@ -936,7 +975,7 @@ function scheduleAutosave() {
   }, 1000);
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, sinkEl, smoothEl, invertEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl]) {
   el.addEventListener('change', scheduleAutosave);
 }
 

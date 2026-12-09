@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -25,6 +25,17 @@ ok(proc.data[Math.floor(H / 2) * W + Math.floor(W / 2)] > 0.8, 'center dome pres
 
 const sunk = processDepthGrid(raw, W, H, { cutoff: 0, sink: 0.3, smooth: 0 });
 ok(sunk.data[0] === 0 && Math.abs(sunk.data[Math.floor(H / 2) * W + Math.floor(W / 2)] - 0.7) < 0.02, 'sink cuts from bottom without rescaling peak back to 1');
+
+const boosted = processDepthGrid(raw, W, H, { cutoff: 0.1, contrast: 2.0, smooth: 0 });
+ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data[0] === 0, 'contrast=2.0 boosts midtones while keeping 0 floor');
+
+// Photo tone & rotate/flip helpers
+const tSrc = new Uint8ClampedArray([100, 150, 200, 255, 50, 100, 150, 128]);
+const tDst = new Uint8ClampedArray(tSrc.length);
+adjustPhotoTone(tSrc, tDst, 0, 1.5);
+ok(tDst[0] < 100 && tDst[2] > 200 && tDst[3] === 255 && tDst[7] === 128, 'adjustPhotoTone applies contrast and preserves alpha');
+const rot = transformPhotoRgba(tSrc, 2, 1, 'rotate90');
+ok(rot.W === 1 && rot.H === 2 && rot.rgba[0] === 100 && rot.rgba[4] === 50, 'rotate90 swaps dimensions and rotates pixels');
 
 const mask = new Uint8Array(W * H);
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) mask[y * W + x] = (x >= 10 && x <= 30 && y >= 5 && y <= 25) ? 1 : 0;

@@ -184,6 +184,20 @@
                 </select>
               </label>
               <div class="row2">
+                <button type="button" id="btn-rotate">Rotate 90°</button>
+                <button type="button" id="btn-flip">Flip H</button>
+              </div>
+              <div class="row2">
+                <label class="fld">
+                  <span class="lbl-top"><span>Brightness</span><span id="val-pbright">0</span></span>
+                  <input type="range" id="in-pbright" min="-50" max="50" value="0">
+                </label>
+                <label class="fld">
+                  <span class="lbl-top"><span>Contrast</span><span id="val-pcont">100%</span></span>
+                  <input type="range" id="in-pcont" min="50" max="200" value="100">
+                </label>
+              </div>
+              <div class="row2">
                 <button type="button" id="btn-reset-crop">Reset Crop</button>
                 <button type="button" id="btn-ps-open">Photometric 4-Shot</button>
               </div>
@@ -237,7 +251,11 @@
               <div class="sec-title">Relief Tuning</div>
               <label class="fld">
                 <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
-                <input type="range" id="in-cut" min="0" max="85" value="15">
+                <input type="range" id="in-cut" min="0" max="95" value="15">
+              </label>
+              <label class="fld">
+                <span class="lbl-top"><span>Contrast</span><span id="val-contrast">100%</span></span>
+                <input type="range" id="in-contrast" min="100" max="300" step="5" value="100">
               </label>
               <label class="fld">
                 <span class="lbl-top"><span>Sink into floor</span><span id="val-sink">0%</span></span>
