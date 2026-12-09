@@ -121,4 +121,22 @@ const psFrames = lights.map(([lx, ly, lz]) => {
 const psRes = photometricStereoDepth(psFrames, psW, psH, 45);
 ok(psRes.data[16 * psW + 16] > psRes.data[0] + 0.5, 'photometric stereo reconstructs center hemisphere peak above flat edge');
 
+// Photometric stereo auto-alignment: shift frames 1..3 by a few pixels (simulating handheld shake)
+const shifts = [[0, 0], [3, -2], [-2, 3], [2, 2]];
+const shiftedFrames = psFrames.map((src, k) => {
+  const [sx, sy] = shifts[k];
+  const out = new Uint8ClampedArray(psW * psH * 4);
+  for (let y = 0; y < psH; y++) {
+    const yy = Math.max(0, Math.min(psH - 1, y - sy));
+    for (let x = 0; x < psW; x++) {
+      const xx = Math.max(0, Math.min(psW - 1, x - sx));
+      const sp = (yy * psW + xx) * 4, dp = (y * psW + x) * 4;
+      out[dp] = src[sp]; out[dp + 1] = src[sp + 1]; out[dp + 2] = src[sp + 2]; out[dp + 3] = 255;
+    }
+  }
+  return out;
+});
+const psAligned = photometricStereoDepth(shiftedFrames, psW, psH, 45);
+ok(psAligned.data[16 * psW + 16] > psAligned.data[0] + 0.5, 'photometric auto-align corrects handheld shift between shots');
+
 console.log(`heightmap.test.js: ${checks} checks passed`);

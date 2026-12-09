@@ -578,6 +578,117 @@ function fft1d(re, im, invert = false) {
   }
 }
 
+function fft2dSquare(re, im, M, invert = false) {
+  const rowRe = new Float32Array(M), rowIm = new Float32Array(M);
+  for (let y = 0; y < M; y++) {
+    const off = y * M;
+    for (let x = 0; x < M; x++) { rowRe[x] = re[off + x]; rowIm[x] = im[off + x]; }
+    fft1d(rowRe, rowIm, invert);
+    for (let x = 0; x < M; x++) { re[off + x] = rowRe[x]; im[off + x] = rowIm[x]; }
+  }
+  for (let x = 0; x < M; x++) {
+    for (let y = 0; y < M; y++) { rowRe[y] = re[y * M + x]; rowIm[y] = im[y * M + x]; }
+    fft1d(rowRe, rowIm, invert);
+    for (let y = 0; y < M; y++) { re[y * M + x] = rowRe[y]; im[y * M + x] = rowIm[y]; }
+  }
+}
+
+/**
+ * Align `target` luma to `ref` luma via edge-magnitude 2D FFT cross-correlation (illumination-invariant)
+ * plus a local ±2 px refinement, returning a shifted Float32Array of size `W * H`.
+ */
+function alignLumaByEdges(ref, target, W, H) {
+  const S = 128;
+  const edgeGrid = (buf) => {
+    const small = new Float32Array(S * S);
+    for (let y = 0; y < S; y++) {
+      const sy = Math.min(H - 1, Math.round((y / (S - 1)) * (H - 1)));
+      for (let x = 0; x < S; x++) {
+        const sx = Math.min(W - 1, Math.round((x / (S - 1)) * (W - 1)));
+        small[y * S + x] = buf[sy * W + sx];
+      }
+    }
+    const edge = new Float32Array(S * S);
+    let mean = 0;
+    for (let y = 1; y < S - 1; y++) {
+      for (let x = 1; x < S - 1; x++) {
+        const gx = small[y * S + x + 1] - small[y * S + x - 1];
+        const gy = small[(y + 1) * S + x] - small[(y - 1) * S + x];
+        const m = Math.hypot(gx, gy);
+        edge[y * S + x] = m;
+        mean += m;
+      }
+    }
+    mean /= S * S;
+    for (let i = 0; i < edge.length; i++) edge[i] -= mean;
+    return edge;
+  };
+
+  const rRe = edgeGrid(ref), rIm = new Float32Array(S * S);
+  const tRe = edgeGrid(target), tIm = new Float32Array(S * S);
+  fft2dSquare(rRe, rIm, S, false);
+  fft2dSquare(tRe, tIm, S, false);
+
+  const cRe = new Float32Array(S * S), cIm = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) {
+    // R = F(ref) * conj(F(target))
+    const re = rRe[i] * tRe[i] + rIm[i] * tIm[i];
+    const im = rIm[i] * tRe[i] - rRe[i] * tIm[i];
+    const mag = Math.hypot(re, im) + 1e-6;
+    cRe[i] = re / mag;
+    cIm[i] = im / mag;
+  }
+  fft2dSquare(cRe, cIm, S, true);
+
+  const maxShift = Math.floor(S * 0.22);
+  let bestDx = 0, bestDy = 0, bestVal = -Infinity;
+  for (let dy = -maxShift; dy <= maxShift; dy++) {
+    const yy = (dy + S) % S;
+    for (let dx = -maxShift; dx <= maxShift; dx++) {
+      const xx = (dx + S) % S;
+      const v = cRe[yy * S + xx];
+      if (v > bestVal) { bestVal = v; bestDx = dx; bestDy = dy; }
+    }
+  }
+
+  let shiftX = Math.round((bestDx * (W - 1)) / (S - 1));
+  let shiftY = Math.round((bestDy * (H - 1)) / (S - 1));
+
+  // Local ±2 px refinement on full-res edge magnitudes (sampled every 2 px for speed)
+  const gradAt = (buf, x, y) => {
+    if (x <= 0 || x >= W - 1 || y <= 0 || y >= H - 1) return 0;
+    return Math.hypot(buf[y * W + x + 1] - buf[y * W + x - 1], buf[(y + 1) * W + x] - buf[(y - 1) * W + x]);
+  };
+  let bestRefScore = -Infinity, refX = shiftX, refY = shiftY;
+  for (let oy = -2; oy <= 2; oy++) {
+    for (let ox = -2; ox <= 2; ox++) {
+      const sx = shiftX + ox, sy = shiftY + oy;
+      let score = 0;
+      for (let y = 4; y < H - 4; y += 2) {
+        const ty = y - sy;
+        if (ty <= 1 || ty >= H - 2) continue;
+        for (let x = 4; x < W - 4; x += 2) {
+          const tx = x - sx;
+          if (tx <= 1 || tx >= W - 2) continue;
+          score += gradAt(ref, x, y) * gradAt(target, tx, ty);
+        }
+      }
+      if (score > bestRefScore) { bestRefScore = score; refX = sx; refY = sy; }
+    }
+  }
+
+  if (refX === 0 && refY === 0) return target;
+  const out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const ty = Math.max(0, Math.min(H - 1, y - refY));
+    for (let x = 0; x < W; x++) {
+      const tx = Math.max(0, Math.min(W - 1, x - refX));
+      out[y * W + x] = target[ty * W + tx];
+    }
+  }
+  return out;
+}
+
 /**
  * Compute normalized `[0..1]` heightmap from 4 aligned RGBA images lit from `[left, right, top, bottom]`.
  * Uses exposure-normalized 4-light photometric stereo + Frankot-Chellappa FFT integration.
@@ -614,7 +725,10 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
 
   const elev = (Math.max(15, Math.min(75, Number(lightElevDeg) || 45)) * Math.PI) / 180;
   const cEl = Math.cos(elev), sEl = Math.sin(elev);
-  const [iL, iR, iT, iB] = lumas;
+  const iL = lumas[0];
+  const iR = alignLumaByEdges(iL, lumas[1], W, H);
+  const iT = alignLumaByEdges(iL, lumas[2], W, H);
+  const iB = alignLumaByEdges(iL, lumas[3], W, H);
 
   // Power-of-2 grid for 2D FFT integration (mirrors edges to reduce boundary wrap artifacts)
   let M = 1;
@@ -636,23 +750,8 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
     }
   }
 
-  const fft2d = (re, im, invert = false) => {
-    const rowRe = new Float32Array(M), rowIm = new Float32Array(M);
-    for (let y = 0; y < M; y++) {
-      const off = y * M;
-      for (let x = 0; x < M; x++) { rowRe[x] = re[off + x]; rowIm[x] = im[off + x]; }
-      fft1d(rowRe, rowIm, invert);
-      for (let x = 0; x < M; x++) { re[off + x] = rowRe[x]; im[off + x] = rowIm[x]; }
-    }
-    for (let x = 0; x < M; x++) {
-      for (let y = 0; y < M; y++) { rowRe[y] = re[y * M + x]; rowIm[y] = im[y * M + x]; }
-      fft1d(rowRe, rowIm, invert);
-      for (let y = 0; y < M; y++) { re[y * M + x] = rowRe[y]; im[y * M + x] = rowIm[y]; }
-    }
-  };
-
-  fft2d(pRe, pIm, false);
-  fft2d(qRe, qIm, false);
+  fft2dSquare(pRe, pIm, M, false);
+  fft2dSquare(qRe, qIm, M, false);
 
   const zRe = new Float32Array(M * M), zIm = new Float32Array(M * M);
   for (let v = 0; v < M; v++) {
@@ -667,7 +766,7 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
       zIm[idx] = (-wx * pRe[idx] - wy * qRe[idx]) / denom;
     }
   }
-  fft2d(zRe, zIm, true);
+  fft2dSquare(zRe, zIm, M, true);
 
   const raw = new Float32Array(N);
   let mn = Infinity, mx = -Infinity;
