@@ -128,7 +128,7 @@ function setStage(next) {
   editGroup.hidden = next !== 'preview';
   brushGroup.hidden = next !== 'crop' && next !== 'preview';
   if (next === 'crop') $('brush-slot').appendChild(brushGroup);
-  else if (next === 'preview') editGroup.insertBefore(brushGroup, invertEl.closest('label'));
+  else if (next === 'preview') $('edit-brush-slot').appendChild(brushGroup);
   if (next === 'crop' || next === 'preview') syncBrushLabels(next);
   viewSwitch.hidden = next !== 'preview';
   $('btn-back-crop').hidden = next !== 'preview';
