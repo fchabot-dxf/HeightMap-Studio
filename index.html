@@ -87,6 +87,14 @@
     .proj-meta span { font-size: 11px; color: var(--muted); }
     .proj-btns { display: flex; gap: 4px; }
     .proj-btns button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
+    .note { font-size: 11px; line-height: 1.4; color: var(--muted); }
+    .note.warn { color: #fbbf24; }
+    .note[hidden] { display: none; }
+    .status-line { position: fixed; z-index: 60; top: 8px; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(560px, 94vw); display: flex; align-items: flex-start; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 10px; background: #2a2f3d; border: 1px solid var(--border); box-shadow: 0 6px 20px rgba(0,0,0,0.4); font-size: 13px; }
+    .status-line[hidden] { display: none; }
+    .status-line button { min-height: 26px; padding: 0 8px; flex-shrink: 0; }
+    .dl-ask { display: flex; flex-direction: column; gap: 8px; }
+    .dl-ask[hidden] { display: none; }
     @media (max-width: 780px) {
       main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
       aside { border-left: 0; border-top: 1px solid var(--border); max-height: 46dvh; }
@@ -121,6 +129,7 @@
         <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
       </div>
     </header>
+    <div class="status-line" id="status-line" role="status" hidden><span id="status-msg"></span><button type="button" id="btn-status-close" aria-label="Dismiss">×</button></div>
     <main>
       <div class="stage" id="stage">
         <div class="empty" id="empty-state">
@@ -136,6 +145,11 @@
         <div class="progress-box" id="progress-box" hidden>
           <div id="progress-msg">Loading depth model…</div>
           <div class="bar"><div class="bar-fill" id="progress-bar"></div></div>
+          <div class="dl-ask" id="dl-ask" hidden>
+            <div id="dl-ask-msg"></div>
+            <div class="row2"><button type="button" class="primary" id="btn-dl-yes">Yes</button><button type="button" id="btn-dl-no">No</button></div>
+          </div>
+          <button type="button" id="btn-cancel-job">Cancel</button>
         </div>
       </div>
       <aside>
@@ -183,6 +197,7 @@
                   <option value="photometric">Photometric Stereo (4 Lights)</option>
                 </select>
               </label>
+              <div class="note" id="model-licence">Models and licences: Depth Small and Upscale (Swin2SR) are Apache-2.0. Depth Base and Large (CC-BY-NC-4.0) and Remove BG (RMBG-1.4, Bria licence) are for non-commercial use only.</div>
               <div class="row2">
                 <button type="button" id="btn-rotate">Rotate 90°</button>
                 <button type="button" id="btn-flip">Flip H</button>
@@ -208,6 +223,7 @@
           </div>
         </div>
         <div class="group" id="edit-group" hidden>
+          <div class="note warn" id="stale-note" hidden>Old height map: the photo was rotated or flipped after it was analyzed. Go to Photo and press Analyze to update it.</div>
           <div class="side-tabs" id="edit-tabs">
             <button type="button" data-pane="size" aria-pressed="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg>

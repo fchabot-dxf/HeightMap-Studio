@@ -3,9 +3,21 @@ import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, h
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
-const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+// Phone or tablet: decided here only; the worker gets it in each job message.
+// iPadOS Safari reports a Mac user agent, so a touch-screen "Mac" is an iPad.
+const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const maxPxPerMm = isMobile ? 4.5 : 5.0;
 const maxCap = isMobile ? 480 : 800;
+// A loaded photo is downscaled once to this long side. The largest consumer of photo pixels is the Remove BG model
+// input (1024 px on PC, 768 on phones, depth-worker.js); depth takes 518-700, Texture Relief 640, the export grid is
+// built from the depth map (<= 800). 2048 = 2x that largest input, so a crop down to half the frame still feeds it in full.
+const PHOTO_MAX_SIDE = 2048;
+// Undo memory: at most this many steps, and at most this many bytes per undo or redo stack (shared buffers counted once).
+const UNDO_MAX_STEPS = 15;
+const UNDO_MAX_BYTES = (isMobile ? 96 : 384) * 2 ** 20;
+// Photometric 4-light build works at this long side; frames are decoded at this width.
+const PS_BUILD_SIDE = 512;
 
 const badgeEl = $('model-badge');
 const stageEl = $('stage');
@@ -21,6 +33,9 @@ const progMsg = $('progress-msg');
 const progBar = $('progress-bar');
 const cropGroup = $('crop-group');
 const editGroup = $('edit-group');
+const modelEl = $('in-model');
+const statusEl = $('status-line'), statusMsg = $('status-msg');
+const dlAsk = $('dl-ask'), dlAskMsg = $('dl-ask-msg'), dlYes = $('btn-dl-yes'), dlNo = $('btn-dl-no');
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
 const cutEl = $('in-cut'), contrastEl = $('in-contrast'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
@@ -34,24 +49,83 @@ $('brush-slot').appendChild(brushGroup);
 
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
+if (isMobile) modelEl.querySelector('option[value="large"]').remove();
 
-const worker = new Worker(new URL('./depth-worker.js', import.meta.url), { type: 'module' });
-let jobSeq = 0;
+/** One plain status line for errors and notices (no popups). Empty text hides it. */
+function setStatus(text) {
+  statusMsg.textContent = text || '';
+  statusEl.hidden = !text;
+}
+$('btn-status-close').addEventListener('click', () => setStatus(''));
+const errText = (err) => (err && err.message) || String(err);
 
-let srcBitmap = null, photoRgba = null, origPhotoRgba = null, photoW = 0, photoH = 0, fileName = 'relief';
+let photoRgba = null, origPhotoRgba = null, photoW = 0, photoH = 0, fileName = 'relief';
+let photoGen = 0; // bumped on every change of the photo's pixels or size
+let tone = { b: 0, c: 100 }; // Brightness / Contrast slider values the photo currently carries
 let crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
 let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
+let depthStale = false; // the photo was rotated or flipped after its depth map was made
 let brushMode = 'off', painting = false, lastPaintPt = null, drag = null;
 const undoStack = [], redoStack = [];
 const photoUndoStack = [], photoRedoStack = [];
 let threeState = null;
 let threePromise = null;
 
+const photoChanged = () => { photoGen++; };
+
+// Redraw at most once per animation frame; `job` (e.g. a tone pass) runs just before that redraw.
+const frameJobs = new Set();
+let frameId = 0;
+function runFrame() {
+  frameId = 0;
+  const jobs = [...frameJobs];
+  frameJobs.clear();
+  for (const job of jobs) job();
+  renderAll();
+}
+function requestRender(job) {
+  if (job) frameJobs.add(job);
+  if (!frameId) frameId = requestAnimationFrame(runFrame);
+}
+function flushRender() {
+  if (!frameId) return;
+  cancelAnimationFrame(frameId);
+  runFrame();
+}
+
+// The full-resolution photo lives in ONE canvas, refreshed only when the photo changed.
+let photoCanvas = null, photoCanvasGen = -1;
+function photoCanvasNow() {
+  if (!photoCanvas) photoCanvas = document.createElement('canvas');
+  if (photoCanvas.width !== photoW || photoCanvas.height !== photoH) {
+    photoCanvas.width = photoW; photoCanvas.height = photoH;
+    photoCanvasGen = -1;
+  }
+  if (photoCanvasGen !== photoGen) {
+    photoCanvas.getContext('2d').putImageData(new ImageData(photoRgba, photoW, photoH), 0, 0);
+    photoCanvasGen = photoGen;
+  }
+  return photoCanvas;
+}
+function scaledCanvas(src, maxSide) {
+  const scale = Math.min(1, maxSide / Math.max(src.width, src.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(src.width * scale)); c.height = Math.max(1, Math.round(src.height * scale));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+const pngBlob = (canvas) => new Promise((resolve, reject) => {
+  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
+});
+
 let srcFileLabel = 'relief';
 let srcOriginLabel = 'Picked file';
 let srcThumbUrl = null;
+let thumbGen = -1;
 function updateSourceCard() {
   const card = $('source-card');
   if (!card) return;
@@ -61,41 +135,70 @@ function updateSourceCard() {
   $('src-origin').textContent = srcOriginLabel;
   const thumbEl = $('src-thumb');
   if (photoRgba && photoW && photoH) {
-    const scale = Math.min(1, 96 / Math.max(photoW, photoH));
-    const tw = Math.max(1, Math.round(photoW * scale)), th = Math.max(1, Math.round(photoH * scale));
-    const c = document.createElement('canvas'); c.width = tw; c.height = th;
-    const srcC = document.createElement('canvas'); srcC.width = photoW; srcC.height = photoH;
-    srcC.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(photoRgba), photoW, photoH), 0, 0);
-    c.getContext('2d').drawImage(srcC, 0, 0, tw, th);
-    c.toBlob((blob) => {
+    if (thumbGen === photoGen) return;
+    thumbGen = photoGen;
+    scaledCanvas(photoCanvasNow(), 96).toBlob((blob) => {
       if (!blob) return;
       if (srcThumbUrl) URL.revokeObjectURL(srcThumbUrl);
       srcThumbUrl = URL.createObjectURL(blob);
       thumbEl.src = srcThumbUrl;
     }, 'image/png');
   } else if (psFrames[0]?.url) {
+    thumbGen = -1;
     thumbEl.src = psFrames[0].url;
   }
 }
 
-function setPhotoFromBitmap(bmp) {
-  if (srcBitmap && srcBitmap.close) srcBitmap.close();
-  srcBitmap = bmp;
-  photoW = bmp.width; photoH = bmp.height;
-  const c = document.createElement('canvas'); c.width = photoW; c.height = photoH;
-  const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0);
-  photoRgba = ctx.getImageData(0, 0, photoW, photoH).data;
-  origPhotoRgba = new Uint8ClampedArray(photoRgba);
+function setTone(t) {
+  tone = { b: Number(t.b) || 0, c: Number(t.c) || 100 };
+  pBrightEl.value = String(tone.b);
+  pContEl.value = String(tone.c);
+}
+
+/** New photo pixels: becomes the original too, clears photo undo and the tone sliders. */
+function setPhotoPixels(rgba, w, h) {
+  photoW = w; photoH = h;
+  photoRgba = rgba;
+  origPhotoRgba = new Uint8ClampedArray(rgba);
   photoUndoStack.length = 0;
   photoRedoStack.length = 0;
-  if (pBrightEl) pBrightEl.value = '0';
-  if (pContEl) pContEl.value = '100';
+  setTone({ b: 0, c: 100 });
+  photoChanged();
+}
+
+/** Decoded image -> photo, downscaled once to PHOTO_MAX_SIDE. Returns the decoded size. */
+function setPhotoFromBitmap(bmp) {
+  const fullW = bmp.width, fullH = bmp.height;
+  const c = scaledCanvas(bmp, PHOTO_MAX_SIDE);
+  bmp.close();
+  setPhotoPixels(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+  return { fullW, fullH };
 }
 
 const per = () => (unitEl.value === 'in' ? 25.4 : 1);
 const widthMm = () => Math.max(1, (Number(widthEl.value) || 0) * per() || 120);
 const depthMm = () => Math.max(0.5, (Number(depthEl.value) || 0) * per() || 12);
 const baseMm = () => Math.max(0, (Number(baseEl.value) || 0) * per());
+const pxPerMm = () => Number(resEl.value) || DEFAULT_PX_PER_MM;
+const exportGridSide = () => gridSideForWidth(widthMm(), srcW, srcH, pxPerMm(), maxCap);
+
+/** Relief options from the UI: the ONE source for the 2D preview, 3D mesh, STL, STEP and PNG. */
+function reliefOptions(maxSide) {
+  return {
+    widthMm: widthMm(),
+    depthMm: depthMm(),
+    baseMm: baseMm(),
+    solid: stlModeEl.value === 'solid',
+    holes: holesEl.checked,
+    cutoff: Number(cutEl.value) / 100,
+    contrast: Number(contrastEl.value) / 100,
+    sink: Number(sinkEl.value) / 100,
+    smooth: Number(smoothEl.value),
+    invert: invertEl.checked,
+    mask,
+    maxSide,
+  };
+}
 
 unitEl.addEventListener('change', () => {
   const prev = unitEl.value === 'in' ? 1 : 25.4;
@@ -118,16 +221,31 @@ for (const b of [$('btn-camera'), $('btn-camera-empty'), $('btn-replace-cam')]) 
   b.addEventListener('click', () => cameraIn.click());
 }
 
+const decodeFailText = (f, err) => (/hei[cf]/i.test(f.type || '') || /\.hei[cf]$/i.test(f.name || '')
+  ? `Can't open "${f.name}": this browser can't read HEIC photos. On the iPhone choose Settings > Camera > Formats > Most Compatible, or share the photo as JPEG.`
+  : `Can't open "${f.name || 'this image'}": ${errText(err)}`);
+
 const loadImageFile = async (input, fromCamera = false) => {
   const f = input.files && input.files[0];
   input.value = '';
   if (!f) return;
+  let bmp;
+  try {
+    bmp = await createImageBitmap(f);
+  } catch (err) {
+    setStatus(decodeFailText(f, err));
+    return;
+  }
+  abandonJob();
+  setStatus('');
   srcFileLabel = f.webkitRelativePath || f.name || (fromCamera ? 'camera-photo.jpg' : 'relief');
   fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
-  setPhotoFromBitmap(await createImageBitmap(f));
-  srcOriginLabel = `${fromCamera ? 'Camera' : 'Picked file'} · ${photoW}×${photoH} (path hidden by browser)`;
+  const { fullW, fullH } = setPhotoFromBitmap(bmp);
+  const from = fullW !== photoW || fullH !== photoH ? ` (from ${fullW}×${fullH})` : '';
+  srcOriginLabel = `${fromCamera ? 'Camera' : 'Picked file'} · ${photoW}×${photoH}${from} (path hidden by browser)`;
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
   raw = null; mask = null; origMask = null;
+  depthStale = false;
   setStage('crop');
 };
 
@@ -161,6 +279,13 @@ function syncBrushLabels(next) {
   }
 }
 
+/** The Heightmap tab and the edit panel say so when the depth map belongs to the photo before a rotate/flip. */
+function syncDepthStale() {
+  const hmTab = stageTabs.querySelector('[data-tab="preview"]');
+  hmTab.textContent = raw && depthStale ? 'Heightmap (old)' : 'Heightmap';
+  $('stale-note').hidden = !(raw && depthStale);
+}
+
 function setStage(next) {
   stageMode = next;
   emptyEl.hidden = next !== 'empty';
@@ -178,6 +303,7 @@ function setStage(next) {
   hmTab.disabled = !raw;
   photoTab.setAttribute('aria-pressed', String(next === 'crop'));
   hmTab.setAttribute('aria-pressed', String(next === 'preview'));
+  syncDepthStale();
   viewSwitch.hidden = next !== 'preview';
   $('btn-analyze').hidden = next !== 'crop';
   $('btn-upload').classList.toggle('primary', next === 'empty');
@@ -201,9 +327,7 @@ function renderCrop() {
   canvas2d.width = W; canvas2d.height = H;
   const ctx = canvas2d.getContext('2d');
   ctx.clearRect(0, 0, W, H);
-  const tmp = document.createElement('canvas'); tmp.width = photoW; tmp.height = photoH;
-  tmp.getContext('2d').putImageData(new ImageData(photoRgba, photoW, photoH), 0, 0);
-  ctx.drawImage(tmp, 0, 0, W, H);
+  ctx.drawImage(photoCanvasNow(), 0, 0, W, H);
   const x = crop.x0 * W, y = crop.y0 * H, w = (crop.x1 - crop.x0) * W, h = (crop.y1 - crop.y0) * H;
   ctx.fillStyle = 'rgba(0,0,0,0.5)';
   ctx.fillRect(0, 0, W, y);
@@ -221,18 +345,8 @@ function renderCrop() {
   }
 }
 
-function currentProcessed(sideOverride = null) {
-  const pxMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
-  const maxSide = sideOverride || gridSideForWidth(widthMm(), srcW, srcH, pxMm, maxCap);
-  return processDepthGrid(raw, srcW, srcH, {
-    cutoff: Number(cutEl.value) / 100,
-    contrast: Number(contrastEl.value) / 100,
-    sink: Number(sinkEl.value) / 100,
-    smooth: Number(smoothEl.value),
-    invert: invertEl.checked,
-    mask,
-    maxSide,
-  });
+function currentProcessed(maxSide = exportGridSide()) {
+  return processDepthGrid(raw, srcW, srcH, reliefOptions(maxSide));
 }
 
 function render2dPreview() {
@@ -255,73 +369,61 @@ function render2dPreview() {
   ctx.putImageData(img, 0, 0);
 }
 
+async function buildThree() {
+  const [THREE, { OrbitControls }] = await Promise.all([
+    import('three'),
+    import('three/addons/controls/OrbitControls.js'),
+  ]);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.domElement.style.display = 'block';
+  view3dEl.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
+  camera.up.set(0, 0, 1);
+  camera.position.set(0, -140, 160);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+  const dl = new THREE.DirectionalLight(0xffffff, 0.95);
+  dl.position.set(80, -100, 220);
+  scene.add(dl);
+  const fill = new THREE.DirectionalLight(0x93c5fd, 0.25);
+  fill.position.set(-100, 120, 80);
+  scene.add(fill);
+  const mesh = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
+  );
+  scene.add(mesh);
+  const tick = () => {
+    if ((viewMode === '3d' || viewMode === 'split') && stageMode === 'preview') {
+      const r = view3dEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        renderer.setSize(r.width, r.height, false);
+        camera.aspect = r.width / r.height;
+        camera.updateProjectionMatrix();
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(tick);
+  };
+  tick();
+  threeState = { THREE, mesh, camera, controls };
+  return threeState;
+}
+
 async function render3dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '3d' && viewMode !== 'split')) return;
   if (!threeState) {
-    if (!threePromise) {
-      threePromise = (async () => {
-        const [THREE, { OrbitControls }] = await Promise.all([
-          import('three'),
-          import('three/addons/controls/OrbitControls.js'),
-        ]);
-        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-        renderer.domElement.style.width = '100%';
-        renderer.domElement.style.height = '100%';
-        renderer.domElement.style.display = 'block';
-        view3dEl.appendChild(renderer.domElement);
-        const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
-        camera.up.set(0, 0, 1);
-        camera.position.set(0, -140, 160);
-        const controls = new OrbitControls(camera, renderer.domElement);
-        controls.enableDamping = true;
-        scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-        const dl = new THREE.DirectionalLight(0xffffff, 0.95);
-        dl.position.set(80, -100, 220);
-        scene.add(dl);
-        const fill = new THREE.DirectionalLight(0x93c5fd, 0.25);
-        fill.position.set(-100, 120, 80);
-        scene.add(fill);
-        const mesh = new THREE.Mesh(
-          new THREE.BufferGeometry(),
-          new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
-        );
-        scene.add(mesh);
-        const tick = () => {
-          if ((viewMode === '3d' || viewMode === 'split') && stageMode === 'preview') {
-            const r = view3dEl.getBoundingClientRect();
-            if (r.width > 0 && r.height > 0) {
-              renderer.setSize(r.width, r.height, false);
-              camera.aspect = r.width / r.height;
-              camera.updateProjectionMatrix();
-            }
-            controls.update();
-            renderer.render(scene, camera);
-          }
-          requestAnimationFrame(tick);
-        };
-        tick();
-        threeState = { THREE, mesh, camera, controls };
-        return threeState;
-      })();
-    }
+    // A failed load (offline, CDN down) is not kept: the next redraw tries again.
+    if (!threePromise) threePromise = buildThree().catch((err) => { threePromise = null; throw err; });
     await threePromise;
   }
-  const { tris, widthMm: w, heightMm: h, totalDepthMm: d } = heightmapToMesh(raw, srcW, srcH, {
-    widthMm: widthMm(),
-    depthMm: depthMm(),
-    baseMm: baseMm(),
-    solid: stlModeEl.value === 'solid',
-    holes: holesEl.checked,
-    cutoff: Number(cutEl.value) / 100,
-    contrast: Number(contrastEl.value) / 100,
-    sink: Number(sinkEl.value) / 100,
-    smooth: Number(smoothEl.value),
-    invert: invertEl.checked,
-    mask,
-    maxSide: 360,
-  });
+  const { tris, widthMm: w, heightMm: h, totalDepthMm: d } = heightmapToMesh(raw, srcW, srcH, reliefOptions(360));
   const geom = new threeState.THREE.BufferGeometry();
   // Center geometry around origin
   const centered = new Float32Array(tris.length);
@@ -336,14 +438,18 @@ async function render3dPreview() {
   threeState.mesh.geometry = geom;
 }
 
+function syncUndoButtons() {
+  undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
+  redoBtn.disabled = stageMode === 'crop' ? photoRedoStack.length === 0 : redoStack.length === 0;
+}
+
 function renderAll() {
-  const pxMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
   if (raw) {
-    const side = gridSideForWidth(widthMm(), srcW, srcH, pxMm, maxCap);
+    const side = exportGridSide();
     const scale = Math.min(1, side / Math.max(srcW, srcH));
-    valRes.textContent = `${pxMm.toFixed(1)} px/mm · ${Math.round(srcW * scale)}×${Math.round(srcH * scale)}`;
+    valRes.textContent = `${pxPerMm().toFixed(1)} px/mm · ${Math.round(srcW * scale)}×${Math.round(srcH * scale)}`;
   } else {
-    valRes.textContent = `${pxMm.toFixed(1)} px/mm`;
+    valRes.textContent = `${pxPerMm().toFixed(1)} px/mm`;
   }
   $('val-depth').textContent = `${Number(depthEl.value).toFixed(unitEl.value === 'in' ? 2 : 1)} ${unitEl.value}`;
   valCut.textContent = `${cutEl.value}%`;
@@ -358,17 +464,18 @@ function renderAll() {
   $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
   valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
   baseEl.disabled = stlModeEl.value !== 'solid';
-  undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
-  redoBtn.disabled = stageMode === 'crop' ? photoRedoStack.length === 0 : redoStack.length === 0;
+  syncUndoButtons();
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
     if (viewMode === '2d' || viewMode === 'split') render2dPreview();
-    if (viewMode === '3d' || viewMode === 'split') render3dPreview();
+    if (viewMode === '3d' || viewMode === 'split') {
+      render3dPreview().catch((err) => setStatus(`3D preview failed: ${errText(err)}`));
+    }
   }
 }
 
 for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
-  el.addEventListener('input', renderAll);
+  el.addEventListener('input', () => requestRender());
 }
 stlModeEl.addEventListener('change', renderAll);
 
@@ -389,30 +496,49 @@ window.addEventListener('resize', () => {
 });
 
 $('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
-let toneSnap = null;
+
+// Brightness / Contrast: one drag = one undo step. Each drag applies the change from the slider values at its start
+// to the photo as it was at its start, so values never compound across drags.
+let toneDrag = null; // { snap, b0, c0 }
 const beginTone = () => {
-  if (!photoRgba) return;
-  if (!toneSnap) { pushUndo(); toneSnap = new Uint8ClampedArray(photoRgba); }
+  if (!photoRgba || toneDrag) return;
+  pushUndo();
+  toneDrag = { snap: new Uint8ClampedArray(photoRgba), b0: tone.b, c0: tone.c };
 };
-const applyTone = () => {
-  if (!photoRgba) return;
-  if (!toneSnap) beginTone();
-  adjustPhotoTone(toneSnap, photoRgba, Number(pBrightEl.value), Number(pContEl.value) / 100);
-  renderAll();
+const applyToneNow = () => {
+  if (!toneDrag) return;
+  adjustPhotoTone(toneDrag.snap, photoRgba, Number(pBrightEl.value) - toneDrag.b0, Number(pContEl.value) / toneDrag.c0);
+  photoChanged();
+};
+const endTone = () => {
+  if (!toneDrag) return;
+  flushRender();
+  tone = { b: Number(pBrightEl.value), c: Number(pContEl.value) };
+  toneDrag = null;
+  scheduleAutosave();
 };
 for (const sl of [pBrightEl, pContEl]) {
-  sl.addEventListener('pointerdown', () => { toneSnap = null; beginTone(); });
-  sl.addEventListener('input', applyTone);
-  sl.addEventListener('change', () => { toneSnap = null; scheduleAutosave(); });
+  sl.addEventListener('input', () => { beginTone(); requestRender(applyToneNow); });
+  sl.addEventListener('change', endTone);
 }
+
+/** Crop box after the same rotate (90° clockwise) or horizontal flip as the photo, in 0..1 photo coordinates. */
+const transformCrop = (c, op) => (op === 'fliph'
+  ? { x0: 1 - c.x1, y0: c.y0, x1: 1 - c.x0, y1: c.y1 }
+  : { x0: 1 - c.y1, y0: c.x0, x1: 1 - c.y0, y1: c.x1 });
+
 const doPhotoTransform = (op) => {
   if (!photoRgba) return;
+  flushRender();
   pushUndo();
   const res = transformPhotoRgba(photoRgba, photoW, photoH, op);
   photoRgba = res.rgba;
-  if (origPhotoRgba) origPhotoRgba = transformPhotoRgba(origPhotoRgba, photoW, photoH, op).rgba;
+  origPhotoRgba = transformPhotoRgba(origPhotoRgba, photoW, photoH, op).rgba;
   photoW = res.W; photoH = res.H;
-  if (op === 'rotate90') crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  crop = transformCrop(crop, op);
+  photoChanged();
+  if (raw) depthStale = true;
+  syncDepthStale();
   updateSourceCard();
   renderAll();
   scheduleAutosave();
@@ -445,9 +571,123 @@ function wireSideTabs(tabBarId, prefix) {
 wireSideTabs('crop-tabs', 'crop-pane');
 wireSideTabs('edit-tabs', 'edit-pane');
 
+// AI worker jobs. Only ONE job is current; a message for any other job id is ignored.
+let worker = null, jobSeq = 0, job = null;
+function getWorker() {
+  if (!worker) {
+    worker = new Worker(new URL('./depth-worker.js', import.meta.url), { type: 'module' });
+    worker.addEventListener('message', onWorkerMessage);
+    worker.addEventListener('error', onWorkerCrash);
+    worker.addEventListener('messageerror', onWorkerCrash);
+  }
+  return worker;
+}
+function dropWorker() {
+  if (!worker) return;
+  worker.terminate();
+  worker = null;
+}
+function hideDownloadAsk() {
+  dlAsk.hidden = true;
+  dlYes.onclick = null; dlNo.onclick = null;
+}
+/** A newer action (new photo, project load, Cancel) replaces the running job: stop it and start a new job number. */
+function abandonJob() {
+  jobSeq++;
+  hideDownloadAsk();
+  if (job) {
+    job = null;
+    dropWorker();
+  }
+}
+/** The job ended without a result: back to the photo with a plain message. */
+function endJob(text) {
+  job = null;
+  hideDownloadAsk();
+  if (text) setStatus(text);
+  setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
+}
+function onWorkerCrash(ev) {
+  if (ev.target !== worker) return;
+  ev.preventDefault();
+  dropWorker();
+  const why = ev.message || 'it stopped unexpectedly: out of memory, or it could not load';
+  const text = `The AI worker crashed (${why}). Try again, or pick a smaller model.`;
+  if (job) endJob(text);
+  else setStatus(text);
+}
+$('btn-cancel-job').addEventListener('click', () => {
+  abandonJob();
+  setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
+});
+
+// "Download this model?" answers per model weight file: Yes is kept in this browser, No until the page is reloaded.
+const DL_OK_KEY = 'hm-download-ok:';
+const dlDeclined = new Set();
+function askDownload(m, from) {
+  const reply = (ok) => {
+    hideDownloadAsk();
+    from.postMessage({ id: m.id, type: 'confirm-reply', ok });
+  };
+  if (localStorage.getItem(DL_OK_KEY + m.file) === 'yes') { reply(true); return; }
+  if (dlDeclined.has(m.file)) { reply(false); return; }
+  dlAskMsg.textContent = `Download the ${m.label} model (about ${m.mb} MB)? The browser keeps it afterwards.${m.note || ''}`;
+  dlYes.onclick = () => { localStorage.setItem(DL_OK_KEY + m.file, 'yes'); reply(true); };
+  dlNo.onclick = () => { dlDeclined.add(m.file); reply(false); };
+  dlAsk.hidden = false;
+}
+
+function showProgress(m) {
+  if (m.phase === 'download') {
+    const amount = m.totalMB > 0
+      ? `${Math.round(m.loadedMB)} / ${Math.round(m.totalMB)} MB`
+      : (Number.isFinite(m.progress) ? `${m.progress}%` : '');
+    progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${amount}`;
+    if (Number.isFinite(m.progress)) progBar.style.width = `${m.progress}%`;
+  } else if (m.phase === 'infer') {
+    progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})…`;
+    progBar.style.width = '100%';
+  }
+}
+
+function onWorkerMessage(ev) {
+  const m = ev.data || {};
+  if (!job || m.id !== job.id) return;
+  if (m.deviceLabel && m.backend && m.modelLabel) {
+    badgeEl.textContent = `${m.deviceLabel} · ${m.backend.toUpperCase()} · ${m.modelLabel}`;
+  }
+  if (m.type === 'progress') {
+    showProgress(m);
+  } else if (m.type === 'note') {
+    setStatus(m.message);
+  } else if (m.type === 'confirm-download') {
+    askDownload(m, ev.target);
+  } else if (m.type === 'image-done') {
+    job = null;
+    hideDownloadAsk();
+    setPhotoPixels(m.rgba, m.w, m.h);
+    crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+    setStage('crop');
+  } else if (m.type === 'done') {
+    job = null;
+    hideDownloadAsk();
+    raw = m.data; origRaw = new Float32Array(m.data);
+    mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
+    undoStack.length = 0;
+    redoStack.length = 0;
+    srcW = m.W; srcH = m.H;
+    depthStale = false;
+    if (m.hasAlpha) cutEl.value = '0';
+    if (m.filled) setStatus(`${m.filled} depth pixels came back empty (NaN) from the model; they were filled from their neighbours.`);
+    setStage('preview');
+  } else if (m.type === 'error') {
+    endJob(m.declined ? `${m.message} Pick another model, or reload the page to be asked again.` : `AI step failed: ${m.message}`);
+  }
+}
+
 async function runImageOp(op) {
   if (!photoRgba) return;
-  const model = $('in-model') ? $('in-model').value : 'auto';
+  const model = modelEl.value;
   const sx = Math.round(crop.x0 * photoW);
   const sy = Math.round(crop.y0 * photoH);
   const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW));
@@ -463,59 +703,35 @@ async function runImageOp(op) {
     const W = Math.max(16, Math.round(sw * scale)), H = Math.max(16, Math.round(sh * scale));
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const ctx = c.getContext('2d');
-    const srcC = document.createElement('canvas'); srcC.width = photoW; srcC.height = photoH;
-    srcC.getContext('2d').putImageData(new ImageData(photoRgba, photoW, photoH), 0, 0);
-    ctx.drawImage(srcC, sx, sy, sw, sh, 0, 0, W, H);
+    ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, W, H);
     const res = textureShadingDepth(ctx.getImageData(0, 0, W, H).data, W, H);
     raw = res.data; origRaw = new Float32Array(res.data);
     mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
     undoStack.length = 0; redoStack.length = 0;
     srcW = res.W; srcH = res.H;
+    depthStale = false;
     if (res.hasAlpha) cutEl.value = '0';
     badgeEl.textContent = 'Texture Relief · Instant';
     setStage('preview');
     return;
   }
 
-  setStage('loading');
-  const cropped = await createImageBitmap(new ImageData(photoRgba, photoW, photoH), sx, sy, sw, sh);
+  abandonJob();
   const id = ++jobSeq;
-  const onMsg = async (ev) => {
-    const m = ev.data || {};
-    if (m.id !== id) return;
-    if (m.deviceLabel && m.backend && m.modelLabel) {
-      badgeEl.textContent = `${m.deviceLabel} · ${m.backend.toUpperCase()} · ${m.modelLabel}`;
-    }
-    if (m.type === 'progress') {
-      if (m.phase === 'download' && Number.isFinite(m.progress)) {
-        progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${m.progress}%`;
-        progBar.style.width = `${m.progress}%`;
-      } else if (m.phase === 'infer') {
-        progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})…`;
-        progBar.style.width = '100%';
-      }
-    } else if (m.type === 'image-done') {
-      worker.removeEventListener('message', onMsg);
-      const imgData = new ImageData(m.rgba, m.w, m.h);
-      setPhotoFromBitmap(await createImageBitmap(imgData));
-      crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
-      setStage('crop');
-    } else if (m.type === 'done') {
-      worker.removeEventListener('message', onMsg);
-      raw = m.data; origRaw = new Float32Array(m.data);
-      mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
-      undoStack.length = 0;
-      redoStack.length = 0;
-      srcW = m.W; srcH = m.H;
-      if (m.hasAlpha) cutEl.value = '0';
-      setStage('preview');
-    } else if (m.type === 'error') {
-      worker.removeEventListener('message', onMsg);
-      progMsg.textContent = `Error: ${m.message}`;
-    }
-  };
-  worker.addEventListener('message', onMsg);
-  worker.postMessage({ id, op, bitmap: cropped, model }, [cropped]);
+  job = { id, op };
+  setStatus('');
+  progMsg.textContent = 'Starting…';
+  progBar.style.width = '0%';
+  setStage('loading');
+  let cropped;
+  try {
+    cropped = await createImageBitmap(photoCanvasNow(), sx, sy, sw, sh);
+  } catch (err) {
+    if (job && job.id === id) endJob(`Could not read the photo: ${errText(err)}`);
+    return;
+  }
+  if (!job || job.id !== id) { cropped.close(); return; }
+  getWorker().postMessage({ id, op, bitmap: cropped, model, mobile: isMobile }, [cropped]);
 }
 
 $('btn-rmbg').addEventListener('click', () => runImageOp('remove-bg'));
@@ -527,21 +743,43 @@ const normPt = (ev) => {
   return { x: Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width))), y: Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height))) };
 };
 
+// Undo entries. Photo: { rgba, W, H, orig, crop, tone }. `orig` is never written in place, so entries share it.
+// Depth: { raw, mask }. Each stack keeps at most UNDO_MAX_STEPS entries and UNDO_MAX_BYTES (always at least one).
+function stackBytes(stack) {
+  const seen = new Set();
+  let n = 0;
+  for (const e of stack) {
+    for (const a of [e.rgba, e.orig, e.raw, e.mask]) {
+      if (a && !seen.has(a.buffer)) { seen.add(a.buffer); n += a.byteLength; }
+    }
+  }
+  return n;
+}
+function pushCapped(stack, entry) {
+  stack.push(entry);
+  while (stack.length > 1 && (stack.length > UNDO_MAX_STEPS || stackBytes(stack) > UNDO_MAX_BYTES)) stack.shift();
+}
+const photoSnapshot = () => ({ rgba: new Uint8ClampedArray(photoRgba), W: photoW, H: photoH, orig: origPhotoRgba, crop: { ...crop }, tone: { ...tone } });
+function applyPhotoSnapshot(s) {
+  photoRgba = s.rgba; photoW = s.W; photoH = s.H;
+  origPhotoRgba = s.orig;
+  crop = { ...s.crop };
+  setTone(s.tone);
+  photoChanged();
+}
+const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
+
 const pushUndo = () => {
   if (stageMode === 'crop' && photoRgba) {
-    photoUndoStack.push(new Uint8ClampedArray(photoRgba));
-    if (photoUndoStack.length > 15) photoUndoStack.shift();
+    pushCapped(photoUndoStack, photoSnapshot());
     photoRedoStack.length = 0;
-    undoBtn.disabled = false;
-    redoBtn.disabled = true;
+  } else if (raw) {
+    pushCapped(undoStack, depthSnapshot());
+    redoStack.length = 0;
+  } else {
     return;
   }
-  if (!raw) return;
-  undoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
-  if (undoStack.length > 15) undoStack.shift();
-  redoStack.length = 0;
-  undoBtn.disabled = false;
-  redoBtn.disabled = true;
+  syncUndoButtons();
 };
 
 const paintStrokeTo = (ev) => {
@@ -571,8 +809,8 @@ const paintStrokeTo = (ev) => {
     }
   }
   lastPaintPt = { x: cx, y: cy };
-  if (isCrop) renderCrop();
-  else renderAll();
+  if (isCrop) photoChanged();
+  requestRender();
 };
 
 for (const btn of brushToolsEl.querySelectorAll('button')) {
@@ -585,33 +823,37 @@ for (const btn of brushToolsEl.querySelectorAll('button')) {
 }
 
 const doUndo = () => {
+  flushRender();
   if (stageMode === 'crop') {
     const prev = photoUndoStack.pop();
     if (!prev || !photoRgba) return;
-    photoRedoStack.push(new Uint8ClampedArray(photoRgba));
-    photoRgba = prev;
+    pushCapped(photoRedoStack, photoSnapshot());
+    applyPhotoSnapshot(prev);
+    updateSourceCard();
     renderAll();
     return;
   }
   const prev = undoStack.pop();
   if (!prev || !raw) return;
-  redoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
+  pushCapped(redoStack, depthSnapshot());
   raw = prev.raw; mask = prev.mask;
   renderAll();
 };
 
 const doRedo = () => {
+  flushRender();
   if (stageMode === 'crop') {
     const next = photoRedoStack.pop();
     if (!next || !photoRgba) return;
-    photoUndoStack.push(new Uint8ClampedArray(photoRgba));
-    photoRgba = next;
+    pushCapped(photoUndoStack, photoSnapshot());
+    applyPhotoSnapshot(next);
+    updateSourceCard();
     renderAll();
     return;
   }
   const next = redoStack.pop();
   if (!next || !raw) return;
-  undoStack.push({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
+  pushCapped(undoStack, depthSnapshot());
   raw = next.raw; mask = next.mask;
   renderAll();
 };
@@ -626,9 +868,12 @@ window.addEventListener('keydown', (ev) => {
 });
 
 $('btn-restore').addEventListener('click', () => {
+  flushRender();
   if (stageMode === 'crop' && photoRgba && origPhotoRgba) {
     pushUndo();
     photoRgba = new Uint8ClampedArray(origPhotoRgba);
+    setTone({ b: 0, c: 100 });
+    photoChanged();
     renderAll();
     return;
   }
@@ -654,6 +899,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
     pushUndo();
     const tol = Math.round(Number(opEl.value) * 0.9);
     applyMagicErase(photoRgba, photoW, photoH, p.x * photoW, p.y * photoH, tol);
+    photoChanged();
     renderCrop();
     return;
   }
@@ -689,7 +935,7 @@ canvas2d.addEventListener('pointermove', (ev) => {
     if (drag.kind.includes('n')) crop.y0 = Math.min(o.y1 - minS, Math.max(0, p.y));
     if (drag.kind.includes('s')) crop.y1 = Math.max(o.y0 + minS, Math.min(1, p.y));
   }
-  renderCrop();
+  requestRender();
 });
 
 canvas2d.addEventListener('pointerup', () => { drag = null; painting = false; lastPaintPt = null; });
@@ -704,23 +950,13 @@ function downloadBlob(blob, name) {
 
 $('btn-stl').addEventListener('click', () => {
   if (!raw) return;
-  const pxPerMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
-  const wMm = widthMm(), dMm = depthMm();
-  const { tris } = heightmapToMesh(raw, srcW, srcH, {
-    widthMm: wMm, depthMm: dMm, baseMm: baseMm(), solid: stlModeEl.value === 'solid', holes: holesEl.checked,
-    cutoff: Number(cutEl.value) / 100, contrast: Number(contrastEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
-    maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
-  });
+  const { tris } = heightmapToMesh(raw, srcW, srcH, reliefOptions(exportGridSide()));
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);
 });
 
 $('btn-step').addEventListener('click', () => {
   if (!raw) return;
-  const stepText = heightmapToStep(raw, srcW, srcH, {
-    widthMm: widthMm(), depthMm: depthMm(), baseMm: baseMm(), solid: stlModeEl.value === 'solid',
-    cutoff: Number(cutEl.value) / 100, contrast: Number(contrastEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
-    maxSide: 64, label: fileName,
-  });
+  const stepText = heightmapToStep(raw, srcW, srcH, { ...reliefOptions(64), label: fileName });
   downloadBlob(new Blob([stepText], { type: 'application/step' }), `${fileName}-relief.step`);
 });
 
@@ -745,8 +981,12 @@ const psLabels = ['Left Light', 'Right Light', 'Top Light', 'Bottom Light'];
 const psFrames = [null, null, null, null];
 let psActiveIdx = 0;
 let psStream = null;
+let psRequest = 0; // bumped by every start and stop: a camera that arrives for an older request is stopped at once
+let psStarting = false;
 
 function stopPsCamera() {
+  psRequest++;
+  psStarting = false;
   if (psStream) {
     for (const t of psStream.getTracks()) t.stop();
     psStream = null;
@@ -755,6 +995,7 @@ function stopPsCamera() {
   psCamWrap.hidden = true;
   psSnapBtn.hidden = true;
   psLiveBtn.textContent = 'Live Camera';
+  renderPsSlots();
 }
 
 function nextPsSlot() {
@@ -790,6 +1031,7 @@ function renderPsSlots() {
     row.className = 'row2';
     const bCam = document.createElement('button');
     bCam.type = 'button'; bCam.textContent = 'Camera';
+    bCam.disabled = !!psStream || psStarting; // the live camera already holds the camera
     bCam.onclick = () => { psActiveIdx = i; psCamIn.click(); };
     const bFile = document.createElement('button');
     bFile.type = 'button'; bFile.textContent = 'File';
@@ -805,16 +1047,47 @@ function renderPsSlots() {
 
 psLiveBtn.addEventListener('click', async () => {
   if (psStream) { stopPsCamera(); return; }
+  if (psStarting) return; // a double tap must not open a second stream
+  const req = ++psRequest;
+  psStarting = true;
+  psLiveBtn.textContent = 'Starting…';
+  renderPsSlots();
+  let stream;
   try {
-    psStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
-    psVideo.srcObject = psStream;
-    psCamWrap.hidden = false;
-    psSnapBtn.hidden = false;
-    psLiveBtn.textContent = 'Stop Camera';
-    updatePsSnapUi();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
   } catch (err) {
-    alert(`Camera unavailable: ${err && err.message ? err.message : err}`);
+    if (req === psRequest) {
+      stopPsCamera();
+      setStatus(`Camera unavailable: ${errText(err)}`);
+    }
+    return;
   }
+  if (req !== psRequest || psModal.hidden || document.hidden) {
+    // The modal was closed (or the page hidden) while the permission prompt was open.
+    for (const t of stream.getTracks()) t.stop();
+    return;
+  }
+  psStarting = false;
+  psStream = stream;
+  for (const t of stream.getTracks()) {
+    t.addEventListener('ended', () => {
+      if (psStream !== stream) return;
+      stopPsCamera();
+      setStatus('The camera stopped (unplugged, or taken by another app).');
+    });
+  }
+  psVideo.srcObject = stream;
+  psCamWrap.hidden = false;
+  psSnapBtn.hidden = false;
+  psLiveBtn.textContent = 'Stop Camera';
+  renderPsSlots();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPsCamera(); });
+window.addEventListener('pagehide', stopPsCamera);
+
+const decodePsFrame = (src) => createImageBitmap(src, { resizeWidth: PS_BUILD_SIDE, resizeQuality: 'high' });
+const jpegBlob = (canvas) => new Promise((resolve, reject) => {
+  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('JPEG encoding failed'))), 'image/jpeg', 0.92);
 });
 
 psSnapBtn.addEventListener('click', async () => {
@@ -823,11 +1096,17 @@ psSnapBtn.addEventListener('click', async () => {
   const c = document.createElement('canvas');
   c.width = psVideo.videoWidth; c.height = psVideo.videoHeight;
   c.getContext('2d').drawImage(psVideo, 0, 0);
-  const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
-  if (!blob) return;
+  let blob, bmp;
+  try {
+    blob = await jpegBlob(c);
+    bmp = await decodePsFrame(blob);
+  } catch (err) {
+    setStatus(`Could not capture the frame: ${errText(err)}`);
+    return;
+  }
   if (psFrames[idx]?.url) URL.revokeObjectURL(psFrames[idx].url);
   if (psFrames[idx]?.bmp?.close) psFrames[idx].bmp.close();
-  psFrames[idx] = { bmp: await createImageBitmap(blob), url: URL.createObjectURL(blob) };
+  psFrames[idx] = { bmp, url: URL.createObjectURL(blob) };
   psActiveIdx = (idx + 1) % 4;
   renderPsSlots();
 });
@@ -836,9 +1115,15 @@ const onPsPick = async (input) => {
   const f = input.files && input.files[0];
   input.value = '';
   if (!f) return;
+  let bmp;
+  try {
+    bmp = await decodePsFrame(f);
+  } catch (err) {
+    setStatus(decodeFailText(f, err));
+    return;
+  }
   if (psFrames[psActiveIdx]?.url) URL.revokeObjectURL(psFrames[psActiveIdx].url);
   if (psFrames[psActiveIdx]?.bmp?.close) psFrames[psActiveIdx].bmp.close();
-  const bmp = await createImageBitmap(f);
   psFrames[psActiveIdx] = { bmp, url: URL.createObjectURL(f) };
   renderPsSlots();
 };
@@ -856,7 +1141,7 @@ psBuildBtn.addEventListener('click', () => {
   if (psFrames.some((x) => !x)) return;
   stopPsCamera();
   const ref = psFrames[0].bmp;
-  const scale = Math.min(1, 512 / Math.max(ref.width, ref.height));
+  const scale = Math.min(1, PS_BUILD_SIDE / Math.max(ref.width, ref.height));
   const W = Math.max(32, Math.round(ref.width * scale));
   const H = Math.max(32, Math.round(ref.height * scale));
   const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -871,6 +1156,7 @@ psBuildBtn.addEventListener('click', () => {
   mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
   undoStack.length = 0; redoStack.length = 0;
   srcW = res.W; srcH = res.H;
+  depthStale = false;
   fileName = 'photometric-relief';
   srcFileLabel = 'Photometric 4-Light';
   srcOriginLabel = `4 shots · ${srcW}×${srcH}`;
@@ -882,22 +1168,18 @@ psBuildBtn.addEventListener('click', () => {
 // IndexedDB project persistence & autosave
 const projModal = $('proj-modal'), projListEl = $('proj-list'), projNameIn = $('in-proj-name'), projSaveBtn = $('btn-proj-save');
 let autosaveTimer = null;
-
-async function rgbaToPngBlob(rgba, w, h, maxSide = null) {
-  const scale = maxSide ? Math.min(1, maxSide / Math.max(w, h)) : 1;
-  const tw = Math.max(1, Math.round(w * scale)), th = Math.max(1, Math.round(h * scale));
-  const src = document.createElement('canvas'); src.width = w; src.height = h;
-  src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
-  const dst = document.createElement('canvas'); dst.width = tw; dst.height = th;
-  dst.getContext('2d').drawImage(src, 0, 0, tw, th);
-  return new Promise((res) => dst.toBlob(res, 'image/png'));
-}
+// The photo PNGs are encoded only when the photo changed since the last save.
+let savedPhoto = { gen: -1, photoBlob: null, thumbBlob: null };
 
 async function serializeProject(id, name) {
   let photoBlob = null, thumbBlob = null;
   if (photoRgba && photoW && photoH) {
-    photoBlob = await rgbaToPngBlob(photoRgba, photoW, photoH);
-    thumbBlob = await rgbaToPngBlob(photoRgba, photoW, photoH, 128);
+    if (savedPhoto.gen !== photoGen) {
+      const gen = photoGen, full = photoCanvasNow();
+      const [p, t] = await Promise.all([pngBlob(full), pngBlob(scaledCanvas(full, 128))]);
+      savedPhoto = { gen, photoBlob: p, thumbBlob: t };
+    }
+    ({ photoBlob, thumbBlob } = savedPhoto);
   } else if (raw && srcW && srcH) {
     const c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
     const ctx = c.getContext('2d'), img = ctx.createImageData(srcW, srcH);
@@ -906,7 +1188,7 @@ async function serializeProject(id, name) {
       img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = (mask && !mask[i]) ? 0 : 255;
     }
     ctx.putImageData(img, 0, 0);
-    thumbBlob = await new Promise((res) => c.toBlob(res, 'image/png'));
+    thumbBlob = await pngBlob(c);
   }
   return {
     id,
@@ -921,23 +1203,28 @@ async function serializeProject(id, name) {
     origRaw: origRaw ? new Float32Array(origRaw) : null,
     mask: mask ? new Uint8Array(mask) : null,
     origMask: origMask ? new Uint8Array(origMask) : null,
+    depthStale,
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
       res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
-      stlMode: stlModeEl.value, holes: holesEl.checked, model: $('in-model') ? $('in-model').value : 'auto',
+      stlMode: stlModeEl.value, holes: holesEl.checked, model: modelEl.value,
     },
   };
 }
 
 async function restoreProject(rec) {
   if (!rec) return;
+  const bmp = rec.photoBlob ? await createImageBitmap(rec.photoBlob) : null;
+  abandonJob();
   fileName = rec.name || 'relief';
   srcFileLabel = rec.name || 'relief';
   srcOriginLabel = 'Saved project (in browser storage)';
-  if (rec.photoBlob) {
-    setPhotoFromBitmap(await createImageBitmap(rec.photoBlob));
+  if (bmp) {
+    setPhotoFromBitmap(bmp);
   } else {
     photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
+    photoUndoStack.length = 0; photoRedoStack.length = 0;
+    photoChanged();
   }
   crop = rec.crop || { x0: 0, y0: 0, x1: 1, y1: 1 };
   srcW = rec.srcW || 0; srcH = rec.srcH || 0;
@@ -945,6 +1232,7 @@ async function restoreProject(rec) {
   origRaw = rec.origRaw ? new Float32Array(rec.origRaw) : null;
   mask = rec.mask ? new Uint8Array(rec.mask) : null;
   origMask = rec.origMask ? new Uint8Array(rec.origMask) : null;
+  depthStale = !!rec.depthStale;
   undoStack.length = 0; redoStack.length = 0;
   const s = rec.settings || {};
   if (s.unit) unitEl.value = s.unit;
@@ -963,7 +1251,8 @@ async function restoreProject(rec) {
   invertEl.checked = !!s.invert;
   if (s.stlMode) stlModeEl.value = s.stlMode;
   holesEl.checked = !!s.holes;
-  if (s.model && $('in-model')) $('in-model').value = s.model;
+  // A model this device does not offer (Large on a phone) falls back to Auto.
+  modelEl.value = s.model && modelEl.querySelector(`option[value="${s.model}"]`) ? s.model : 'auto';
   setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));
 }
 
@@ -971,7 +1260,8 @@ function scheduleAutosave() {
   if (!photoRgba && !raw) return;
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
-    serializeProject('__autosave__', fileName).then((rec) => saveProject(rec)).catch(() => {});
+    serializeProject('__autosave__', fileName).then((rec) => saveProject(rec))
+      .catch((err) => setStatus(`Autosave failed: ${errText(err)}`));
   }, 1000);
 }
 
@@ -980,7 +1270,14 @@ for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, co
 }
 
 async function renderProjectList() {
-  const items = await listProjects();
+  let items;
+  try {
+    items = await listProjects();
+  } catch (err) {
+    projListEl.textContent = '';
+    setStatus(`Could not read saved projects: ${errText(err)}`);
+    return;
+  }
   projListEl.innerHTML = '';
   if (!items.length) {
     projListEl.innerHTML = '<div style="font-size:12px;color:var(--muted)">No saved projects yet.</div>';
@@ -1001,10 +1298,24 @@ async function renderProjectList() {
     btns.className = 'proj-btns';
     const bLoad = document.createElement('button');
     bLoad.type = 'button'; bLoad.className = 'primary'; bLoad.textContent = 'Load';
-    bLoad.onclick = async () => { await restoreProject(it); projModal.hidden = true; };
+    bLoad.onclick = async () => {
+      try {
+        await restoreProject(it);
+        projModal.hidden = true;
+      } catch (err) {
+        setStatus(`Could not load "${it.name || 'relief'}": ${errText(err)}`);
+      }
+    };
     const bDel = document.createElement('button');
     bDel.type = 'button'; bDel.textContent = 'Del';
-    bDel.onclick = async () => { await deleteProject(it.id); renderProjectList(); };
+    bDel.onclick = async () => {
+      try {
+        await deleteProject(it.id);
+      } catch (err) {
+        setStatus(`Could not delete "${it.name || 'relief'}": ${errText(err)}`);
+      }
+      renderProjectList();
+    };
     btns.append(bLoad, bDel);
     row.append(img, meta, btns);
     projListEl.appendChild(row);
@@ -1022,11 +1333,16 @@ projSaveBtn.addEventListener('click', async () => {
   if (!photoRgba && !raw) return;
   const name = projNameIn.value.trim() || fileName || 'relief';
   fileName = name;
-  const rec = await serializeProject(`p_${Date.now()}`, name);
-  await saveProject(rec);
+  try {
+    await saveProject(await serializeProject(`p_${Date.now()}`, name));
+  } catch (err) {
+    setStatus(`Could not save the project: ${errText(err)}`);
+    return;
+  }
   renderProjectList();
 });
 
 getProject('__autosave__').then((rec) => {
-  if (rec && stageMode === 'empty') restoreProject(rec);
-}).catch(() => {});
+  if (rec && stageMode === 'empty') return restoreProject(rec);
+  return null;
+}).catch((err) => setStatus(`Could not restore your last session: ${errText(err)}`));
