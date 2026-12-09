@@ -60,10 +60,12 @@ function updateSourceCard() {
   $('src-origin').textContent = srcOriginLabel;
   const thumbEl = $('src-thumb');
   if (photoRgba && photoW && photoH) {
-    const c = document.createElement('canvas'); c.width = 84; c.height = 84;
+    const scale = Math.min(1, 96 / Math.max(photoW, photoH));
+    const tw = Math.max(1, Math.round(photoW * scale)), th = Math.max(1, Math.round(photoH * scale));
+    const c = document.createElement('canvas'); c.width = tw; c.height = th;
     const srcC = document.createElement('canvas'); srcC.width = photoW; srcC.height = photoH;
     srcC.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(photoRgba), photoW, photoH), 0, 0);
-    c.getContext('2d').drawImage(srcC, 0, 0, 84, 84);
+    c.getContext('2d').drawImage(srcC, 0, 0, tw, th);
     c.toBlob((blob) => {
       if (!blob) return;
       if (srcThumbUrl) URL.revokeObjectURL(srcThumbUrl);
