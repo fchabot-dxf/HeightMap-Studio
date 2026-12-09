@@ -59,16 +59,43 @@ class Cdp {
   }
 }
 
-let server = null, browser = null, cdp = null, profile = null;
+let server = null, browser = null, browserExited = null, cdp = null, profile = null;
+
+// Windows: PIDs of processes still using the test profile (Edge helpers can outlive the main process).
+function profileUsers(dir) {
+  if (process.platform !== 'win32') return [];
+  const needle = dir.replace(/'/g, "''");
+  const out = execFileSync('powershell', ['-NoProfile', '-Command',
+    `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${needle}') } | ForEach-Object { $_.ProcessId }`],
+  { encoding: 'utf8' });
+  return out.split(/\s+/).filter(Boolean).map(Number).filter((pid) => pid !== process.pid);
+}
+
 async function teardown() {
   if (cdp) {
     await Promise.race([cdp.send('Browser.close').catch((e) => console.log(`  (Browser.close: ${e.message})`)), sleep(2000)]);
     cdp.ws.close();
   }
-  if (browser) killTree(browser.pid);
+  if (browser) {
+    // Wait for the browser to really exit before its profile folder is removed; kill it if it does not.
+    const exited = await Promise.race([browserExited.then(() => true), sleep(5000).then(() => false)]);
+    if (!exited) killTree(browser.pid);
+    for (let i = 0; profile && i < 25; i++) {
+      const left = profileUsers(profile);
+      if (!left.length) break;
+      if (i === 10) for (const pid of left) killTree(pid);
+      await sleep(200);
+    }
+  }
   if (server) killTree(server.pid);
-  await sleep(300);
-  if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  if (profile) {
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (err) {
+      // A busy temp folder must not turn a green run red: say which folder was left and keep the exit code.
+      console.log(`  note: could not remove the test profile ${profile} (${err.code || err.message}); it was left in place`);
+    }
+  }
 }
 
 async function main() {
@@ -92,6 +119,7 @@ async function main() {
   browser = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', '--disable-extensions', '--window-size=760,900',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', 'about:blank'], { stdio: 'ignore' });
+  browserExited = new Promise((resolve) => browser.once('exit', resolve));
   const portFile = path.join(profile, 'DevToolsActivePort');
   for (let i = 0; !existsSync(portFile) || readFileSync(portFile, 'utf8').split('\n').length < 2; i++) {
     if (i > 150) throw new Error('browser did not open a debugging port');

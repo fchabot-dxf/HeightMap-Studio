@@ -18,7 +18,10 @@ Run syntax checks and unit tests before every commit:
 node --check src/app.js
 node --check src/heightmap.js
 node --check src/depth-worker.js
+node --check src/depth-fill.js
 node tests/heightmap.test.js
+node tests/depth-fill.test.js
+node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded
 ```
 
 ## Deployment (Cloudflare Pages)
