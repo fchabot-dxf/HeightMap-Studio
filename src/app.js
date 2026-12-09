@@ -48,6 +48,15 @@ const photoUndoStack = [], photoRedoStack = [];
 let threeState = null;
 let threePromise = null;
 
+let srcFileLabel = 'relief';
+function updateSourceCard() {
+  const card = $('source-card');
+  if (!card) return;
+  card.hidden = stageMode === 'empty' || (!photoRgba && !raw);
+  if (card.hidden) return;
+  $('src-name').textContent = srcFileLabel || fileName || 'relief';
+}
+
 function setPhotoFromBitmap(bmp) {
   if (srcBitmap && srcBitmap.close) srcBitmap.close();
   srcBitmap = bmp;
@@ -79,10 +88,10 @@ unitEl.addEventListener('change', () => {
   renderAll();
 });
 
-for (const b of [$('btn-upload'), $('btn-upload-empty')]) {
+for (const b of [$('btn-upload'), $('btn-upload-empty'), $('btn-replace')]) {
   b.addEventListener('click', () => fileIn.click());
 }
-for (const b of [$('btn-camera'), $('btn-camera-empty')]) {
+for (const b of [$('btn-camera'), $('btn-camera-empty'), $('btn-replace-cam')]) {
   b.addEventListener('click', () => cameraIn.click());
 }
 
@@ -90,6 +99,7 @@ const loadImageFile = async (input) => {
   const f = input.files && input.files[0];
   input.value = '';
   if (!f) return;
+  srcFileLabel = f.webkitRelativePath || f.name || 'relief';
   fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
   setPhotoFromBitmap(await createImageBitmap(f));
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
@@ -154,6 +164,7 @@ function setStage(next) {
     viewMode = '2d';
   }
   syncViewVisibility();
+  updateSourceCard();
   renderAll();
   if (next === 'crop' || next === 'preview') scheduleAutosave();
 }
