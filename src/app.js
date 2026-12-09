@@ -24,7 +24,7 @@ const editGroup = $('edit-group');
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
 const cutEl = $('in-cut'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
-const stlModeEl = $('in-stl-mode'), baseEl = $('in-base');
+const stlModeEl = $('in-stl-mode'), baseEl = $('in-base'), holesEl = $('in-holes');
 const valRes = $('val-res'), valCut = $('val-cut'), valSink = $('val-sink'), valSmooth = $('val-smooth');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
@@ -309,6 +309,7 @@ async function render3dPreview() {
     depthMm: depthMm(),
     baseMm: baseMm(),
     solid: stlModeEl.value === 'solid',
+    holes: holesEl.checked,
     cutoff: Number(cutEl.value) / 100,
     sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
@@ -358,7 +359,7 @@ function renderAll() {
   }
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
   el.addEventListener('input', renderAll);
 }
 stlModeEl.addEventListener('change', renderAll);
@@ -668,7 +669,7 @@ $('btn-stl').addEventListener('click', () => {
   const pxPerMm = Number(resEl.value) || DEFAULT_PX_PER_MM;
   const wMm = widthMm(), dMm = depthMm();
   const { tris } = heightmapToMesh(raw, srcW, srcH, {
-    widthMm: wMm, depthMm: dMm, baseMm: baseMm(), solid: stlModeEl.value === 'solid',
+    widthMm: wMm, depthMm: dMm, baseMm: baseMm(), solid: stlModeEl.value === 'solid', holes: holesEl.checked,
     cutoff: Number(cutEl.value) / 100, sink: Number(sinkEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: gridSideForWidth(wMm, srcW, srcH, pxPerMm, maxCap),
   });
@@ -885,7 +886,7 @@ async function serializeProject(id, name) {
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
       res: resEl.value, cut: cutEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
-      stlMode: stlModeEl.value, model: $('in-model') ? $('in-model').value : 'auto',
+      stlMode: stlModeEl.value, holes: holesEl.checked, model: $('in-model') ? $('in-model').value : 'auto',
     },
   };
 }
@@ -922,6 +923,7 @@ async function restoreProject(rec) {
   if (s.smooth != null) smoothEl.value = s.smooth;
   invertEl.checked = !!s.invert;
   if (s.stlMode) stlModeEl.value = s.stlMode;
+  holesEl.checked = !!s.holes;
   if (s.model && $('in-model')) $('in-model').value = s.model;
   setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));
 }
@@ -934,7 +936,7 @@ function scheduleAutosave() {
   }, 1000);
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, resEl, cutEl, sinkEl, smoothEl, invertEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, sinkEl, smoothEl, invertEl]) {
   el.addEventListener('change', scheduleAutosave);
 }
 

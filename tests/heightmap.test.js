@@ -50,6 +50,9 @@ for (let i = 2; i < slab.tris.length; i += 3) {
 }
 ok(Math.abs(minZ) < 1e-6 && Math.abs(maxZ - 14) < 1e-4, 'solid slab spans z=0 flat back up to baseMm + depthMm');
 
+const cutHole = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, cutoff: 0.2, holes: true, baseMm: 2 });
+ok(cutHole.tris.length > 0 && cutHole.tris.length < slab.tris.length, 'holes=true omits 0-height background cells and reduces triangle count');
+
 const step = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 3, solid: true, maxSide: 16, label: 'test-mitten' });
 ok(step.startsWith('ISO-10303-21;') && step.trimEnd().endsWith('END-ISO-10303-21;'), 'valid STEP envelope');
 ok(step.includes('MANIFOLD_SOLID_BREP(') && step.includes('CLOSED_SHELL('), 'solid STEP builds MANIFOLD_SOLID_BREP + CLOSED_SHELL');

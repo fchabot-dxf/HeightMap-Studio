@@ -82,13 +82,51 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, sink = 0, smooth
  * When `solid` is true (default), emits top surface (`z` in `[baseMm..baseMm+depthMm]`), flat back at `z = 0`, and closed side walls.
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
-export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, cutoff = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, cutoff = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
   const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, sink, smooth, invert, mask, maxSide });
   const wMm = Math.max(1, Number(widthMm) || 120);
   const hMm = wMm * (srcH / srcW);
   const zMm = Math.max(0.5, Number(depthMm) || 12);
   const isSolid = solid !== false;
   const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0;
+  const px = (i) => (i / (W - 1)) * wMm;
+  const py = (j) => ((H - 1 - j) / (H - 1)) * hMm;
+  const pz = (i, j) => bMm + data[j * W + i] * zMm;
+
+  if (holes) {
+    const cw = W - 1, ch = H - 1;
+    const active = new Uint8Array(cw * ch);
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i < cw; i++) {
+        if (data[j * W + i] > 0 || data[j * W + i + 1] > 0 || data[(j + 1) * W + i] > 0 || data[(j + 1) * W + i + 1] > 0) {
+          active[j * cw + i] = 1;
+        }
+      }
+    }
+    const list = [];
+    const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+      list.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    };
+    const isAct = (i, j) => i >= 0 && i < cw && j >= 0 && j < ch && active[j * cw + i] === 1;
+    for (let j = 0; j < ch; j++) {
+      const y0 = py(j), y1 = py(j + 1);
+      for (let i = 0; i < cw; i++) {
+        if (!active[j * cw + i]) continue;
+        const x0 = px(i), x1 = px(i + 1);
+        const z00 = pz(i, j), z10 = pz(i + 1, j), z01 = pz(i, j + 1), z11 = pz(i + 1, j + 1);
+        push(x0, y0, z00, x0, y1, z01, x1, y1, z11);
+        push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
+        if (!isSolid) continue;
+        push(x0, y0, 0, x1, y1, 0, x0, y1, 0);
+        push(x0, y0, 0, x1, y0, 0, x1, y1, 0);
+        if (!isAct(i, j - 1)) { push(x0, y0, 0, x0, y0, z00, x1, y0, z10); push(x0, y0, 0, x1, y0, z10, x1, y0, 0); }
+        if (!isAct(i, j + 1)) { push(x0, y1, 0, x1, y1, z11, x0, y1, z01); push(x0, y1, 0, x1, y1, 0, x1, y1, z11); }
+        if (!isAct(i - 1, j)) { push(x0, y0, 0, x0, y1, z01, x0, y0, z00); push(x0, y0, 0, x0, y1, 0, x0, y1, z01); }
+        if (!isAct(i + 1, j)) { push(x1, y0, 0, x1, y0, z10, x1, y1, z11); push(x1, y0, 0, x1, y1, z11, x1, y1, 0); }
+      }
+    }
+    return { tris: new Float32Array(list), widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
+  }
 
   const topTris = (W - 1) * (H - 1) * 2;
   const sideTris = isSolid ? 2 * ((W - 1) * 2 + (H - 1) * 2) : 0;
@@ -100,10 +138,6 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
     tris[ptr++] = bx; tris[ptr++] = by; tris[ptr++] = bz;
     tris[ptr++] = cx; tris[ptr++] = cy; tris[ptr++] = cz;
   };
-  const px = (i) => (i / (W - 1)) * wMm;
-  const py = (j) => ((H - 1 - j) / (H - 1)) * hMm;
-  const pz = (i, j) => bMm + data[j * W + i] * zMm;
-
   for (let j = 0; j < H - 1; j++) {
     const y0 = py(j), y1 = py(j + 1);
     for (let i = 0; i < W - 1; i++) {
