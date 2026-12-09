@@ -610,9 +610,39 @@ $('btn-png').addEventListener('click', () => {
 // Photometric Stereo (4-Light) capture modal
 const psModal = $('ps-modal'), psGrid = $('ps-grid'), psBuildBtn = $('btn-ps-build');
 const psFileIn = $('ps-file-in'), psCamIn = $('ps-cam-in'), psElSlider = $('in-ps-el'), psElVal = $('val-ps-el');
+const psLiveBtn = $('btn-ps-live'), psCamWrap = $('ps-cam-wrap'), psVideo = $('ps-video'), psGhost = $('ps-ghost'), psSnapBtn = $('btn-ps-snap');
 const psLabels = ['Left Light', 'Right Light', 'Top Light', 'Bottom Light'];
 const psFrames = [null, null, null, null];
 let psActiveIdx = 0;
+let psStream = null;
+
+function stopPsCamera() {
+  if (psStream) {
+    for (const t of psStream.getTracks()) t.stop();
+    psStream = null;
+  }
+  psVideo.srcObject = null;
+  psCamWrap.hidden = true;
+  psSnapBtn.hidden = true;
+  psLiveBtn.textContent = 'Live Camera';
+}
+
+function nextPsSlot() {
+  const idx = psFrames.findIndex((x) => !x);
+  return idx >= 0 ? idx : 0;
+}
+
+function updatePsSnapUi() {
+  const next = nextPsSlot();
+  const done = psFrames.every(Boolean);
+  psSnapBtn.textContent = done ? `Retake: ${psLabels[psActiveIdx]}` : `Capture: ${psLabels[next]}`;
+  if (psFrames[0]?.url) {
+    psGhost.src = psFrames[0].url;
+    psGhost.hidden = false;
+  } else {
+    psGhost.hidden = true;
+  }
+}
 
 function renderPsSlots() {
   psGrid.innerHTML = '';
@@ -640,7 +670,37 @@ function renderPsSlots() {
   }
   psBuildBtn.disabled = count < 4;
   psBuildBtn.textContent = count < 4 ? `Build Heightmap (${count}/4)` : 'Build Heightmap';
+  updatePsSnapUi();
 }
+
+psLiveBtn.addEventListener('click', async () => {
+  if (psStream) { stopPsCamera(); return; }
+  try {
+    psStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+    psVideo.srcObject = psStream;
+    psCamWrap.hidden = false;
+    psSnapBtn.hidden = false;
+    psLiveBtn.textContent = 'Stop Camera';
+    updatePsSnapUi();
+  } catch (err) {
+    alert(`Camera unavailable: ${err && err.message ? err.message : err}`);
+  }
+});
+
+psSnapBtn.addEventListener('click', async () => {
+  if (!psStream || !psVideo.videoWidth) return;
+  const idx = psFrames.every(Boolean) ? psActiveIdx : nextPsSlot();
+  const c = document.createElement('canvas');
+  c.width = psVideo.videoWidth; c.height = psVideo.videoHeight;
+  c.getContext('2d').drawImage(psVideo, 0, 0);
+  const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
+  if (!blob) return;
+  if (psFrames[idx]?.url) URL.revokeObjectURL(psFrames[idx].url);
+  if (psFrames[idx]?.bmp?.close) psFrames[idx].bmp.close();
+  psFrames[idx] = { bmp: await createImageBitmap(blob), url: URL.createObjectURL(blob) };
+  psActiveIdx = (idx + 1) % 4;
+  renderPsSlots();
+});
 
 const onPsPick = async (input) => {
   const f = input.files && input.files[0];
@@ -660,10 +720,11 @@ psElSlider.addEventListener('input', () => { psElVal.textContent = `${psElSlider
 for (const b of [$('btn-ps-empty'), $('btn-ps-open')]) {
   b.addEventListener('click', () => { renderPsSlots(); psModal.hidden = false; });
 }
-$('btn-ps-close').addEventListener('click', () => { psModal.hidden = true; });
+$('btn-ps-close').addEventListener('click', () => { stopPsCamera(); psModal.hidden = true; });
 
 psBuildBtn.addEventListener('click', () => {
   if (psFrames.some((x) => !x)) return;
+  stopPsCamera();
   const ref = psFrames[0].bmp;
   const scale = Math.min(1, 512 / Math.max(ref.width, ref.height));
   const W = Math.max(32, Math.round(ref.width * scale));
