@@ -138,10 +138,11 @@
               </label>
               <label class="fld"><span>Width</span><input type="number" id="in-width" step="any" min="1" value="120"></label>
             </div>
-            <div class="row2">
-              <label class="fld"><span>Depth Z</span><input type="number" id="in-depth" step="any" min="0.5" value="12"></label>
-              <label class="fld"><span>Base (back)</span><input type="number" id="in-base" step="any" min="0" value="0"></label>
-            </div>
+            <label class="fld"><span>Base (back)</span><input type="number" id="in-base" step="any" min="0" value="0"></label>
+            <label class="fld">
+              <span class="lbl-top"><span>Depth Z</span><span id="val-depth">12.0 mm</span></span>
+              <input type="range" id="in-depth" min="1" max="50" step="0.5" value="12">
+            </label>
             <label class="fld">
               <span class="lbl-top"><span>Resolution (px/mm)</span><span id="val-res">3.0 px/mm</span></span>
               <input type="range" id="in-res" min="1.5" max="5.0" step="0.5" value="3.0">

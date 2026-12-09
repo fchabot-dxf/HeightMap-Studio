@@ -66,8 +66,13 @@ const baseMm = () => Math.max(0, (Number(baseEl.value) || 0) * per());
 unitEl.addEventListener('change', () => {
   const prev = unitEl.value === 'in' ? 1 : 25.4;
   const next = per();
+  const isIn = unitEl.value === 'in';
+  const curDepth = Number(depthEl.value);
+  depthEl.min = isIn ? '0.05' : '1';
+  depthEl.max = isIn ? '2' : '50';
+  depthEl.step = isIn ? '0.02' : '0.5';
   widthEl.value = Number(((Number(widthEl.value) * prev) / next).toFixed(2));
-  depthEl.value = Number(((Number(depthEl.value) * prev) / next).toFixed(2));
+  depthEl.value = Number(((curDepth * prev) / next).toFixed(2));
   baseEl.value = Number(((Number(baseEl.value) * prev) / next).toFixed(2));
   renderAll();
 });
@@ -291,6 +296,7 @@ function renderAll() {
   } else {
     valRes.textContent = `${pxMm.toFixed(1)} px/mm`;
   }
+  $('val-depth').textContent = `${Number(depthEl.value).toFixed(unitEl.value === 'in' ? 2 : 1)} ${unitEl.value}`;
   valCut.textContent = `${cutEl.value}%`;
   valSmooth.textContent = `${smoothEl.value}`;
   valBrush.textContent = `${brushEl.value} px`;
