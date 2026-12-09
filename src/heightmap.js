@@ -223,6 +223,17 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
   return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
 }
 
+/** Brush falloff at offset (dx, dy): 1 within `hard * rad`, easing as (1 - u^2)^2 to 0 at `rad`, 0 outside. */
+function brushWeight(dx, dy, rad, hard) {
+  const d2 = dx * dx + dy * dy;
+  if (d2 > rad * rad) return 0;
+  const t = Math.sqrt(d2) / rad;
+  if (t <= hard) return 1;
+  const u = (t - hard) / Math.max(1e-6, 1 - hard);
+  const s = 1 - u * u;
+  return s * s;
+}
+
 /**
  * Apply a single circular brush dab to `raw` (Float32Array [0..1]) and/or `mask` (Uint8Array 0|1) in-place.
  * `mode`: 'paint' (raise toward 1), 'burn' (lower toward 0), 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1).
@@ -234,16 +245,6 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
   const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
   const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
   const r2 = rad * rad;
-
-  const weightAt = (dx, dy) => {
-    const d2 = dx * dx + dy * dy;
-    if (d2 > r2) return 0;
-    const t = Math.sqrt(d2) / rad;
-    if (t <= hard) return 1;
-    const u = (t - hard) / Math.max(1e-6, 1 - hard);
-    const s = 1 - u * u;
-    return s * s;
-  };
 
   if (mode === 'erase' || mode === 'restore') {
     if (!mask) return;
@@ -266,7 +267,7 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
-        const w = weightAt(x - cx, dy) * op;
+        const w = brushWeight(x - cx, dy, rad, hard) * op;
         if (w <= 0) continue;
         let sum = 0, cnt = 0;
         for (let ky = -1; ky <= 1; ky++) {
@@ -290,7 +291,7 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
     for (let x = x0; x <= x1; x++) {
-      const w = weightAt(x - cx, dy) * op;
+      const w = brushWeight(x - cx, dy, rad, hard) * op;
       if (w <= 0) continue;
       const idx = y * W + x;
       raw[idx] = raw[idx] * (1 - w) + target * w;
@@ -309,17 +310,6 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
   const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.4));
   const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
   const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
-  const r2 = rad * rad;
-
-  const weightAt = (dx, dy) => {
-    const d2 = dx * dx + dy * dy;
-    if (d2 > r2) return 0;
-    const t = Math.sqrt(d2) / rad;
-    if (t <= hard) return 1;
-    const u = (t - hard) / Math.max(1e-6, 1 - hard);
-    const s = 1 - u * u;
-    return s * s;
-  };
 
   if (mode === 'blur') {
     const bw = x1 - x0 + 1;
@@ -333,7 +323,7 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
-        const w = weightAt(x - cx, dy) * op;
+        const w = brushWeight(x - cx, dy, rad, hard) * op;
         if (w <= 0) continue;
         let r = 0, g = 0, b = 0, cnt = 0;
         for (let ky = -1; ky <= 1; ky++) {
@@ -358,7 +348,7 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
     for (let x = x0; x <= x1; x++) {
-      const w = weightAt(x - cx, dy) * op;
+      const w = brushWeight(x - cx, dy, rad, hard) * op;
       if (w <= 0) continue;
       const p = (y * W + x) * 4;
       if (mode === 'erase') {
@@ -681,6 +671,43 @@ function fft2dSquare(re, im, M, invert = false) {
 }
 
 /**
+ * Frankot-Chellappa: integrate a gradient field (`p` = dz/dx, `q` = dz/dy, Float32Array W*H) into heights (Float32Array W*H,
+ * arbitrary offset). The field is zero-padded (not mirrored) to a power-of-2 square for the 2D FFT, so it wraps around there.
+ */
+function integrateGradients(p, q, W, H) {
+  let M = 1;
+  while (M < Math.max(W, H)) M <<= 1;
+  const pRe = new Float32Array(M * M), pIm = new Float32Array(M * M);
+  const qRe = new Float32Array(M * M), qIm = new Float32Array(M * M);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      pRe[y * M + x] = p[y * W + x];
+      qRe[y * M + x] = q[y * W + x];
+    }
+  }
+  fft2dSquare(pRe, pIm, M, false);
+  fft2dSquare(qRe, qIm, M, false);
+
+  const zRe = new Float32Array(M * M), zIm = new Float32Array(M * M);
+  for (let v = 0; v < M; v++) {
+    const wy = ((v <= M / 2 ? v : v - M) * 2 * Math.PI) / M;
+    for (let u = 0; u < M; u++) {
+      const wx = ((u <= M / 2 ? u : u - M) * 2 * Math.PI) / M;
+      const denom = wx * wx + wy * wy;
+      if (denom < 1e-12) continue;
+      const idx = v * M + u;
+      // Z = (-j*wx*P - j*wy*Q) / (wx^2 + wy^2) -> Re(Z) = (wx*Im(P) + wy*Im(Q))/denom, Im(Z) = (-wx*Re(P) - wy*Re(Q))/denom
+      zRe[idx] = (wx * pIm[idx] + wy * qIm[idx]) / denom;
+      zIm[idx] = (-wx * pRe[idx] - wy * qRe[idx]) / denom;
+    }
+  }
+  fft2dSquare(zRe, zIm, M, true);
+  const z = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) z[y * W + x] = zRe[y * M + x];
+  return z;
+}
+
+/**
  * Align `target` luma to `ref` luma via edge-magnitude 2D FFT cross-correlation (illumination-invariant)
  * plus a local ±2 px refinement, returning a shifted Float32Array of size `W * H`.
  */
@@ -817,43 +844,19 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
   const iT = alignLumaByEdges(iL, lumas[2], W, H);
   const iB = alignLumaByEdges(iL, lumas[3], W, H);
 
-  // Power-of-2 grid for 2D FFT integration (mirrors edges to reduce boundary wrap artifacts)
-  let M = 1;
-  while (M < Math.max(W, H)) M <<= 1;
-  const pRe = new Float32Array(M * M), pIm = new Float32Array(M * M);
-  const qRe = new Float32Array(M * M), qIm = new Float32Array(M * M);
-
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const idx = y * W + x;
-      if (hasAlpha && !mask[idx]) continue;
-      const gx = (iR[idx] - iL[idx]) / (2 * cEl);
-      const gy = (iT[idx] - iB[idx]) / (2 * cEl);
-      const gz = Math.max(0.05, (iL[idx] + iR[idx] + iT[idx] + iB[idx]) / (4 * sEl));
-      const len = Math.hypot(gx, gy, gz) || 1;
-      const nx = gx / len, ny = gy / len, nz = Math.max(0.2, gz / len);
-      pRe[y * M + x] = -nx / nz;
-      qRe[y * M + x] = ny / nz;
-    }
+  // Surface gradients from the normals, integrated by FFT (masked-out pixels have zero gradient)
+  const p = new Float32Array(N), q = new Float32Array(N);
+  for (let idx = 0; idx < N; idx++) {
+    if (hasAlpha && !mask[idx]) continue;
+    const gx = (iR[idx] - iL[idx]) / (2 * cEl);
+    const gy = (iT[idx] - iB[idx]) / (2 * cEl);
+    const gz = Math.max(0.05, (iL[idx] + iR[idx] + iT[idx] + iB[idx]) / (4 * sEl));
+    const len = Math.hypot(gx, gy, gz) || 1;
+    const nx = gx / len, ny = gy / len, nz = Math.max(0.2, gz / len);
+    p[idx] = -nx / nz;
+    q[idx] = ny / nz;
   }
-
-  fft2dSquare(pRe, pIm, M, false);
-  fft2dSquare(qRe, qIm, M, false);
-
-  const zRe = new Float32Array(M * M), zIm = new Float32Array(M * M);
-  for (let v = 0; v < M; v++) {
-    const wy = ((v <= M / 2 ? v : v - M) * 2 * Math.PI) / M;
-    for (let u = 0; u < M; u++) {
-      const wx = ((u <= M / 2 ? u : u - M) * 2 * Math.PI) / M;
-      const denom = wx * wx + wy * wy;
-      const idx = v * M + u;
-      if (denom < 1e-12) continue;
-      // Z = (-j*wx*P - j*wy*Q) / (wx^2 + wy^2) -> Re(Z) = (wx*Im(P) + wy*Im(Q))/denom, Im(Z) = (-wx*Re(P) - wy*Re(Q))/denom
-      zRe[idx] = (wx * pIm[idx] + wy * qIm[idx]) / denom;
-      zIm[idx] = (-wx * pRe[idx] - wy * qRe[idx]) / denom;
-    }
-  }
-  fft2dSquare(zRe, zIm, M, true);
+  const z = integrateGradients(p, q, W, H);
 
   const raw = new Float32Array(N);
   let mn = Infinity, mx = -Infinity;
@@ -861,7 +864,7 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
     for (let x = 0; x < W; x++) {
       const idx = y * W + x;
       if (hasAlpha && !mask[idx]) continue;
-      const val = zRe[y * M + x];
+      const val = z[idx];
       raw[idx] = val;
       if (val < mn) mn = val;
       if (val > mx) mx = val;
@@ -921,42 +924,24 @@ export function textureShadingDepth(rgba, W, H, { detailWeight = 0.3 } = {}) {
     hp[i] = (hasAlpha && !mask[i]) ? 0.5 : Math.max(0, Math.min(1, luma[i] - low[i] + 0.5));
   }
 
-  let M = 1;
-  while (M < Math.max(W, H)) M <<= 1;
-  const pRe = new Float32Array(M * M), pIm = new Float32Array(M * M);
-  const qRe = new Float32Array(M * M), qIm = new Float32Array(M * M);
+  const p = new Float32Array(N), q = new Float32Array(N);
   for (let y = 0; y < H; y++) {
     const ym = y > 0 ? y - 1 : 0, yp = y + 1 < H ? y + 1 : H - 1;
     for (let x = 0; x < W; x++) {
       if (hasAlpha && !mask[y * W + x]) continue;
       const xm = x > 0 ? x - 1 : 0, xp = x + 1 < W ? x + 1 : W - 1;
-      pRe[y * M + x] = (hp[y * W + xp] - hp[y * W + xm]) * 0.5;
-      qRe[y * M + x] = (hp[yp * W + x] - hp[ym * W + x]) * 0.5;
+      p[y * W + x] = (hp[y * W + xp] - hp[y * W + xm]) * 0.5;
+      q[y * W + x] = (hp[yp * W + x] - hp[ym * W + x]) * 0.5;
     }
   }
-  fft2dSquare(pRe, pIm, M, false);
-  fft2dSquare(qRe, qIm, M, false);
-
-  const zRe = new Float32Array(M * M), zIm = new Float32Array(M * M);
-  for (let v = 0; v < M; v++) {
-    const wy = ((v <= M / 2 ? v : v - M) * 2 * Math.PI) / M;
-    for (let u = 0; u < M; u++) {
-      const wx = ((u <= M / 2 ? u : u - M) * 2 * Math.PI) / M;
-      const denom = wx * wx + wy * wy;
-      if (denom < 1e-12) continue;
-      const idx = v * M + u;
-      zRe[idx] = (wx * pIm[idx] + wy * qIm[idx]) / denom;
-      zIm[idx] = (-wx * pRe[idx] - wy * qRe[idx]) / denom;
-    }
-  }
-  fft2dSquare(zRe, zIm, M, true);
+  const z = integrateGradients(p, q, W, H);
 
   let zMn = Infinity, zMx = -Infinity;
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const idx = y * W + x;
       if (hasAlpha && !mask[idx]) continue;
-      const val = zRe[y * M + x];
+      const val = z[idx];
       if (val < zMn) zMn = val;
       if (val > zMx) zMx = val;
     }
@@ -969,7 +954,7 @@ export function textureShadingDepth(rgba, W, H, { detailWeight = 0.3 } = {}) {
     for (let x = 0; x < W; x++) {
       const idx = y * W + x;
       if (hasAlpha && !mask[idx]) continue;
-      const nz = (zRe[y * M + x] - zMn) / zSpan;
+      const nz = (z[idx] - zMn) / zSpan;
       const val = (1 - dw) * nz + dw * hp[idx];
       raw[idx] = val;
       if (val < mn) mn = val;
