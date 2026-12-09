@@ -1,0 +1,431 @@
+// tests/app.browser.test.js — Headless-browser tests for the app UI (src/app.js + index.html).
+// Serves a folder with `python -m http.server` on a free port, drives headless Edge/Chrome over CDP.
+// No AI model is downloaded: `window.Worker` is replaced by a scripted fake before the page loads,
+// and depth for the stale-map case comes from the app's own instant Texture Relief path.
+// Usage: node tests/app.browser.test.js [rootDir]   (rootDir defaults to this repo)
+import { spawn, execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+const BROWSERS = [
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  '/usr/bin/google-chrome', '/usr/bin/chromium',
+];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const freePort = () => new Promise((resolve, reject) => {
+  const s = net.createServer();
+  s.once('error', reject);
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch (err) {
+      // taskkill exits non-zero when the process tree already ended: report it, nothing left to kill.
+      console.log(`  (taskkill ${pid}: ${err.status === 128 ? 'already exited' : err.message})`);
+    }
+  } else {
+    try { process.kill(-pid, 'SIGKILL'); } catch (err) { console.log(`  (kill ${pid}: ${err.code})`); }
+  }
+}
+
+class Cdp {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.seq = 0; this.pending = new Map(); this.listeners = [];
+    this.ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id && this.pending.has(m.id)) {
+        const { resolve, reject } = this.pending.get(m.id); this.pending.delete(m.id);
+        if (m.error) reject(new Error(`${m.error.message}`)); else resolve(m.result);
+      } else if (m.method) {
+        for (const l of this.listeners) l(m);
+      }
+    });
+    this.open = new Promise((res, rej) => { this.ws.addEventListener('open', res); this.ws.addEventListener('error', rej); });
+  }
+  send(method, params = {}, sessionId) {
+    const id = ++this.seq;
+    this.ws.send(JSON.stringify({ id, method, params, sessionId }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+}
+
+let server = null, browser = null, cdp = null, profile = null;
+async function teardown() {
+  if (cdp) {
+    await Promise.race([cdp.send('Browser.close').catch((e) => console.log(`  (Browser.close: ${e.message})`)), sleep(2000)]);
+    cdp.ws.close();
+  }
+  if (browser) killTree(browser.pid);
+  if (server) killTree(server.pid);
+  await sleep(300);
+  if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+async function main() {
+  const port = await freePort();
+  server = spawn('python', ['-m', 'http.server', String(port), '--bind', '127.0.0.1', '--directory', ROOT], { stdio: 'ignore' });
+  const base = `http://127.0.0.1:${port}`;
+  const listening = () => new Promise((resolve) => {
+    const sock = net.connect(port, '127.0.0.1');
+    sock.once('connect', () => { sock.destroy(); resolve(true); });
+    sock.once('error', () => resolve(false));
+  });
+  for (let i = 0; ; i++) {
+    if (await listening()) break;
+    if (i > 100) throw new Error('static server did not start');
+    await sleep(100);
+  }
+
+  const exe = BROWSERS.find((p) => existsSync(p));
+  if (!exe) throw new Error('no Edge/Chrome found');
+  profile = mkdtempSync(path.join(tmpdir(), 'hm-test-'));
+  browser = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
+    '--no-default-browser-check', '--disable-extensions', '--window-size=760,900',
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', 'about:blank'], { stdio: 'ignore' });
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  for (let i = 0; !existsSync(portFile) || readFileSync(portFile, 'utf8').split('\n').length < 2; i++) {
+    if (i > 150) throw new Error('browser did not open a debugging port');
+    await sleep(100);
+  }
+  const [dbgPort, wsPath] = readFileSync(portFile, 'utf8').split('\n');
+  cdp = new Cdp(`ws://127.0.0.1:${dbgPort.trim()}${wsPath.trim()}`);
+  await cdp.open;
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const S = (m, p) => cdp.send(m, p, sessionId);
+  const consoleErrors = [];
+  cdp.listeners.push((m) => {
+    if (m.sessionId !== sessionId) return;
+    if (m.method === 'Runtime.exceptionThrown') consoleErrors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
+  });
+  await S('Runtime.enable');
+  await S('Page.enable');
+  await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+  // Scripted stand-in for the AI worker: records what the app posts, lets the test send replies.
+  await S('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__fake = { workers: [], posted: [] };
+    window.Worker = class FakeWorker extends EventTarget {
+      constructor(url) { super(); this.url = String(url); this.terminated = false; window.__fake.workers.push(this); }
+      postMessage(m) { const c = { ...m }; delete c.bitmap; c.worker = window.__fake.workers.indexOf(this); window.__fake.posted.push(c); }
+      terminate() { this.terminated = true; }
+      emit(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
+      fail(message) { this.dispatchEvent(new ErrorEvent('error', { message, cancelable: true })); }
+    };
+    // Counters: redraws of the 2D view, PNG/JPEG encodes, camera requests (the fake camera comes from browser flags).
+    window.__count = { draw2d: 0, toBlob: 0 };
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (...a) { if (this.canvas.id === 'view-2d') window.__count.draw2d++; return drawImage.apply(this, a); };
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (...a) { window.__count.toBlob++; return toBlob.apply(this, a); };
+    window.__media = { calls: 0, streams: [], delay: 0 };
+    if (navigator.mediaDevices) {
+      const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        window.__media.calls++;
+        const st = await gum(c);
+        window.__media.streams.push(st);
+        if (window.__media.delay) await new Promise((r) => setTimeout(r, window.__media.delay));
+        return st;
+      };
+    }` });
+
+  const ev = async (expression) => {
+    const r = await S('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(`page: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+    return r.result.value;
+  };
+  const waitFor = async (expression, what, ms = 5000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await ev(expression)) return;
+      await sleep(50);
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  };
+  const frame = () => ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+
+  const reload = async () => {
+    // Each case starts clean: no autosaved project to restore, no remembered download answers.
+    await S('Storage.clearDataForOrigin', { origin: base, storageTypes: 'indexeddb,local_storage' });
+    await S('Page.navigate', { url: `${base}/index.html` });
+    await waitFor(`document.readyState === 'complete' && !!document.getElementById('btn-rotate')`, 'page load');
+    await sleep(300);
+  };
+
+  // Page helpers (evaluated inside the page).
+  await S('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__t = {
+      // Loads a generated PNG through the app's own file input. fill(x, y) -> [r, g, b].
+      async loadPhoto(w, h, kind, name = 'test.png') {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        if (kind === 'quad') {
+          const q = [['#ff0000', '#00ff00'], ['#0000ff', '#ffffff']];
+          for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { ctx.fillStyle = q[j][i]; ctx.fillRect(i * w / 2, j * h / 2, w / 2, h / 2); }
+        } else { ctx.fillStyle = kind; ctx.fillRect(0, 0, w, h); }
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const dt = new DataTransfer(); dt.items.add(new File([blob], name, { type: 'image/png' }));
+        const input = document.getElementById('file-input');
+        input.files = dt.files; input.dispatchEvent(new Event('change'));
+      },
+      px(x, y) { const c = document.getElementById('view-2d'); return Array.from(c.getContext('2d').getImageData(x, y, 1, 1).data.slice(0, 3)); },
+      size() { const c = document.getElementById('view-2d'); return [c.width, c.height]; },
+      // Crop box as drawn on the crop canvas: inside pixels keep the photo grey (128), outside is dimmed.
+      cropBox() {
+        const c = document.getElementById('view-2d'), W = c.width, H = c.height;
+        const d = c.getContext('2d').getImageData(0, 0, W, H).data;
+        const inside = (x, y) => { const p = (y * W + x) * 4; return Math.abs(d[p] - 128) < 6 && Math.abs(d[p + 1] - 128) < 6 && Math.abs(d[p + 2] - 128) < 6; };
+        let x0 = W, x1 = -1, y0 = H, y1 = -1;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (inside(x, y)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        return { x0: x0 / W, x1: (x1 + 1) / W, y0: y0 / H, y1: (y1 + 1) / H };
+      },
+      setSlider(id, v, phase) {
+        const el = document.getElementById(id);
+        if (phase !== 'move') el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      },
+      shown(id) { const el = document.getElementById(id); return !!el && !el.hidden && el.getClientRects().length > 0; },
+      click(id) { document.getElementById(id).click(); },
+    };` });
+
+  const results = [];
+  const test = async (name, fn) => {
+    try {
+      await reload();
+      await fn();
+      results.push([name, 'PASS']);
+      console.log(`PASS ${name}`);
+    } catch (err) {
+      results.push([name, 'FAIL']);
+      console.log(`FAIL ${name}\n     ${err.message}`);
+    }
+  };
+  const eq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`); };
+  const near = (a, b, tol, msg) => { if (!(Math.abs(a - b) <= tol)) throw new Error(`${msg}: got ${a}, want ${b} ±${tol}`); };
+  const nearBox = (got, want, msg) => { for (const k of ['x0', 'x1', 'y0', 'y1']) near(+got[k].toFixed(3), want[k], 0.03, `${msg} ${k} (box ${JSON.stringify(got)})`); };
+  const loadPhoto = async (w, h, kind, name) => {
+    await ev(`__t.loadPhoto(${w}, ${h}, ${JSON.stringify(kind)}, ${JSON.stringify(name || 'test.png')})`);
+    await waitFor(`__t.shown('crop-group') && document.getElementById('src-origin').textContent.includes('${w}×${h}')`, 'crop stage');
+    await frame();
+  };
+  const dragNorm = async (from, to) => {
+    const r = await ev(`(() => { const b = document.getElementById('view-2d').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
+    const at = (p) => ({ x: r[0] + p[0] * r[2], y: r[1] + p[1] * r[3] });
+    const a = at(from), b = at(to);
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x, y: a.y });
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: a.x, y: a.y, button: 'left', buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= 5; i++) {
+      await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x + (b.x - a.x) * i / 5, y: a.y + (b.y - a.y) * i / 5, button: 'left', buttons: 1 });
+    }
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: b.x, y: b.y, button: 'left', buttons: 0, clickCount: 1 });
+    await frame();
+  };
+
+  // Item 1: Undo/Redo after Rotate restores size, pixels and the original (Reset Photo Edits).
+  await test('1 undo/redo after rotate restores W/H, pixels and original', async () => {
+    await loadPhoto(200, 100, 'quad');
+    eq(await ev('__t.size()'), [200, 100], 'loaded size');
+    await ev(`__t.click('btn-rotate')`); await frame();
+    eq(await ev('__t.size()'), [100, 200], 'rotated size');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq(await ev('__t.size()'), [200, 100], 'size after undo');
+    eq(await ev('[__t.px(50,25), __t.px(150,25), __t.px(50,75), __t.px(150,75)]'),
+      [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]], 'quadrants after undo');
+    await ev(`__t.click('btn-redo')`); await frame();
+    eq(await ev('__t.size()'), [100, 200], 'size after redo');
+    eq(await ev('[__t.px(25,50), __t.px(75,50), __t.px(25,150), __t.px(75,150)]'),
+      [[0, 0, 255], [255, 0, 0], [255, 255, 255], [0, 255, 0]], 'quadrants after redo (rotated CW)');
+    await ev(`__t.click('btn-undo')`); await frame();
+    await ev(`__t.click('btn-restore')`); await frame(); // Reset Photo Edits -> the un-rotated original
+    eq(await ev('__t.size()'), [200, 100], 'size after reset');
+    eq(await ev('[__t.px(50,25), __t.px(150,75)]'), [[255, 0, 0], [255, 255, 255]], 'pixels after reset');
+  });
+
+  // Item 2: a second drag applies relative to the slider value at drag start; Undo puts the slider back.
+  await test('2 brightness does not compound; undo restores sliders', async () => {
+    await loadPhoto(120, 80, '#646464'); // grey 100
+    eq((await ev('__t.px(60,40)'))[0], 100, 'start grey');
+    await ev(`__t.setSlider('in-pbright', 30)`); await frame();
+    near((await ev('__t.px(60,40)'))[0], 177, 1, 'after +30');
+    await ev(`__t.setSlider('in-pbright', 31)`); await frame();
+    near((await ev('__t.px(60,40)'))[0], 179, 1, 'after second drag to +31 (not +61)');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq(await ev(`document.getElementById('in-pbright').value`), '30', 'slider after first undo');
+    near((await ev('__t.px(60,40)'))[0], 177, 1, 'pixel after first undo');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq(await ev(`document.getElementById('in-pbright').value`), '0', 'slider after second undo');
+    eq((await ev('__t.px(60,40)'))[0], 100, 'pixel after second undo');
+    await ev(`__t.click('btn-redo')`); await frame();
+    eq(await ev(`document.getElementById('in-pbright').value`), '30', 'slider after redo');
+  });
+
+  // Item 3: Flip mirrors the crop box, Rotate rotates it, and an analyzed height map is marked stale.
+  await test('3 flip/rotate carry the crop box and mark the height map stale', async () => {
+    await loadPhoto(200, 100, '#808080');
+    await dragNorm([0.99, 0.99], [0.5, 0.6]);
+    await dragNorm([0.01, 0.01], [0.1, 0.2]);
+    nearBox(await ev('__t.cropBox()'), { x0: 0.1, x1: 0.5, y0: 0.2, y1: 0.6 }, 'crop set');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`); await frame();
+    await ev(`__t.click('btn-flip')`); await frame();
+    nearBox(await ev('__t.cropBox()'), { x0: 0.5, x1: 0.9, y0: 0.2, y1: 0.6 }, 'crop after Flip H');
+    await ev(`__t.click('btn-rotate')`); await frame();
+    nearBox(await ev('__t.cropBox()'), { x0: 0.4, x1: 0.8, y0: 0.5, y1: 0.9 }, 'crop after Rotate');
+    await ev(`document.querySelector('#stage-tabs [data-tab="preview"]').click()`); await frame();
+    if (!(await ev(`__t.shown('stale-note')`))) throw new Error('height map not marked stale after rotate/flip');
+  });
+
+  // Item 4: a result for an older job is ignored; a new photo starts a new job number.
+  await test('4 stale worker results are ignored', async () => {
+    await loadPhoto(120, 80, '#808080', 'first.png');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const first = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    await loadPhoto(160, 80, '#808080', 'second.png');
+    const depth = 'new Float32Array(Array.from({ length: 16 }, (_, i) => i / 15))';
+    await ev(`__fake.workers[${first.worker}].emit({ id: ${first.id}, type: 'done', W: 4, H: 4, data: ${depth}, mask: null })`);
+    await frame();
+    if (await ev(`__t.shown('edit-group')`)) throw new Error('old job result replaced the new photo (stage went to preview)');
+    eq(await ev(`document.querySelector('#stage-tabs [data-tab="preview"]').disabled`), true, 'Heightmap tab stays disabled');
+    await ev(`__t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'second job posted');
+    const second = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    if (!(second.id > first.id)) throw new Error(`new job id ${second.id} not after ${first.id}`);
+    await ev(`__fake.workers[${second.worker}].emit({ id: ${second.id}, type: 'done', W: 4, H: 4, data: ${depth}, mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'current job result shown');
+  });
+
+  // Item 5: a worker crash ends "Loading…" with a visible message and returns to the photo.
+  await test('5 worker crash shows a message and a way back', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    await ev(`__fake.workers[${job.worker}].fail('out of memory')`);
+    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'back to the photo');
+    const msg = await ev(`__t.shown('status-line') ? document.getElementById('status-msg').textContent : ''`);
+    if (!/out of memory/.test(msg)) throw new Error(`no visible crash message (status: ${JSON.stringify(msg)})`);
+  });
+
+  // Item 10: first download of a model asks once with its size; Yes is remembered; progress shows MB.
+  await test('10 download question once per model, MB progress', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    const w = `__fake.workers[${job.worker}]`;
+    await ev(`${w}.emit({ id: ${job.id}, type: 'confirm-download', file: 'small:q8', label: 'Small', mb: 27 })`);
+    await waitFor(`__t.shown('dl-ask')`, 'download question');
+    const q = await ev(`document.getElementById('dl-ask-msg').textContent`);
+    if (!/Small.*27 MB/.test(q)) throw new Error(`question text: ${q}`);
+    await ev(`__t.click('btn-dl-yes')`);
+    await waitFor(`__fake.posted.some((m) => m.type === 'confirm-reply' && m.ok === true)`, 'yes reply');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'download', loadedMB: 13.5, totalMB: 27, progress: 50, backend: 'wasm', modelLabel: 'Small' })`);
+    await frame();
+    const p = await ev(`document.getElementById('progress-msg').textContent`);
+    if (!p.includes('14 / 27 MB')) throw new Error(`progress text: ${p}`);
+    await ev(`${w}.emit({ id: ${job.id}, type: 'confirm-download', file: 'small:q8', label: 'Small', mb: 27 })`);
+    await waitFor(`__fake.posted.filter((m) => m.type === 'confirm-reply').length === 2`, 'remembered reply');
+    if (await ev(`__t.shown('dl-ask')`)) throw new Error('asked twice for the same model');
+  });
+
+  // Item 6: one stream per tap, slot Camera disabled while live, every stop path ends the tracks.
+  await test('6 camera: no double stream, stops on ended/pagehide/hidden/close-while-asking', async () => {
+    await ev(`__t.click('btn-ps-empty')`);
+    await ev(`__t.click('btn-ps-live'); __t.click('btn-ps-live')`); // double tap
+    await waitFor(`__t.shown('ps-cam-wrap')`, 'live camera');
+    await sleep(300);
+    eq(await ev('__media.calls'), 1, 'getUserMedia calls after a double tap');
+    const slotCams = `[...document.querySelectorAll('#ps-grid button')].filter((b) => b.textContent === 'Camera')`;
+    eq(await ev(`${slotCams}.map((b) => b.disabled)`), [true, true, true, true], 'slot Camera buttons while live');
+    const ended = (i) => ev(`__media.streams[${i}].getTracks().every((t) => t.readyState === 'ended')`);
+    await ev(`__media.streams[0].getVideoTracks()[0].dispatchEvent(new Event('ended'))`);
+    await waitFor(`!__t.shown('ps-cam-wrap')`, 'camera closed after track ended');
+    eq(await ended(0), true, 'tracks stopped after ended');
+    if (!/camera stopped/i.test(await ev(`document.getElementById('status-msg').textContent`))) throw new Error('no message after track ended');
+    eq(await ev(`${slotCams}.map((b) => b.disabled)`), [false, false, false, false], 'slot Camera buttons after stop');
+    await ev(`__t.click('btn-ps-live')`);
+    await waitFor(`__t.shown('ps-cam-wrap')`, 'live camera 2');
+    await ev(`window.dispatchEvent(new PageTransitionEvent('pagehide'))`);
+    eq(await ended(1), true, 'tracks stopped on pagehide');
+    await ev(`__t.click('btn-ps-live')`);
+    await waitFor(`__t.shown('ps-cam-wrap')`, 'live camera 3');
+    await ev(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden;`);
+    eq(await ended(2), true, 'tracks stopped when the page is hidden');
+    await ev(`__media.delay = 400; __t.click('btn-ps-live'); __t.click('btn-ps-close')`); // closed while the permission is pending
+    await sleep(800);
+    eq(await ev('__media.streams.length'), 4, 'fourth stream arrived');
+    eq(await ended(3), true, 'stream that arrived after Close is stopped');
+  });
+
+  // Item 7: the loaded photo is downscaled once to 2048 px; undo memory is capped by bytes.
+  await test('7 photo downscaled on load; undo capped by bytes', async () => {
+    await loadPhoto(3000, 1500, '#808080', 'big.png');
+    const origin = await ev(`document.getElementById('src-origin').textContent`);
+    if (!origin.includes('2048×1024 (from 3000×1500)')) throw new Error(`source label: ${origin}`);
+    eq(await ev('__t.size()'), [700, 350], 'crop canvas size');
+    await loadPhoto(2048, 2048, '#808080', 'square.png');
+    for (let i = 0; i < 15; i++) await ev(`__t.click('btn-flip')`);
+    let undos = 0;
+    while (!(await ev(`document.getElementById('btn-undo').disabled`)) && undos < 30) { await ev(`__t.click('btn-undo')`); undos++; }
+    // Each flip entry holds the photo and the flipped original: 2 x 16 MiB. 384 MiB / 32 MiB = 12 entries.
+    eq(undos, 12, 'undo steps kept for 15 flips of a 2048x2048 photo (PC cap 384 MiB)');
+  });
+
+  // Item 8: slider input redraws once per frame; autosave encodes the photo only when it changed.
+  await test('8 one redraw per frame; autosave re-encodes only a changed photo', async () => {
+    await loadPhoto(400, 300, '#808080');
+    await sleep(1500); // first autosave
+    await ev(`__count.draw2d = 0; const el = document.getElementById('in-brush'); for (let i = 0; i < 20; i++) { el.value = String(3 + i); el.dispatchEvent(new Event('input')); }`);
+    await frame();
+    eq(await ev('__count.draw2d'), 1, 'crop redraws for 20 slider inputs in one frame');
+    const c0 = await ev('__count.toBlob');
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); document.getElementById('in-brush').dispatchEvent(new Event('change'))`);
+    await sleep(1500);
+    eq((await ev('__count.toBlob')) - c0, 0, 'encodes for an autosave with an unchanged photo');
+    const saved = await ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!(g.result && g.result.photoBlob && g.result.photoBlob.size > 0)); r.result.close(); }; }; })`);
+    eq(saved, true, 'autosave still holds the photo');
+    await ev(`__t.click('btn-rotate')`);
+    await sleep(1500);
+    if (!((await ev('__count.toBlob')) - c0 >= 2)) throw new Error('changed photo was not re-encoded');
+  });
+
+  // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
+  await test('11 iPadOS is treated as mobile', async () => {
+    eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');
+    await S('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15', platform: 'MacIntel' });
+    await S('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await reload();
+    eq(await ev(`[navigator.platform, navigator.maxTouchPoints]`), ['MacIntel', 5], 'emulated iPad');
+    eq(await ev(`document.getElementById('model-badge').textContent`), 'Mobile', 'badge');
+    eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), false, 'Large not offered');
+    await loadPhoto(120, 80, '#808080');
+    await ev(`__t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    eq([job.model, job.mobile], ['auto', true], 'job message model/mobile');
+  });
+
+  const failed = results.filter(([, r]) => r === 'FAIL').length;
+  if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
+  console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);
+  return failed;
+}
+
+let code = 1;
+try { code = (await main()) ? 1 : 0; } catch (err) { console.log(`ERROR ${err.stack || err.message}`); code = 1; }
+await teardown();
+process.exit(code);

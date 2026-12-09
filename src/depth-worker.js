@@ -1,30 +1,48 @@
 // src/depth-worker.js — Browser Web Worker for Depth Anything V2, RMBG-1.4 background removal, and Swin2SR 2x upscaling.
+import { fillNonFinite } from './depth-fill.js';
 
 const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
-const MODEL_SMALL = 'onnx-community/depth-anything-v2-small';
-const MODEL_BASE = 'onnx-community/depth-anything-v2-base';
-const MODEL_LARGE = 'onnx-community/depth-anything-v2-large';
-const MODEL_RMBG = 'briaai/RMBG-1.4';
-const MODEL_UPSCALE = 'Xenova/swin2SR-classical-sr-x2-64';
+const HF_HOST = 'https://huggingface.co';
 
-const isMobileDevice = () => typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+// Every model the app downloads: id, licence and the byte size of each ONNX weight file it may fetch, per dtype.
+// Sizes are from Hugging Face's public file listing (https://huggingface.co/api/models/<id>/tree/main/onnx), read
+// 2026-12-09; config/preprocessor files add a few kB. Licences are the `license:` field of each model card.
+const MODELS = {
+  small: { id: 'onnx-community/depth-anything-v2-small', label: 'Small', licence: 'Apache-2.0', maxDim: 518,
+    bytes: { fp32: 99060839, fp16: 49642442, q8: 27258801 } },
+  base: { id: 'onnx-community/depth-anything-v2-base', label: 'Base', licence: 'CC-BY-NC-4.0', maxDim: 700,
+    bytes: { fp32: 388917010, fp16: 194570657, q8: 102391398 } },
+  large: { id: 'onnx-community/depth-anything-v2-large', label: 'Large', licence: 'CC-BY-NC-4.0', maxDim: 518,
+    bytes: { fp32: 1336922232, fp16: 668656405, q8: 347424978 } },
+  rmbg: { id: 'briaai/RMBG-1.4', label: 'RMBG-1.4', licence: 'bria-rmbg-1.4 (non-commercial)',
+    bytes: { fp32: 176153355, fp16: 88217533, q8: 44403226 } },
+  upscale: { id: 'Xenova/swin2SR-classical-sr-x2-64', label: 'Swin2SR 2x', licence: 'Apache-2.0',
+    bytes: { fp32: 54428699, fp16: 32428109, q8: 21471413 } },
+};
+// transformers.js weight file name per dtype: onnx/model<suffix>.onnx
+const DTYPE_SUFFIX = { fp32: '', fp16: '_fp16', q8: '_quantized' };
+const weightUrl = (key, dtype) => `${HF_HOST}/${MODELS[key].id}/resolve/main/onnx/model${DTYPE_SUFFIX[dtype]}.onnx`;
 
 const pipes = new Map();
 let transformersPromise = null;
+const confirmWaits = new Map(); // job id -> resolve(answer) for a pending "download this model?" question
 
-async function getTransformers() {
+function getTransformers() {
   if (!transformersPromise) {
     transformersPromise = import(TRANSFORMERS_URL).then((mod) => {
       if (mod.env) mod.env.allowLocalModels = false;
       return mod;
+    }, (err) => {
+      transformersPromise = null; // a failed CDN import may succeed on the next try: don't keep the rejection
+      throw new Error(`Could not load the AI library (${err.message || err})`);
     });
   }
   return transformersPromise;
 }
 
-async function detectDevice() {
-  const mobile = isMobileDevice();
+async function detectDevice(mobile) {
   const deviceLabel = mobile ? 'Mobile' : 'PC';
+  let note = null;
   if (typeof navigator !== 'undefined' && navigator.gpu) {
     try {
       const adapter = await navigator.gpu.requestAdapter();
@@ -32,32 +50,61 @@ async function detectDevice() {
         const hasF16 = adapter.features && adapter.features.has('shader-f16');
         return { mobile, deviceLabel, device: 'webgpu', dtype: hasF16 ? 'fp16' : 'fp32' };
       }
-    } catch (_) {}
+    } catch (err) {
+      note = `WebGPU is unavailable (${err.message || err}); using WASM (slower).`;
+    }
   }
-  return { mobile, deviceLabel, device: 'wasm', dtype: 'q8' };
+  return { mobile, deviceLabel, device: 'wasm', dtype: 'q8', note };
 }
 
-async function getCachedPipeline(cacheKey, task, modelId, cfg, onProgress) {
+/** Ask the app before the first download of a model weight file; a file already in the browser cache needs no question. */
+async function ensureDownloadAllowed(job, key, dtype) {
+  let cacheNote = '';
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open('transformers-cache');
+      if (await cache.match(weightUrl(key, dtype))) return;
+    } catch (err) {
+      cacheNote = ` (could not check the browser cache: ${err.message || err})`;
+    }
+  }
+  const m = MODELS[key];
+  const ok = await new Promise((resolve) => {
+    confirmWaits.set(job.id, resolve);
+    self.postMessage({ id: job.id, type: 'confirm-download', file: `${key}:${dtype}`, label: m.label, mb: Math.round(m.bytes[dtype] / 1e6), note: cacheNote });
+  });
+  if (!ok) {
+    const err = new Error(`Download of the ${m.label} model declined.`);
+    err.declined = true;
+    throw err;
+  }
+}
+
+async function getCachedPipeline(cacheKey, task, key, cfg, job) {
   if (pipes.has(cacheKey)) return pipes.get(cacheKey);
   const p = (async () => {
     const mod = await getTransformers();
-    const load = (c) => mod.pipeline(task, modelId, {
-      device: c.device,
-      dtype: c.dtype,
-      progress_callback: (info) => {
-        if (!info) return;
-        if (info.status === 'progress' && Number.isFinite(info.progress)) {
-          onProgress({ phase: 'download', progress: Math.round(info.progress), backend: c.device, modelLabel: c.modelLabel, deviceLabel: c.deviceLabel });
-        } else if (info.status === 'initiate' || info.status === 'ready') {
-          onProgress({ phase: info.status, backend: c.device, modelLabel: c.modelLabel, deviceLabel: c.deviceLabel });
-        }
-      },
-    });
+    const load = async (c) => {
+      await ensureDownloadAllowed(job, key, c.dtype);
+      return mod.pipeline(task, MODELS[key].id, {
+        device: c.device,
+        dtype: c.dtype,
+        progress_callback: (info) => {
+          if (!info) return;
+          if (info.status === 'progress' && Number.isFinite(info.progress) && /\.onnx/.test(info.file || '')) {
+            job.post({ phase: 'download', progress: Math.round(info.progress), loadedMB: (info.loaded || 0) / 1e6, totalMB: (info.total || 0) / 1e6, backend: c.device, modelLabel: c.modelLabel, deviceLabel: c.deviceLabel });
+          } else if (info.status === 'initiate' || info.status === 'ready') {
+            job.post({ phase: info.status, backend: c.device, modelLabel: c.modelLabel, deviceLabel: c.deviceLabel });
+          }
+        },
+      });
+    };
     try {
       const pipe = await load(cfg);
       return { pipe, cfg, mod };
     } catch (err) {
-      if (cfg.device !== 'wasm') {
+      if (cfg.device !== 'wasm' && !err.declined) {
+        self.postMessage({ id: job.id, type: 'note', message: `WebGPU could not load the ${cfg.modelLabel} model (${err.message || err}); using WASM (slower).` });
         const fallback = { ...cfg, device: 'wasm', dtype: cfg.wasmDtype || 'q8' };
         const pipe = await load(fallback);
         return { pipe, cfg: fallback, mod };
@@ -85,17 +132,28 @@ function bitmapToCanvas(bitmap, maxDim) {
   return { canvas, ctx, w, h };
 }
 
-self.addEventListener('message', async (ev) => {
-  const { id, op = 'depth', bitmap, model = 'auto' } = ev.data || {};
+self.addEventListener('message', (ev) => {
+  const d = ev.data || {};
+  if (d.type === 'confirm-reply') {
+    const resolve = confirmWaits.get(d.id);
+    confirmWaits.delete(d.id);
+    if (resolve) resolve(!!d.ok);
+    return;
+  }
+  runJob(d);
+});
+
+async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false }) {
   if (!id || !bitmap) return;
-  const postProgress = (p) => self.postMessage({ id, type: 'progress', ...p });
+  const job = { id, post: (p) => self.postMessage({ id, type: 'progress', ...p }) };
   try {
-    const hw = await detectDevice();
+    const hw = await detectDevice(!!mobile);
+    if (hw.note) self.postMessage({ id, type: 'note', message: hw.note });
 
     if (op === 'remove-bg') {
-      const cfg = { ...hw, modelLabel: 'RMBG-1.4', wasmDtype: 'fp32', dtype: hw.device === 'webgpu' ? hw.dtype : 'fp32' };
-      const { pipe, cfg: used, mod } = await getCachedPipeline('rmbg', 'image-segmentation', MODEL_RMBG, cfg, postProgress);
-      postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+      const cfg = { ...hw, modelLabel: MODELS.rmbg.label, wasmDtype: 'fp32', dtype: hw.device === 'webgpu' ? hw.dtype : 'fp32' };
+      const { pipe, cfg: used, mod } = await getCachedPipeline('rmbg', 'image-segmentation', 'rmbg', cfg, job);
+      job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
       const { ctx, w, h } = bitmapToCanvas(bitmap, hw.mobile ? 768 : 1024);
       const imgData = ctx.getImageData(0, 0, w, h);
       const rawImg = new mod.RawImage(new Uint8ClampedArray(imgData.data.buffer), w, h, 4);
@@ -117,9 +175,9 @@ self.addEventListener('message', async (ev) => {
     }
 
     if (op === 'upscale') {
-      const cfg = { ...hw, modelLabel: 'Swin2SR 2x', device: hw.device, dtype: 'fp32', wasmDtype: 'fp32' };
-      const { pipe, cfg: used, mod } = await getCachedPipeline('upscale', 'image-to-image', MODEL_UPSCALE, cfg, postProgress);
-      postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+      const cfg = { ...hw, modelLabel: MODELS.upscale.label, device: hw.device, dtype: 'fp32', wasmDtype: 'fp32' };
+      const { pipe, cfg: used, mod } = await getCachedPipeline('upscale', 'image-to-image', 'upscale', cfg, job);
+      job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
       const { ctx, w, h } = bitmapToCanvas(bitmap, hw.mobile ? 320 : 480);
       const imgData = ctx.getImageData(0, 0, w, h);
       const rawImg = new mod.RawImage(new Uint8ClampedArray(imgData.data.buffer), w, h, 4);
@@ -142,15 +200,11 @@ self.addEventListener('message', async (ev) => {
     const chosen = model === 'small' || model === 'base' || model === 'large'
       ? model
       : (!hw.mobile && hw.device === 'webgpu' ? 'base' : 'small');
-    const modelMap = {
-      small: { id: MODEL_SMALL, label: 'Small', maxDim: 518 },
-      base: { id: MODEL_BASE, label: 'Base', maxDim: 700 },
-      large: { id: MODEL_LARGE, label: 'Large', maxDim: 518, dtype: hw.device === 'webgpu' ? 'fp32' : 'q8' },
-    };
-    const picked = modelMap[chosen];
-    const cfg = { ...hw, modelLabel: picked.label, maxDim: picked.maxDim, dtype: picked.dtype || hw.dtype };
-    let { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}:${cfg.dtype}`, 'depth-estimation', picked.id, cfg, postProgress);
-    postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+    const picked = MODELS[chosen];
+    const dtype = chosen === 'large' ? (hw.device === 'webgpu' ? 'fp32' : 'q8') : hw.dtype;
+    const cfg = { ...hw, modelLabel: picked.label, maxDim: picked.maxDim, dtype };
+    let { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}:${cfg.dtype}`, 'depth-estimation', chosen, cfg, job);
+    job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
     const { ctx, w, h } = bitmapToCanvas(bitmap, used.maxDim || 518);
     const imgData = ctx.getImageData(0, 0, w, h);
     const rgba = new Uint8ClampedArray(imgData.data.buffer);
@@ -195,25 +249,27 @@ self.addEventListener('message', async (ev) => {
       const raw = new Float32Array(depth.data.length);
       for (let i = 0; i < depth.data.length; i++) {
         const v = depth.data[i];
-        raw[i] = (mask && !mask[i]) || !Number.isFinite(v) ? 0 : (v - mn) / span;
+        raw[i] = mask && !mask[i] ? 0 : (Number.isFinite(v) ? (v - mn) / span : NaN);
       }
-      return { W, H, raw, mask };
+      const filled = fillNonFinite(raw, W, H, mask);
+      return { W, H, raw, mask, filled };
     };
 
     let parsed = extractDepth(out);
     if (!parsed && used.device !== 'wasm') {
       const wasmCfg = { ...cfg, device: 'wasm', dtype: 'q8' };
-      const fb = await getCachedPipeline(`depth:${picked.id}:wasm-q8`, 'depth-estimation', picked.id, wasmCfg, postProgress);
+      const fb = await getCachedPipeline(`depth:${picked.id}:wasm-q8`, 'depth-estimation', chosen, wasmCfg, job);
       used = fb.cfg;
-      postProgress({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+      job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
       out = await fb.pipe(new fb.mod.RawImage(rgba, w, h, 4));
       parsed = extractDepth(out);
     }
     if (!parsed) throw new Error(`${picked.label} model produced empty/NaN depth (try Base or Small)`);
-    const { W, H, raw, mask } = parsed;
+    const { W, H, raw, mask, filled } = parsed;
     const xfer = mask ? [raw.buffer, mask.buffer] : [raw.buffer];
-    self.postMessage({ id, type: 'done', W, H, data: raw, mask, hasAlpha, backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel }, xfer);
+    self.postMessage({ id, type: 'done', W, H, data: raw, mask, hasAlpha, filled, backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel }, xfer);
   } catch (err) {
-    self.postMessage({ id, type: 'error', message: (err && err.message) || String(err) });
+    const message = err instanceof RangeError ? `${err.message} (likely out of memory)` : ((err && err.message) || String(err));
+    self.postMessage({ id, type: 'error', message, declined: !!(err && err.declined) });
   }
-});
+}
