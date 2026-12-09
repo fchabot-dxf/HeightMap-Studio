@@ -7,6 +7,7 @@ const maxPxPerMm = isMobile ? 4.5 : 5.0;
 const maxCap = isMobile ? 320 : 500;
 
 const badgeEl = $('model-badge');
+const stageEl = $('stage');
 const fileIn = $('file-input');
 const emptyEl = $('empty-state');
 const canvas2d = $('view-2d');
@@ -23,7 +24,7 @@ const cutEl = $('in-cut'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const valRes = $('val-res'), valCut = $('val-cut'), valSmooth = $('val-smooth');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
-const undoBtn = $('btn-undo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group');
+const undoBtn = $('btn-undo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
 $('brush-slot').appendChild(brushGroup);
 
 resEl.max = String(maxPxPerMm);
@@ -80,19 +81,45 @@ fileIn.addEventListener('change', async () => {
   setStage('crop');
 });
 
+function syncViewVisibility() {
+  const show3d = stageMode === 'preview' && (viewMode === '3d' || viewMode === 'split');
+  const show2d = stageMode === 'crop' || stageMode === 'loading' || (stageMode === 'preview' && (viewMode === '2d' || viewMode === 'split'));
+  stageEl.classList.toggle('split', stageMode === 'preview' && viewMode === 'split');
+  canvas2d.hidden = !show2d;
+  view3dEl.hidden = !show3d;
+  for (const b of viewSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === viewMode));
+}
+
+function syncBrushLabels(next) {
+  const isCrop = next === 'crop';
+  brushTitleEl.textContent = isCrop ? 'Photo Brush' : 'Sculpt Depth';
+  restoreBtn.textContent = isCrop ? 'Reset Photo Edits' : 'Reset Depth Edits';
+  const labels = isCrop
+    ? { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', restore: 'Restore' }
+    : { off: 'Off', paint: 'Raise', burn: 'Lower', blur: 'Smooth', erase: 'Flatten', restore: 'Restore' };
+  for (const b of brushToolsEl.querySelectorAll('button')) {
+    if (labels[b.dataset.brush]) b.textContent = labels[b.dataset.brush];
+  }
+}
+
 function setStage(next) {
   stageMode = next;
   emptyEl.hidden = next !== 'empty';
   progBox.hidden = next !== 'loading';
   cropGroup.hidden = next !== 'crop';
   editGroup.hidden = next !== 'preview';
-  brushGroup.hidden = next !== 'crop';
+  brushGroup.hidden = next !== 'crop' && next !== 'preview';
+  if (next === 'crop') $('brush-slot').appendChild(brushGroup);
+  else if (next === 'preview') editGroup.insertBefore(brushGroup, invertEl.closest('label'));
+  if (next === 'crop' || next === 'preview') syncBrushLabels(next);
   viewSwitch.hidden = next !== 'preview';
-  if (next !== 'crop') { canvas2d.style.cursor = ''; }
-  else { canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair'; }
-  if (next !== 'preview') viewMode = '2d';
-  canvas2d.hidden = next === 'empty' || (next === 'preview' && viewMode !== '2d');
-  view3dEl.hidden = !(next === 'preview' && viewMode === '3d');
+  canvas2d.style.cursor = (next === 'crop' || next === 'preview') && brushMode !== 'off' ? 'crosshair' : '';
+  if (next === 'preview') {
+    viewMode = !isMobile && window.innerWidth > 780 ? 'split' : '2d';
+  } else {
+    viewMode = '2d';
+  }
+  syncViewVisibility();
   renderAll();
 }
 
@@ -137,7 +164,7 @@ function currentProcessed(sideOverride = null) {
 }
 
 function render2dPreview() {
-  if (!raw || stageMode !== 'preview' || viewMode !== '2d') return;
+  if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
   const { W, H, data } = currentProcessed(320);
   canvas2d.width = W; canvas2d.height = H;
   const ctx = canvas2d.getContext('2d');
@@ -155,7 +182,7 @@ function render2dPreview() {
 }
 
 async function render3dPreview() {
-  if (!raw || stageMode !== 'preview' || viewMode !== '3d') return;
+  if (!raw || stageMode !== 'preview' || (viewMode !== '3d' && viewMode !== 'split')) return;
   if (!threeState) {
     const [THREE, { OrbitControls }] = await Promise.all([
       import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js'),
@@ -176,7 +203,7 @@ async function render3dPreview() {
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05 }));
     scene.add(mesh);
     const tick = () => {
-      if (viewMode === '3d' && stageMode === 'preview') {
+      if ((viewMode === '3d' || viewMode === 'split') && stageMode === 'preview') {
         const r = view3dEl.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) {
           renderer.setSize(r.width, r.height, false);
@@ -231,8 +258,8 @@ function renderAll() {
   undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
-    if (viewMode === '2d') render2dPreview();
-    else render3dPreview();
+    if (viewMode === '2d' || viewMode === 'split') render2dPreview();
+    if (viewMode === '3d' || viewMode === 'split') render3dPreview();
   }
 }
 
@@ -243,12 +270,18 @@ for (const el of [widthEl, depthEl, resEl, cutEl, smoothEl, invertEl, brushEl, h
 for (const btn of viewSwitch.querySelectorAll('button')) {
   btn.addEventListener('click', () => {
     viewMode = btn.dataset.mode;
-    for (const b of viewSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === viewMode));
-    canvas2d.hidden = viewMode !== '2d';
-    view3dEl.hidden = viewMode !== '3d';
+    syncViewVisibility();
     renderAll();
   });
 }
+
+window.addEventListener('resize', () => {
+  if (stageMode === 'preview' && viewMode === 'split' && window.innerWidth <= 780) {
+    viewMode = '2d';
+    syncViewVisibility();
+    renderAll();
+  }
+});
 
 $('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
 $('btn-back-crop').addEventListener('click', () => setStage('crop'));
@@ -322,22 +355,34 @@ const pushUndo = () => {
 };
 
 const paintStrokeTo = (ev) => {
-  if (brushMode === 'off' || stageMode !== 'crop' || !photoRgba) return;
-  const p = normPt(ev), cx = p.x * photoW, cy = p.y * photoH;
-  const radius = Math.max(2, (Number(brushEl.value) || 12) * (photoW / 320));
+  if (brushMode === 'off') return;
+  const isCrop = stageMode === 'crop' && photoRgba;
+  const isPrev = stageMode === 'preview' && raw;
+  if (!isCrop && !isPrev) return;
+  const W = isCrop ? photoW : srcW, H = isCrop ? photoH : srcH;
+  const p = normPt(ev), cx = p.x * W, cy = p.y * H;
+  const radius = Math.max(2, (Number(brushEl.value) || 12) * (W / 320));
   const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100 };
+  if (isPrev && (brushMode === 'erase' || brushMode === 'restore') && !mask) {
+    mask = new Uint8Array(srcW * srcH).fill(1);
+    if (!origMask) origMask = new Uint8Array(mask);
+  }
+  const dab = (x, y) => (isCrop
+    ? applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, x, y, opts)
+    : applyBrushDab(raw, mask, srcW, srcH, x, y, opts));
   if (!lastPaintPt) {
-    applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, cx, cy, opts);
+    dab(cx, cy);
   } else {
     const dist = Math.hypot(cx - lastPaintPt.x, cy - lastPaintPt.y);
     const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.3)));
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
-      applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t, opts);
+      dab(lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t);
     }
   }
   lastPaintPt = { x: cx, y: cy };
-  renderCrop();
+  if (isCrop) renderCrop();
+  else renderAll();
 };
 
 for (const btn of brushToolsEl.querySelectorAll('button')) {
@@ -377,6 +422,14 @@ $('btn-restore').addEventListener('click', () => {
 });
 
 canvas2d.addEventListener('pointerdown', (ev) => {
+  if (stageMode === 'preview' && raw && brushMode !== 'off') {
+    canvas2d.setPointerCapture(ev.pointerId);
+    pushUndo();
+    painting = true;
+    lastPaintPt = null;
+    paintStrokeTo(ev);
+    return;
+  }
   if (stageMode !== 'crop' || !photoRgba) return;
   if (brushMode !== 'off') {
     canvas2d.setPointerCapture(ev.pointerId);
