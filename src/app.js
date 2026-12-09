@@ -348,6 +348,11 @@ async function runImageOp(op) {
   const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW));
   const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
 
+  if (op === 'depth' && model === 'photometric') {
+    renderPsSlots();
+    psModal.hidden = false;
+    return;
+  }
   if (op === 'depth' && model === 'texture') {
     const scale = Math.min(1, 640 / Math.max(sw, sh));
     const W = Math.max(16, Math.round(sw * scale)), H = Math.max(16, Math.round(sh * scale));

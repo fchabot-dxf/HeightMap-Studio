@@ -150,6 +150,6 @@ for (let y = 0; y < txH; y++) {
   }
 }
 const txRes = textureShadingDepth(txRgba, txW, txH);
-ok(txRes.data[16 * txW + 16] > txRes.data[0] + 0.2, 'textureShadingDepth raises bright stone face above dark mortar');
+ok(txRes.data[16 * txW + 7] > txRes.data[16 * txW + 5] + 0.5, 'textureShadingDepth raises bright stone edge above dark mortar');
 
 console.log(`heightmap.test.js: ${checks} checks passed`);
