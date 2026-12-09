@@ -14,6 +14,7 @@ const cameraIn = $('camera-input');
 const emptyEl = $('empty-state');
 const canvas2d = $('view-2d');
 const view3dEl = $('view-3d');
+const stageTabs = $('stage-tabs');
 const viewSwitch = $('view-switch');
 const progBox = $('progress-box');
 const progMsg = $('progress-msg');
@@ -136,8 +137,14 @@ function setStage(next) {
   if (next === 'crop') $('brush-slot').appendChild(brushGroup);
   else if (next === 'preview') $('edit-brush-slot').appendChild(brushGroup);
   if (next === 'crop' || next === 'preview') syncBrushLabels(next);
+  stageTabs.hidden = next === 'empty';
+  const photoTab = stageTabs.querySelector('[data-tab="crop"]');
+  const hmTab = stageTabs.querySelector('[data-tab="preview"]');
+  photoTab.disabled = !photoRgba;
+  hmTab.disabled = !raw;
+  photoTab.setAttribute('aria-pressed', String(next === 'crop'));
+  hmTab.setAttribute('aria-pressed', String(next === 'preview'));
   viewSwitch.hidden = next !== 'preview';
-  $('btn-back-crop').hidden = next !== 'preview';
   $('btn-analyze').hidden = next !== 'crop';
   $('btn-upload').classList.toggle('primary', next === 'empty');
   canvas2d.style.cursor = (next === 'crop' || next === 'preview') && brushMode !== 'off' ? 'crosshair' : '';
@@ -338,7 +345,13 @@ window.addEventListener('resize', () => {
 });
 
 $('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
-$('btn-back-crop').addEventListener('click', () => setStage('crop'));
+for (const btn of stageTabs.querySelectorAll('button')) {
+  btn.addEventListener('click', () => {
+    const t = btn.dataset.tab;
+    if (t === 'crop' && photoRgba) setStage('crop');
+    else if (t === 'preview' && raw) setStage('preview');
+  });
+}
 
 async function runImageOp(op) {
   if (!photoRgba) return;

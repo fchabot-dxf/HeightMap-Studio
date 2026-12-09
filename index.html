@@ -99,13 +99,16 @@
     <header>
       <h1>HeightMap Studio</h1>
       <span class="badge" id="model-badge">Ready</span>
+      <div class="view-switch" id="stage-tabs" hidden>
+        <button type="button" data-tab="crop" aria-pressed="true">Photo</button>
+        <button type="button" data-tab="preview" aria-pressed="false" disabled>Heightmap</button>
+      </div>
       <div class="hdr-actions">
         <div class="view-switch" id="view-switch" hidden>
           <button type="button" data-mode="2d" aria-pressed="true">2D</button>
           <button type="button" data-mode="3d" aria-pressed="false">3D</button>
           <button type="button" data-mode="split" aria-pressed="false" class="desktop-only">Split</button>
         </div>
-        <button type="button" id="btn-back-crop" hidden>Edit Photo</button>
         <button type="button" class="primary" id="btn-analyze" hidden>Analyze</button>
         <button type="button" id="btn-projects">Projects</button>
         <button type="button" id="btn-camera">Camera</button>
