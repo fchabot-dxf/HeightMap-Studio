@@ -498,7 +498,7 @@ $('btn-stl').addEventListener('click', () => {
 $('btn-step').addEventListener('click', () => {
   if (!raw) return;
   const stepText = heightmapToStep(raw, srcW, srcH, {
-    widthMm: widthMm(), depthMm: depthMm(), baseMm: baseMm(),
+    widthMm: widthMm(), depthMm: depthMm(), baseMm: baseMm(), solid: stlModeEl.value === 'solid',
     cutoff: Number(cutEl.value) / 100, smooth: Number(smoothEl.value), invert: invertEl.checked, mask,
     maxSide: 64, label: fileName,
   });

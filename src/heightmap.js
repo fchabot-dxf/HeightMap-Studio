@@ -328,13 +328,15 @@ export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
 }
 
 /**
- * Encode processed heightmap grid as an ISO-10303-21 (STEP AP214) smooth NURBS surface (`B_SPLINE_SURFACE_WITH_KNOTS`).
- * Uses clamped uniform B-spline knots so the 4 boundary edges are exact 1D B-spline curves on an `OPEN_SHELL`.
+ * Encode processed heightmap grid as an ISO-10303-21 (STEP AP214) smooth NURBS model.
+ * - `solid = true`: `MANIFOLD_SOLID_BREP` (`CLOSED_SHELL`) with NURBS top, flat `PLANE` back at `z = 0`, and 4 ruled B-spline sidewalls.
+ * - `solid = false`: `MANIFOLD_SURFACE_SHAPE_REPRESENTATION` (`OPEN_SHELL`) with the NURBS top surface only.
  */
 export function heightmapToStep(raw, srcW, srcH, {
   widthMm = 120,
   depthMm = 12,
   baseMm = 0,
+  solid = true,
   cutoff = 0,
   smooth = 0,
   invert = false,
@@ -346,7 +348,9 @@ export function heightmapToStep(raw, srcW, srcH, {
   const wMm = Math.max(1, Number(widthMm) || 120);
   const hMm = wMm * (srcH / srcW);
   const zMm = Math.max(0.5, Number(depthMm) || 12);
-  const bMm = Math.max(0, Number(baseMm) || 0);
+  const isSolid = solid !== false;
+  // Closed B-Rep requires non-zero sidewall height so top edges never touch the bottom plane.
+  const bMm = isSolid ? Math.max(0.5, Number(baseMm) || 0) : 0;
   const uDeg = Math.min(3, W - 1);
   const vDeg = Math.min(3, H - 1);
 
@@ -386,7 +390,7 @@ export function heightmapToStep(raw, srcW, srcH, {
   const xDir = add("DIRECTION('',(1.,0.,0.))");
   const axis = add(`AXIS2_PLACEMENT_3D('',#${origin.slice(1)},${zDir},${xDir})`);
 
-  // Control points: outer index u = 0..W-1 (+X), inner index v = 0..H-1 (+Y from bottom to top)
+  // Top control points: outer u = 0..W-1 (+X), inner v = 0..H-1 (+Y from bottom to top)
   const cpGrid = Array.from({ length: W }, (_, i) => {
     const x = fmt((i / (W - 1)) * wMm);
     return Array.from({ length: H }, (_, j) => {
@@ -400,40 +404,101 @@ export function heightmapToStep(raw, srcW, srcH, {
   const uk = clampedKnots(W, uDeg);
   const vk = clampedKnots(H, vDeg);
   const cpRowsStr = cpGrid.map((col) => `(${col.join(',')})`).join(',');
-  const surf = add(`B_SPLINE_SURFACE_WITH_KNOTS('',${uDeg},${vDeg},(${cpRowsStr}),.UNSPECIFIED.,.F.,.F.,.F.,(${uk.mults}),(${vk.mults}),(${uk.knots}),(${vk.knots}),.UNSPECIFIED.)`);
+  const surfTop = add(`B_SPLINE_SURFACE_WITH_KNOTS('',${uDeg},${vDeg},(${cpRowsStr}),.UNSPECIFIED.,.F.,.F.,.F.,(${uk.mults}),(${vk.mults}),(${uk.knots}),(${vk.knots}),.UNSPECIFIED.)`);
 
-  const v00 = add(`VERTEX_POINT('',${cpGrid[0][0]})`);
-  const v10 = add(`VERTEX_POINT('',${cpGrid[W - 1][0]})`);
-  const v11 = add(`VERTEX_POINT('',${cpGrid[W - 1][H - 1]})`);
-  const v01 = add(`VERTEX_POINT('',${cpGrid[0][H - 1]})`);
+  const vt00 = add(`VERTEX_POINT('',${cpGrid[0][0]})`);
+  const vt10 = add(`VERTEX_POINT('',${cpGrid[W - 1][0]})`);
+  const vt11 = add(`VERTEX_POINT('',${cpGrid[W - 1][H - 1]})`);
+  const vt01 = add(`VERTEX_POINT('',${cpGrid[0][H - 1]})`);
 
-  const cBot = add(`B_SPLINE_CURVE_WITH_KNOTS('',${uDeg},(${cpGrid.map((c) => c[0]).join(',')}),.UNSPECIFIED.,.F.,.F.,(${uk.mults}),(${uk.knots}),.UNSPECIFIED.)`);
-  const cRight = add(`B_SPLINE_CURVE_WITH_KNOTS('',${vDeg},(${cpGrid[W - 1].join(',')}),.UNSPECIFIED.,.F.,.F.,(${vk.mults}),(${vk.knots}),.UNSPECIFIED.)`);
-  const cTop = add(`B_SPLINE_CURVE_WITH_KNOTS('',${uDeg},(${cpGrid.map((c) => c[H - 1]).join(',')}),.UNSPECIFIED.,.F.,.F.,(${uk.mults}),(${uk.knots}),.UNSPECIFIED.)`);
-  const cLeft = add(`B_SPLINE_CURVE_WITH_KNOTS('',${vDeg},(${cpGrid[0].join(',')}),.UNSPECIFIED.,.F.,.F.,(${vk.mults}),(${vk.knots}),.UNSPECIFIED.)`);
+  const topBotPts = cpGrid.map((c) => c[0]);
+  const topRightPts = cpGrid[W - 1];
+  const topTopPts = cpGrid.map((c) => c[H - 1]);
+  const topLeftPts = cpGrid[0];
 
-  const eBot = add(`EDGE_CURVE('',#${v00.slice(1)},#${v10.slice(1)},${cBot},.T.)`);
-  const eRight = add(`EDGE_CURVE('',#${v10.slice(1)},#${v11.slice(1)},${cRight},.T.)`);
-  const eTop = add(`EDGE_CURVE('',#${v01.slice(1)},#${v11.slice(1)},${cTop},.T.)`);
-  const eLeft = add(`EDGE_CURVE('',#${v00.slice(1)},#${v01.slice(1)},${cLeft},.T.)`);
+  const cBot = add(`B_SPLINE_CURVE_WITH_KNOTS('',${uDeg},(${topBotPts.join(',')}),.UNSPECIFIED.,.F.,.F.,(${uk.mults}),(${uk.knots}),.UNSPECIFIED.)`);
+  const cRight = add(`B_SPLINE_CURVE_WITH_KNOTS('',${vDeg},(${topRightPts.join(',')}),.UNSPECIFIED.,.F.,.F.,(${vk.mults}),(${vk.knots}),.UNSPECIFIED.)`);
+  const cTop = add(`B_SPLINE_CURVE_WITH_KNOTS('',${uDeg},(${topTopPts.join(',')}),.UNSPECIFIED.,.F.,.F.,(${uk.mults}),(${uk.knots}),.UNSPECIFIED.)`);
+  const cLeft = add(`B_SPLINE_CURVE_WITH_KNOTS('',${vDeg},(${topLeftPts.join(',')}),.UNSPECIFIED.,.F.,.F.,(${vk.mults}),(${vk.knots}),.UNSPECIFIED.)`);
 
-  const oe1 = add(`ORIENTED_EDGE('',*,*,${eBot},.T.)`);
-  const oe2 = add(`ORIENTED_EDGE('',*,*,${eRight},.T.)`);
-  const oe3 = add(`ORIENTED_EDGE('',*,*,${eTop},.F.)`);
-  const oe4 = add(`ORIENTED_EDGE('',*,*,${eLeft},.F.)`);
-  const loop = add(`EDGE_LOOP('',(${oe1},${oe2},${oe3},${oe4}))`);
-  const bound = add(`FACE_OUTER_BOUND('',#${loop.slice(1)},.T.)`);
-  const face = add(`ADVANCED_FACE('',(${bound}),${surf},.T.)`);
-  const shell = add(`OPEN_SHELL('',(${face}))`);
-  const model = add(`SHELL_BASED_SURFACE_MODEL('',(${shell}))`);
-  const rep = add(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(${model},${axis}),${ctx})`);
+  const etBot = add(`EDGE_CURVE('',#${vt00.slice(1)},#${vt10.slice(1)},${cBot},.T.)`);
+  const etRight = add(`EDGE_CURVE('',#${vt10.slice(1)},#${vt11.slice(1)},${cRight},.T.)`);
+  const etTop = add(`EDGE_CURVE('',#${vt01.slice(1)},#${vt11.slice(1)},${cTop},.T.)`);
+  const etLeft = add(`EDGE_CURVE('',#${vt00.slice(1)},#${vt01.slice(1)},${cLeft},.T.)`);
+
+  const makeFace = (surf, edgesAndSense) => {
+    const oes = edgesAndSense.map(([e, sense]) => add(`ORIENTED_EDGE('',*,*,${e},${sense ? '.T.' : '.F.'})`));
+    const loop = add(`EDGE_LOOP('',(${oes.join(',')}))`);
+    const bound = add(`FACE_OUTER_BOUND('',#${loop.slice(1)},.T.)`);
+    return add(`ADVANCED_FACE('',(${bound}),${surf},.T.)`);
+  };
+
+  const fTop = makeFace(surfTop, [[etBot, true], [etRight, true], [etTop, false], [etLeft, false]]);
+
+  let rep;
+  if (isSolid) {
+    const mkLine = (pA, pB, dx, dy, dz) => {
+      const dir = add(`DIRECTION('',(${dx},${dy},${dz}))`);
+      const vec = add(`VECTOR('',#${dir.slice(1)},1.)`);
+      return add(`LINE('',#${pA.slice(1)},${vec})`);
+    };
+    const botX = Array.from({ length: W }, (_, i) => fmt((i / (W - 1)) * wMm));
+    const botY = Array.from({ length: H }, (_, j) => fmt((j / (H - 1)) * hMm));
+    const botBotPts = botX.map((x) => add(`CARTESIAN_POINT('',(${x},0.,0.))`));
+    const botTopPts = botX.map((x) => add(`CARTESIAN_POINT('',(${x},${fmt(hMm)},0.))`));
+    const botRightPts = botY.map((y) => add(`CARTESIAN_POINT('',(${fmt(wMm)},${y},0.))`));
+    const botLeftPts = botY.map((y) => add(`CARTESIAN_POINT('',(0.,${y},0.))`));
+
+    const vb00 = add(`VERTEX_POINT('',${botBotPts[0]})`);
+    const vb10 = add(`VERTEX_POINT('',${botBotPts[W - 1]})`);
+    const vb11 = add(`VERTEX_POINT('',${botTopPts[W - 1]})`);
+    const vb01 = add(`VERTEX_POINT('',${botTopPts[0]})`);
+
+    const ebBot = add(`EDGE_CURVE('',#${vb00.slice(1)},#${vb10.slice(1)},${mkLine(botBotPts[0], botBotPts[W - 1], '1.', '0.', '0.')},.T.)`);
+    const ebRight = add(`EDGE_CURVE('',#${vb10.slice(1)},#${vb11.slice(1)},${mkLine(botRightPts[0], botRightPts[H - 1], '0.', '1.', '0.')},.T.)`);
+    const ebTop = add(`EDGE_CURVE('',#${vb01.slice(1)},#${vb11.slice(1)},${mkLine(botTopPts[0], botTopPts[W - 1], '1.', '0.', '0.')},.T.)`);
+    const ebLeft = add(`EDGE_CURVE('',#${vb00.slice(1)},#${vb01.slice(1)},${mkLine(botLeftPts[0], botLeftPts[H - 1], '0.', '1.', '0.')},.T.)`);
+
+    const ev00 = add(`EDGE_CURVE('',#${vb00.slice(1)},#${vt00.slice(1)},${mkLine(botBotPts[0], cpGrid[0][0], '0.', '0.', '1.')},.T.)`);
+    const ev10 = add(`EDGE_CURVE('',#${vb10.slice(1)},#${vt10.slice(1)},${mkLine(botBotPts[W - 1], cpGrid[W - 1][0], '0.', '0.', '1.')},.T.)`);
+    const ev11 = add(`EDGE_CURVE('',#${vb11.slice(1)},#${vt11.slice(1)},${mkLine(botTopPts[W - 1], cpGrid[W - 1][H - 1], '0.', '0.', '1.')},.T.)`);
+    const ev01 = add(`EDGE_CURVE('',#${vb01.slice(1)},#${vt01.slice(1)},${mkLine(botTopPts[0], cpGrid[0][H - 1], '0.', '0.', '1.')},.T.)`);
+
+    const zNeg = add("DIRECTION('',(0.,0.,-1.))");
+    const botAxis = add(`AXIS2_PLACEMENT_3D('',#${origin.slice(1)},${zNeg},${xDir})`);
+    const surfBot = add(`PLANE('',#${botAxis.slice(1)})`);
+    const fBot = makeFace(surfBot, [[ebLeft, true], [ebTop, true], [ebRight, false], [ebBot, false]]);
+
+    const mkWallSurf = (botPts, topPts, deg, k) => {
+      const pairs = botPts.map((bp, idx) => `(${bp},${topPts[idx]})`).join(',');
+      return add(`B_SPLINE_SURFACE_WITH_KNOTS('',${deg},1,(${pairs}),.UNSPECIFIED.,.F.,.F.,.F.,(${k.mults}),(2,2),(${k.knots}),(0.,1.),.UNSPECIFIED.)`);
+    };
+
+    const sFront = mkWallSurf(botBotPts, topBotPts, uDeg, uk);
+    const sRight = mkWallSurf(botRightPts, topRightPts, vDeg, vk);
+    const sBack = mkWallSurf([...botTopPts].reverse(), [...topTopPts].reverse(), uDeg, uk);
+    const sLeft = mkWallSurf([...botLeftPts].reverse(), [...topLeftPts].reverse(), vDeg, vk);
+
+    const fFront = makeFace(sFront, [[ebBot, true], [ev10, true], [etBot, false], [ev00, false]]);
+    const fRight = makeFace(sRight, [[ebRight, true], [ev11, true], [etRight, false], [ev10, false]]);
+    const fBack = makeFace(sBack, [[ebTop, false], [ev01, true], [etTop, true], [ev11, false]]);
+    const fLeft = makeFace(sLeft, [[ebLeft, false], [ev00, true], [etLeft, true], [ev01, false]]);
+
+    const shell = add(`CLOSED_SHELL('',(${fTop},${fBot},${fFront},${fRight},${fBack},${fLeft}))`);
+    const solidEnt = add(`MANIFOLD_SOLID_BREP('${safeName}',${shell})`);
+    rep = add(`ADVANCED_BREP_SHAPE_REPRESENTATION('',(${solidEnt},${axis}),${ctx})`);
+  } else {
+    const shell = add(`OPEN_SHELL('',(${fTop}))`);
+    const model = add(`SHELL_BASED_SURFACE_MODEL('',(${shell}))`);
+    rep = add(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(${model},${axis}),${ctx})`);
+  }
   add(`SHAPE_DEFINITION_REPRESENTATION(${pds},${rep})`);
 
   const ts = new Date().toISOString().slice(0, 19);
   return [
     'ISO-10303-21;',
     'HEADER;',
-    "FILE_DESCRIPTION(('HeightMap Studio NURBS Relief Surface'),'2;1');",
+    "FILE_DESCRIPTION(('HeightMap Studio NURBS Relief'),'2;1');",
     `FILE_NAME('${safeName}.step','${ts}',('HeightMap Studio'),('HeightMap Studio'),'HeightMap Studio','','');`,
     "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));",
     'ENDSEC;',

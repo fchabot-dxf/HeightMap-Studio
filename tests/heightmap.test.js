@@ -47,10 +47,14 @@ for (let i = 2; i < slab.tris.length; i += 3) {
 }
 ok(Math.abs(minZ) < 1e-6 && Math.abs(maxZ - 14) < 1e-4, 'solid slab spans z=0 flat back up to baseMm + depthMm');
 
-const step = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 3, maxSide: 16, label: 'test-mitten' });
+const step = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 3, solid: true, maxSide: 16, label: 'test-mitten' });
 ok(step.startsWith('ISO-10303-21;') && step.trimEnd().endsWith('END-ISO-10303-21;'), 'valid STEP envelope');
-ok(step.includes('B_SPLINE_SURFACE_WITH_KNOTS(') && step.includes('ADVANCED_FACE(') && step.includes('OPEN_SHELL('), 'STEP contains NURBS surface and shell topology');
+ok(step.includes('MANIFOLD_SOLID_BREP(') && step.includes('CLOSED_SHELL('), 'solid STEP builds MANIFOLD_SOLID_BREP + CLOSED_SHELL');
+ok((step.match(/ADVANCED_FACE\(/g) || []).length === 6, 'solid STEP has 6 faces (NURBS top + PLANE back + 4 sidewalls)');
 ok(step.includes('CARTESIAN_POINT(\'\',(80.,60.,'), 'STEP includes exact physical widthMm and heightMm corner');
+
+const stepSurf = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, solid: false, maxSide: 16 });
+ok(stepSurf.includes('OPEN_SHELL(') && (stepSurf.match(/ADVANCED_FACE\(/g) || []).length === 1, 'surface-only STEP uses OPEN_SHELL with 1 NURBS face');
 
 // Brush tools: paint, burn, blur, erase, restore
 const bRaw = new Float32Array(20 * 20).fill(0.5);
