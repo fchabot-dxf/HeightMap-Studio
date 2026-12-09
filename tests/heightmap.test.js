@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -82,5 +82,18 @@ applyPhotoBrushDab(pRgba, pOrig, 20, 20, 10, 10, { mode: 'erase', radius: 4, har
 ok(pRgba[(10 * 20 + 10) * 4 + 3] === 0, 'photo erase sets alpha to 0');
 applyPhotoBrushDab(pRgba, pOrig, 20, 20, 10, 10, { mode: 'restore', radius: 4, hardness: 1, opacity: 1 });
 ok(pRgba[(10 * 20 + 10) * 4 + 3] === 255 && pRgba[(10 * 20 + 10) * 4] === 120, 'photo restore brings back orig RGBA');
+
+// Magic eraser contiguous flood fill
+const mRgba = new Uint8ClampedArray(10 * 10 * 4);
+for (let y = 0; y < 10; y++) {
+  for (let x = 0; x < 10; x++) {
+    const p = (y * 10 + x) * 4;
+    const isFg = x >= 3 && x <= 6 && y >= 3 && y <= 6;
+    mRgba[p] = isFg ? 240 : 20; mRgba[p + 1] = isFg ? 200 : 30; mRgba[p + 2] = isFg ? 180 : 40; mRgba[p + 3] = 255;
+  }
+}
+const erasedCount = applyMagicErase(mRgba, 10, 10, 0, 0, 15);
+ok(erasedCount === 100 - 16, `magic erase clears connected background (${erasedCount})`);
+ok(mRgba[(5 * 10 + 5) * 4 + 3] === 255 && mRgba[3] === 0, 'magic erase preserves foreground island');
 
 console.log(`heightmap.test.js: ${checks} checks passed`);

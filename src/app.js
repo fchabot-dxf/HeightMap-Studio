@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
 
 const $ = (id) => document.getElementById(id);
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
@@ -99,10 +99,16 @@ function syncBrushLabels(next) {
   brushTitleEl.textContent = isCrop ? 'Photo Brush' : 'Sculpt Depth';
   restoreBtn.textContent = isCrop ? 'Reset Photo Edits' : 'Reset Depth Edits';
   const labels = isCrop
-    ? { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', restore: 'Restore' }
+    ? { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' }
     : { off: 'Off', paint: 'Raise', burn: 'Lower', blur: 'Smooth', erase: 'Flatten', restore: 'Restore' };
   for (const b of brushToolsEl.querySelectorAll('button')) {
+    const isMagic = b.dataset.brush === 'magic';
+    b.hidden = isMagic && !isCrop;
     if (labels[b.dataset.brush]) b.textContent = labels[b.dataset.brush];
+  }
+  if (!isCrop && brushMode === 'magic') {
+    brushMode = 'off';
+    for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === 'off'));
   }
 }
 
@@ -281,7 +287,9 @@ function renderAll() {
   valSmooth.textContent = `${smoothEl.value}`;
   valBrush.textContent = `${brushEl.value} px`;
   valHard.textContent = `${hardEl.value}%`;
-  valOp.textContent = `${opEl.value}%`;
+  const isMagic = stageMode === 'crop' && brushMode === 'magic';
+  $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
+  valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
   baseEl.disabled = stlModeEl.value !== 'solid';
   undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
   if (stageMode === 'crop') renderCrop();
@@ -419,6 +427,7 @@ for (const btn of brushToolsEl.querySelectorAll('button')) {
     brushMode = btn.dataset.brush;
     for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === brushMode));
     canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair';
+    renderAll();
   });
 }
 
@@ -460,6 +469,14 @@ canvas2d.addEventListener('pointerdown', (ev) => {
     return;
   }
   if (stageMode !== 'crop' || !photoRgba) return;
+  if (brushMode === 'magic') {
+    const p = normPt(ev);
+    pushUndo();
+    const tol = Math.round(Number(opEl.value) * 0.9);
+    applyMagicErase(photoRgba, photoW, photoH, p.x * photoW, p.y * photoH, tol);
+    renderCrop();
+    return;
+  }
   if (brushMode !== 'off') {
     canvas2d.setPointerCapture(ev.pointerId);
     pushUndo();

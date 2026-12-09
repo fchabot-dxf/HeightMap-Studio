@@ -297,6 +297,40 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
   }
 }
 
+/**
+ * Contiguous flood-fill ("Magic Eraser") on an RGBA photo starting at `(sx, sy)`, setting `alpha = 0`
+ * for 4-connected pixels within Euclidean RGB `tolerance`. Returns number of erased pixels.
+ */
+export function applyMagicErase(rgba, W, H, sx, sy, tolerance = 32) {
+  const x0 = Math.max(0, Math.min(W - 1, Math.round(sx)));
+  const y0 = Math.max(0, Math.min(H - 1, Math.round(sy)));
+  const seedP = (y0 * W + x0) * 4;
+  if (rgba[seedP + 3] === 0) return 0;
+  const r0 = rgba[seedP], g0 = rgba[seedP + 1], b0 = rgba[seedP + 2];
+  const tol2 = Math.max(1, Number(tolerance) || 32) ** 2 * 3;
+  const visited = new Uint8Array(W * H);
+  const queue = new Int32Array(W * H);
+  let head = 0, tail = 0, erased = 0;
+  const start = y0 * W + x0;
+  visited[start] = 1;
+  queue[tail++] = start;
+  while (head < tail) {
+    const idx = queue[head++];
+    const p = idx * 4;
+    if (rgba[p + 3] === 0) continue;
+    const dr = rgba[p] - r0, dg = rgba[p + 1] - g0, db = rgba[p + 2] - b0;
+    if (dr * dr + dg * dg + db * db > tol2) continue;
+    rgba[p + 3] = 0;
+    erased++;
+    const x = idx % W, y = (idx - x) / W;
+    if (x > 0 && !visited[idx - 1]) { visited[idx - 1] = 1; queue[tail++] = idx - 1; }
+    if (x + 1 < W && !visited[idx + 1]) { visited[idx + 1] = 1; queue[tail++] = idx + 1; }
+    if (y > 0 && !visited[idx - W]) { visited[idx - W] = 1; queue[tail++] = idx - W; }
+    if (y + 1 < H && !visited[idx + W]) { visited[idx + W] = 1; queue[tail++] = idx + W; }
+  }
+  return erased;
+}
+
 /** Encode Float32Array triangles (9 floats/tri) as a standard binary STL Uint8Array. */
 export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
   const count = Math.floor(tris.length / 9);
