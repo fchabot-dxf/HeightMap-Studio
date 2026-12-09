@@ -9,6 +9,7 @@ const maxCap = isMobile ? 480 : 800;
 const badgeEl = $('model-badge');
 const stageEl = $('stage');
 const fileIn = $('file-input');
+const cameraIn = $('camera-input');
 const emptyEl = $('empty-state');
 const canvas2d = $('view-2d');
 const view3dEl = $('view-3d');
@@ -73,17 +74,23 @@ unitEl.addEventListener('change', () => {
 for (const b of [$('btn-upload'), $('btn-upload-empty')]) {
   b.addEventListener('click', () => fileIn.click());
 }
+for (const b of [$('btn-camera'), $('btn-camera-empty')]) {
+  b.addEventListener('click', () => cameraIn.click());
+}
 
-fileIn.addEventListener('change', async () => {
-  const f = fileIn.files && fileIn.files[0];
-  fileIn.value = '';
+const loadImageFile = async (input) => {
+  const f = input.files && input.files[0];
+  input.value = '';
   if (!f) return;
   fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
   setPhotoFromBitmap(await createImageBitmap(f));
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
   raw = null; mask = null; origMask = null;
   setStage('crop');
-});
+};
+
+fileIn.addEventListener('change', () => loadImageFile(fileIn));
+cameraIn.addEventListener('change', () => loadImageFile(cameraIn));
 
 function syncViewVisibility() {
   const show3d = stageMode === 'preview' && (viewMode === '3d' || viewMode === 'split');

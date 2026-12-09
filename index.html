@@ -85,15 +85,20 @@
         </div>
         <button type="button" id="btn-back-crop" hidden>Edit Photo</button>
         <button type="button" class="primary" id="btn-analyze" hidden>Analyze</button>
+        <button type="button" id="btn-camera">Camera</button>
         <button type="button" class="primary" id="btn-upload">Open Photo</button>
         <input type="file" id="file-input" accept="image/*" hidden>
+        <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
       </div>
     </header>
     <main>
       <div class="stage" id="stage">
         <div class="empty" id="empty-state">
           <div>Turn any photo or transparent PNG into a 3D relief STL right in your browser (Depth Anything V2).</div>
-          <button type="button" class="primary" id="btn-upload-empty">Choose Photo / Image</button>
+          <div class="row2">
+            <button type="button" class="primary" id="btn-upload-empty">Choose Photo</button>
+            <button type="button" id="btn-camera-empty">Camera</button>
+          </div>
         </div>
         <canvas id="view-2d" hidden></canvas>
         <div id="view-3d" hidden></div>
