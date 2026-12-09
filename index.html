@@ -190,7 +190,11 @@
         </div>
         <div class="group" id="edit-group" hidden>
           <div class="side-tabs" id="edit-tabs">
-            <button type="button" data-pane="tune" aria-pressed="true">
+            <button type="button" data-pane="size" aria-pressed="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg>
+              <span>Size</span>
+            </button>
+            <button type="button" data-pane="tune" aria-pressed="false">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
               <span>Tune</span>
             </button>
@@ -203,7 +207,7 @@
               <span>Export</span>
             </button>
           </div>
-          <div class="side-pane group" id="edit-pane-tune">
+          <div class="side-pane group" id="edit-pane-size">
             <div class="card">
               <div class="sec-title">Dimensions</div>
               <div class="row2">
@@ -222,6 +226,8 @@
                 <input type="range" id="in-res" min="1.5" max="5.0" step="0.5" value="3.0">
               </label>
             </div>
+          </div>
+          <div class="side-pane group" id="edit-pane-tune" hidden>
             <div class="card">
               <div class="sec-title">Relief Tuning</div>
               <label class="fld">
