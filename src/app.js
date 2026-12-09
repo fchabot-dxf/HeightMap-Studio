@@ -186,7 +186,7 @@ function currentProcessed(sideOverride = null) {
 
 function render2dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
-  const { W, H, data, mask: outMask } = currentProcessed(320);
+  const { W, H, data, mask: outMask } = currentProcessed(640);
   canvas2d.width = W; canvas2d.height = H;
   const ctx = canvas2d.getContext('2d');
   const img = ctx.createImageData(W, H);
@@ -266,7 +266,7 @@ async function render3dPreview() {
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
     mask,
-    maxSide: 180,
+    maxSide: 360,
   });
   const geom = new threeState.THREE.BufferGeometry();
   // Center geometry around origin
