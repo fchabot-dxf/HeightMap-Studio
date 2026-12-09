@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
@@ -342,11 +342,32 @@ $('btn-back-crop').addEventListener('click', () => setStage('crop'));
 
 async function runImageOp(op) {
   if (!photoRgba) return;
-  setStage('loading');
+  const model = $('in-model') ? $('in-model').value : 'auto';
   const sx = Math.round(crop.x0 * photoW);
   const sy = Math.round(crop.y0 * photoH);
   const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW));
   const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
+
+  if (op === 'depth' && model === 'texture') {
+    const scale = Math.min(1, 640 / Math.max(sw, sh));
+    const W = Math.max(16, Math.round(sw * scale)), H = Math.max(16, Math.round(sh * scale));
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    const srcC = document.createElement('canvas'); srcC.width = photoW; srcC.height = photoH;
+    srcC.getContext('2d').putImageData(new ImageData(photoRgba, photoW, photoH), 0, 0);
+    ctx.drawImage(srcC, sx, sy, sw, sh, 0, 0, W, H);
+    const res = textureShadingDepth(ctx.getImageData(0, 0, W, H).data, W, H);
+    raw = res.data; origRaw = new Float32Array(res.data);
+    mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
+    undoStack.length = 0; redoStack.length = 0;
+    srcW = res.W; srcH = res.H;
+    if (res.hasAlpha) cutEl.value = '0';
+    badgeEl.textContent = 'Texture Relief · Instant';
+    setStage('preview');
+    return;
+  }
+
+  setStage('loading');
   const cropped = await createImageBitmap(new ImageData(photoRgba, photoW, photoH), sx, sy, sw, sh);
   const id = ++jobSeq;
   const onMsg = async (ev) => {
@@ -384,7 +405,6 @@ async function runImageOp(op) {
     }
   };
   worker.addEventListener('message', onMsg);
-  const model = $('in-model') ? $('in-model').value : 'auto';
   worker.postMessage({ id, op, bitmap: cropped, model }, [cropped]);
 }
 

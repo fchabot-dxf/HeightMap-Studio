@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -138,5 +138,18 @@ const shiftedFrames = psFrames.map((src, k) => {
 });
 const psAligned = photometricStereoDepth(shiftedFrames, psW, psH, 45);
 ok(psAligned.data[16 * psW + 16] > psAligned.data[0] + 0.5, 'photometric auto-align corrects handheld shift between shots');
+
+// Texture shading-to-height: bright raised block vs dark mortar border
+const txW = 32, txH = 32, txRgba = new Uint8ClampedArray(txW * txH * 4);
+for (let y = 0; y < txH; y++) {
+  for (let x = 0; x < txW; x++) {
+    const p = (y * txW + x) * 4;
+    const isStone = x >= 6 && x <= 25 && y >= 6 && y <= 25;
+    const v = isStone ? 200 : 80;
+    txRgba[p] = v; txRgba[p + 1] = v; txRgba[p + 2] = v; txRgba[p + 3] = 255;
+  }
+}
+const txRes = textureShadingDepth(txRgba, txW, txH);
+ok(txRes.data[16 * txW + 16] > txRes.data[0] + 0.2, 'textureShadingDepth raises bright stone face above dark mortar');
 
 console.log(`heightmap.test.js: ${checks} checks passed`);

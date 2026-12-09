@@ -786,3 +786,112 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
   }
   return { W, H, data: raw, mask: hasAlpha ? mask : null, hasAlpha };
 }
+
+/**
+ * Single-image Texture / Shading-to-Height relief (for stone, brick, wood grain, bark, fabric).
+ * Levels uneven lighting, integrates shading gradients via 2D FFT, and blends fine crevice detail.
+ */
+export function textureShadingDepth(rgba, W, H, { detailWeight = 0.3 } = {}) {
+  const N = W * H;
+  const luma = new Float32Array(N);
+  const mask = new Uint8Array(N);
+  let hasAlpha = false;
+  for (let i = 0; i < N; i++) {
+    const p = i * 4;
+    if (rgba[p + 3] >= 128) mask[i] = 1;
+    else { mask[i] = 0; hasAlpha = true; }
+    luma[i] = (0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2]) / 255;
+  }
+
+  // Separable box blur (~20 px radius) to remove large-scale lighting gradient
+  const rad = Math.max(4, Math.min(28, Math.round(Math.max(W, H) * 0.05)));
+  const tmp = new Float32Array(N);
+  const low = new Float32Array(N);
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    let sum = 0, cnt = 0;
+    for (let x = 0; x <= Math.min(W - 1, rad); x++) { sum += luma[row + x]; cnt++; }
+    for (let x = 0; x < W; x++) {
+      tmp[row + x] = sum / cnt;
+      const addX = x + rad + 1, remX = x - rad;
+      if (addX < W) { sum += luma[row + addX]; cnt++; }
+      if (remX >= 0) { sum -= luma[row + remX]; cnt--; }
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let sum = 0, cnt = 0;
+    for (let y = 0; y <= Math.min(H - 1, rad); y++) { sum += tmp[y * W + x]; cnt++; }
+    for (let y = 0; y < H; y++) {
+      low[y * W + x] = sum / cnt;
+      const addY = y + rad + 1, remY = y - rad;
+      if (addY < H) { sum += tmp[addY * W + x]; cnt++; }
+      if (remY >= 0) { sum -= tmp[remY * W + x]; cnt--; }
+    }
+  }
+
+  const hp = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    hp[i] = (hasAlpha && !mask[i]) ? 0.5 : Math.max(0, Math.min(1, luma[i] - low[i] + 0.5));
+  }
+
+  let M = 1;
+  while (M < Math.max(W, H)) M <<= 1;
+  const pRe = new Float32Array(M * M), pIm = new Float32Array(M * M);
+  const qRe = new Float32Array(M * M), qIm = new Float32Array(M * M);
+  for (let y = 0; y < H; y++) {
+    const ym = y > 0 ? y - 1 : 0, yp = y + 1 < H ? y + 1 : H - 1;
+    for (let x = 0; x < W; x++) {
+      if (hasAlpha && !mask[y * W + x]) continue;
+      const xm = x > 0 ? x - 1 : 0, xp = x + 1 < W ? x + 1 : W - 1;
+      pRe[y * M + x] = (hp[y * W + xp] - hp[y * W + xm]) * 0.5;
+      qRe[y * M + x] = (hp[yp * W + x] - hp[ym * W + x]) * 0.5;
+    }
+  }
+  fft2dSquare(pRe, pIm, M, false);
+  fft2dSquare(qRe, qIm, M, false);
+
+  const zRe = new Float32Array(M * M), zIm = new Float32Array(M * M);
+  for (let v = 0; v < M; v++) {
+    const wy = ((v <= M / 2 ? v : v - M) * 2 * Math.PI) / M;
+    for (let u = 0; u < M; u++) {
+      const wx = ((u <= M / 2 ? u : u - M) * 2 * Math.PI) / M;
+      const denom = wx * wx + wy * wy;
+      if (denom < 1e-12) continue;
+      const idx = v * M + u;
+      zRe[idx] = (wx * pIm[idx] + wy * qIm[idx]) / denom;
+      zIm[idx] = (-wx * pRe[idx] - wy * qRe[idx]) / denom;
+    }
+  }
+  fft2dSquare(zRe, zIm, M, true);
+
+  let zMn = Infinity, zMx = -Infinity;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = y * W + x;
+      if (hasAlpha && !mask[idx]) continue;
+      const val = zRe[y * M + x];
+      if (val < zMn) zMn = val;
+      if (val > zMx) zMx = val;
+    }
+  }
+  const zSpan = zMx - zMn > 1e-6 ? zMx - zMn : 1;
+  const dw = Math.max(0, Math.min(0.6, Number(detailWeight) ?? 0.3));
+  const raw = new Float32Array(N);
+  let mn = Infinity, mx = -Infinity;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = y * W + x;
+      if (hasAlpha && !mask[idx]) continue;
+      const nz = (zRe[y * M + x] - zMn) / zSpan;
+      const val = (1 - dw) * nz + dw * hp[idx];
+      raw[idx] = val;
+      if (val < mn) mn = val;
+      if (val > mx) mx = val;
+    }
+  }
+  const span = mx - mn > 1e-6 ? mx - mn : 1;
+  for (let i = 0; i < N; i++) {
+    raw[i] = (hasAlpha && !mask[i]) ? 0 : (raw[i] - mn) / span;
+  }
+  return { W, H, data: raw, mask: hasAlpha ? mask : null, hasAlpha };
+}
