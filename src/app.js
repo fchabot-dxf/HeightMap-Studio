@@ -86,8 +86,10 @@ function setStage(next) {
   progBox.hidden = next !== 'loading';
   cropGroup.hidden = next !== 'crop';
   editGroup.hidden = next !== 'preview';
-  brushGroup.hidden = next !== 'crop' && next !== 'preview';
+  brushGroup.hidden = next !== 'crop';
   viewSwitch.hidden = next !== 'preview';
+  if (next !== 'crop') { canvas2d.style.cursor = ''; }
+  else { canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair'; }
   if (next !== 'preview') viewMode = '2d';
   canvas2d.hidden = next === 'empty' || (next === 'preview' && viewMode !== '2d');
   view3dEl.hidden = !(next === 'preview' && viewMode === '3d');
@@ -320,42 +322,22 @@ const pushUndo = () => {
 };
 
 const paintStrokeTo = (ev) => {
-  if (brushMode === 'off') return;
-  if (stageMode === 'crop' && photoRgba) {
-    const p = normPt(ev), cx = p.x * photoW, cy = p.y * photoH;
-    const radius = Math.max(2, (Number(brushEl.value) || 12) * (photoW / 320));
-    const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100 };
-    if (!lastPaintPt) {
-      applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, cx, cy, opts);
-    } else {
-      const dist = Math.hypot(cx - lastPaintPt.x, cy - lastPaintPt.y);
-      const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.3)));
-      for (let s = 1; s <= steps; s++) {
-        const t = s / steps;
-        applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t, opts);
-      }
-    }
-    lastPaintPt = { x: cx, y: cy };
-    renderCrop();
-    return;
-  }
-  if (stageMode !== 'preview' || !raw) return;
-  if ((brushMode === 'erase' || brushMode === 'restore') && !mask) mask = new Uint8Array(srcW * srcH).fill(1);
-  const p = normPt(ev), cx = p.x * srcW, cy = p.y * srcH;
-  const radius = Math.max(2, (Number(brushEl.value) || 12) * (srcW / 220));
+  if (brushMode === 'off' || stageMode !== 'crop' || !photoRgba) return;
+  const p = normPt(ev), cx = p.x * photoW, cy = p.y * photoH;
+  const radius = Math.max(2, (Number(brushEl.value) || 12) * (photoW / 320));
   const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100 };
   if (!lastPaintPt) {
-    applyBrushDab(raw, mask, srcW, srcH, cx, cy, opts);
+    applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, cx, cy, opts);
   } else {
     const dist = Math.hypot(cx - lastPaintPt.x, cy - lastPaintPt.y);
     const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.3)));
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
-      applyBrushDab(raw, mask, srcW, srcH, lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t, opts);
+      applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t, opts);
     }
   }
   lastPaintPt = { x: cx, y: cy };
-  render2dPreview();
+  renderCrop();
 };
 
 for (const btn of brushToolsEl.querySelectorAll('button')) {
@@ -395,7 +377,8 @@ $('btn-restore').addEventListener('click', () => {
 });
 
 canvas2d.addEventListener('pointerdown', (ev) => {
-  if ((stageMode === 'crop' || stageMode === 'preview') && brushMode !== 'off' && (photoRgba || raw)) {
+  if (stageMode !== 'crop' || !photoRgba) return;
+  if (brushMode !== 'off') {
     canvas2d.setPointerCapture(ev.pointerId);
     pushUndo();
     painting = true;
@@ -403,7 +386,6 @@ canvas2d.addEventListener('pointerdown', (ev) => {
     paintStrokeTo(ev);
     return;
   }
-  if (stageMode !== 'crop' || !photoRgba) return;
   const p = normPt(ev), tol = 0.08, near = (a, b) => Math.abs(a - b) < tol;
   const L = near(p.x, crop.x0), R = near(p.x, crop.x1), T = near(p.y, crop.y0), B = near(p.y, crop.y1);
   let kind = null;
