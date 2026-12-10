@@ -39,6 +39,9 @@
     #view-2d, #view-3d { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
     #view-3d { width: 100%; height: 100%; }
     #view-2d[hidden], #view-3d[hidden] { display: none; }
+    .undo-redo { position: absolute; top: 8px; left: 8px; z-index: 3; display: inline-flex; gap: 6px; }
+    .undo-redo[hidden] { display: none; }
+    .undo-redo button { width: 44px; min-height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(22,27,38,0.88); }
     .empty { text-align: center; color: var(--muted); max-width: 320px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
     .empty[hidden] { display: none; }
     .progress-box { position: absolute; inset: auto 16px 16px 16px; max-width: 360px; margin: 0 auto; background: rgba(22,27,38,0.95); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -143,6 +146,10 @@
           <button type="button" id="btn-ps-empty" style="width:100%">Photometric (4 Lights)</button>
         </div>
         <canvas id="view-2d" hidden></canvas>
+        <span class="undo-redo" id="undo-redo" hidden>
+          <button type="button" id="btn-undo" title="Undo" aria-label="Undo" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+          <button type="button" id="btn-redo" title="Redo" aria-label="Redo" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+        </span>
         <div id="view-3d" hidden></div>
         <div class="progress-box" id="progress-box" hidden>
           <div id="progress-msg">Loading depth model…</div>
@@ -309,7 +316,7 @@
             </div>
           </div>
           <div class="card" id="brush-group" hidden>
-            <div class="lbl-top" style="align-items:center"><span class="sec-title" id="brush-title">Brush Tools</span><span style="display:flex;gap:4px"><button type="button" id="btn-undo" style="min-height:26px;padding:2px 8px;font-size:11px" disabled>Undo</button><button type="button" id="btn-redo" style="min-height:26px;padding:2px 8px;font-size:11px" disabled>Redo</button></span></div>
+            <div class="lbl-top" style="align-items:center"><span class="sec-title" id="brush-title">Brush Tools</span></div>
             <div class="brush-tools" id="brush-tools">
               <button type="button" data-brush="off" aria-pressed="true">Crop/Off</button>
               <button type="button" data-brush="paint" aria-pressed="false">Paint</button>

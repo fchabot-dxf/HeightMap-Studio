@@ -302,6 +302,7 @@ function setStage(next) {
   else if (next === 'preview') $('edit-brush-slot').appendChild(brushGroup);
   if (next === 'crop' || next === 'preview') syncBrushLabels(next);
   stageTabs.hidden = next === 'empty';
+  $('undo-redo').hidden = next === 'empty';
   const photoTab = stageTabs.querySelector('[data-tab="crop"]');
   const hmTab = stageTabs.querySelector('[data-tab="preview"]');
   photoTab.disabled = !photoRgba;
