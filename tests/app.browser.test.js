@@ -843,6 +843,35 @@ async function main() {
     eq(await row(), flat, 'Detail 0% gives back the depth as it was');
   });
 
+  // Header: steps Photo > Analyze > Heightmap, Analyze with its own look, file actions in their own group; nothing clipped
+  // and no sideways scroll at phone portrait / landscape sizes.
+  await test('H1 header: steps group, Analyze distinct, file group; fits at 390 x 844 and 844 x 390', async () => {
+    await loadPhoto(400, 300, 'quad');
+    eq(await ev(`[...document.querySelectorAll('#stage-tabs button')].map((b) => b.dataset.tab || b.id)`), ['crop', 'btn-analyze', 'preview'], 'step order');
+    eq(await ev(`[...document.querySelectorAll('.hdr-files button')].map((b) => b.id)`), ['btn-projects', 'btn-camera', 'btn-upload'], 'file group');
+    eq(await ev(`!!document.getElementById('view-switch').closest('.hdr-flow')`), true, 'view switch beside the steps');
+    const bg = (id) => `getComputedStyle(document.getElementById('${id}')).backgroundColor`;
+    const looks = await ev(`[${bg('btn-analyze')}, ${bg('btn-upload')}, ${bg('btn-projects')}, !!document.querySelector('#btn-analyze svg')]`);
+    if (looks[0] === looks[1] || looks[0] === looks[2] || !looks[3]) throw new Error(`Analyze must look its own (colour + icon): ${JSON.stringify(looks)}`);
+    await ev(`__t.click('btn-analyze')`); // the default model is an AI one: the loading stage, as before
+    await waitFor(`__t.shown('progress-box') && !__t.shown('btn-analyze')`, 'analyzing');
+    await ev(`__t.click('btn-cancel-job')`);
+    await waitFor(`__t.shown('btn-analyze')`, 'back on the photo');
+    const fits = () => ev(`(() => { const vw = innerWidth; const bad = [...document.querySelectorAll('header button')].filter((b) => b.getClientRects().length)
+      .filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > vw; }).map((b) => b.id || b.dataset.tab);
+      return { scroll: document.documentElement.scrollWidth - vw, bad }; })()`);
+    try {
+      for (const [w, h] of [[390, 844], [844, 390]]) {
+        await S('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        await frame();
+        eq(await fits(), { scroll: 0, bad: [] }, `header at ${w} x ${h}`);
+      }
+      eq(await ev(`[document.getElementById('btn-projects').getAttribute('aria-label'), getComputedStyle(document.querySelector('#btn-projects .lbl')).display]`), ['Projects', 'none'], 'icon-only file actions keep their names');
+    } finally {
+      await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);

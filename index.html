@@ -25,9 +25,23 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px 'IBM Plex Sans', system-ui, -apple-system, sans-serif; }
     .app { display: flex; flex-direction: column; height: 100dvh; }
-    header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
-    .badge { font-size: 11px; padding: 3px 8px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--muted); white-space: nowrap; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+    /* Header groups: title + badge | the steps Photo > Analyze > Heightmap with the view switch | file actions (quieter). */
+    .hdr-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hdr-flow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+    .steps { display: inline-flex; align-items: center; gap: 4px; }
+    .steps[hidden] { display: none; }
+    .steps button[data-tab] { min-height: 36px; padding: 6px 12px; }
+    .step-sep::before { content: '\203A'; color: var(--muted); font-size: 18px; line-height: 1; padding: 0 2px; }
+    #btn-analyze[hidden] + .step-sep { display: none; }
+    button.analyze { display: inline-flex; align-items: center; gap: 6px; background: #f59e0b; border-color: transparent; color: #1c1303; font-weight: 700; min-height: 36px; padding: 6px 14px; box-shadow: 0 0 0 1px rgba(245,158,11,0.35), 0 2px 10px rgba(245,158,11,0.25); }
+    button.analyze:hover { background: #fbbf24; }
+    button.analyze[hidden] { display: none; }
+    .hdr-files button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 10px; font-size: 13px; }
+    .hdr-files button:not(.primary) { background: transparent; color: var(--muted); }
+    .hdr-files button:not(.primary):hover { color: var(--text); background: var(--field); }
+    .badge { font-size: 11px; padding: 3px 8px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--muted); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .hdr-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
     button { font: inherit; color: inherit; background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; min-height: 38px; cursor: pointer; font-weight: 500; }
     button.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
@@ -109,6 +123,18 @@
     .status-line button { min-height: 26px; padding: 0 8px; flex-shrink: 0; }
     .dl-ask { display: flex; flex-direction: column; gap: 8px; }
     .dl-ask[hidden] { display: none; }
+    /* Narrow (phone landscape, small window): the file actions are icons only (their names stay as title and aria-label),
+       so the header keeps one row where it fits; it wraps (never clips) where it does not. */
+    @media (max-width: 1000px) {
+      .hdr-files .lbl { display: none; }
+      .hdr-files button { padding: 6px 9px; }
+      header { column-gap: 10px; }
+    }
+    /* Phone: two header rows, title + file actions, then the steps + view switch. */
+    @media (max-width: 780px) {
+      .hdr-brand { flex: 1 1 0; }
+      .hdr-flow { order: 3; flex-basis: 100%; }
+    }
     @media (max-width: 780px) {
       main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
       aside { border-left: 0; border-top: 1px solid var(--border); max-height: 46dvh; }
@@ -124,22 +150,28 @@
 <body>
   <div class="app">
     <header>
-      <h1>HeightMap Studio</h1>
-      <span class="badge" id="model-badge">Ready</span>
-      <div class="view-switch" id="stage-tabs" hidden>
-        <button type="button" data-tab="crop" aria-pressed="true">Photo</button>
-        <button type="button" data-tab="preview" aria-pressed="false" disabled>Heightmap</button>
+      <div class="hdr-brand">
+        <h1>HeightMap Studio</h1>
+        <span class="badge" id="model-badge">Ready</span>
       </div>
-      <div class="hdr-actions">
+      <div class="hdr-flow">
+        <nav class="steps" id="stage-tabs" aria-label="Steps" hidden>
+          <button type="button" data-tab="crop" aria-pressed="true">Photo</button>
+          <span class="step-sep" aria-hidden="true"></span>
+          <button type="button" class="analyze" id="btn-analyze" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span>Analyze</span></button>
+          <span class="step-sep" aria-hidden="true"></span>
+          <button type="button" data-tab="preview" aria-pressed="false" disabled>Heightmap</button>
+        </nav>
         <div class="view-switch" id="view-switch" hidden>
           <button type="button" data-mode="2d" aria-pressed="true">2D</button>
           <button type="button" data-mode="3d" aria-pressed="false">3D</button>
           <button type="button" data-mode="split" aria-pressed="false" class="desktop-only">Split</button>
         </div>
-        <button type="button" class="primary" id="btn-analyze" hidden>Analyze</button>
-        <button type="button" id="btn-projects">Projects</button>
-        <button type="button" id="btn-camera">Camera</button>
-        <button type="button" class="primary" id="btn-upload">Open Photo</button>
+      </div>
+      <div class="hdr-actions hdr-files">
+        <button type="button" id="btn-projects" title="Projects" aria-label="Projects"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="lbl">Projects</span></button>
+        <button type="button" id="btn-camera" title="Camera" aria-label="Camera"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg><span class="lbl">Camera</span></button>
+        <button type="button" class="primary" id="btn-upload" title="Open Photo" aria-label="Open Photo"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg><span class="lbl">Open Photo</span></button>
         <input type="file" id="file-input" accept="image/*" hidden>
         <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
       </div>

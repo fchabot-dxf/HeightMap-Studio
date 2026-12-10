@@ -808,7 +808,7 @@ const doPhotoTransform = (op) => {
 };
 $('btn-rotate').addEventListener('click', () => doPhotoTransform('rotate90'));
 $('btn-flip').addEventListener('click', () => doPhotoTransform('fliph'));
-for (const btn of stageTabs.querySelectorAll('button')) {
+for (const btn of stageTabs.querySelectorAll('button[data-tab]')) {
   btn.addEventListener('click', () => {
     const t = btn.dataset.tab;
     if (t === 'crop' && photoRgba) setStage('crop');
