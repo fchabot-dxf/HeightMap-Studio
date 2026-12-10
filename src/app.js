@@ -104,17 +104,17 @@ function syncHiDetail() {
   if (note.hidden) return;
   // The model the worker will use: Auto is Base on a PC with WebGPU, else Small (depth-worker.js).
   const model = modelEl.value === 'auto' ? (!isMobile && navigator.gpu ? 'base' : 'small') : modelEl.value;
-  const side = MODEL_SIDE[model], name = model[0].toUpperCase() + model.slice(1);
-  const lines = [`AI depth in overlapping tiles (the ${name} model's ${side} px) of the crop at up to ${level}× that size, plus one whole-image pass: sharper detail, slower and more memory with each step.`];
+  const side = MODEL_SIDE[model];
+  const lines = ['Sharper detail. Each step is slower and uses more memory.'];
   if (photoRgba) {
     const { sw, sh } = cropPx(), long = Math.max(sw, sh);
-    const passes = (l) => { const t = hiDetailPlan(sw, sh, side, l).tiles; return t ? `${t.length} + 1` : '1'; };
-    lines.push(`AI passes for this crop (${long} px): 2×: ${passes(2)}, 3×: ${passes(3)}, 4×: ${passes(4)}.`);
+    const runs = (l) => { const t = hiDetailPlan(sw, sh, side, l).tiles; return t ? t.length + 1 : 1; }; // tiles + the whole-image run
+    lines.push(`For this crop: 2× = ${runs(2)} AI runs, 3× = ${runs(3)}, 4× = ${runs(4)}.`);
     const below = level === 2 ? 'Off' : `${level - 1}×`;
-    if (long <= (level - 1) * side) lines.push(`This crop is too small for ${level}× to add detail: it has ${long} px, ${level}× needs ${level * side} (it gives the same as ${below}).`);
-    else if (long < level * side) lines.push(`This crop is too small for the full ${level}×: it has ${long} px, ${level}× needs ${level * side}, so it runs at ${long} px.`);
+    if (long <= (level - 1) * side) lines.push(`This crop is too small for ${level}× to add detail (same as ${below}).`);
+    else if (long < level * side) lines.push(`This crop is a little small for ${level}×: it gets close to ${level}× but not all of it.`);
   }
-  if (isMobile) lines.push('On a phone this can take several minutes and a lot of memory.');
+  if (isMobile) lines.push('On a phone this can take several minutes.');
   note.textContent = lines.join(' ');
 }
 modelEl.addEventListener('change', syncHiDetail);

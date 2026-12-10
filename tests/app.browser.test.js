@@ -684,7 +684,7 @@ async function main() {
     await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'High detail job posted');
     const hi = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     eq([hi.mobile, hi.detail], [true, 2], 'phone job: 2x');
-    if (!/On a phone this can take several minutes and a lot of memory[.]/.test(await ev(`document.getElementById('hi-detail-note').textContent`))) throw new Error('no phone line in the High detail note');
+    if (!/On a phone this can take several minutes[.]/.test(await ev(`document.getElementById('hi-detail-note').textContent`))) throw new Error('no phone line in the High detail note');
     // Grid limits as on a PC: 5 px/mm, cap 800 (was 4.5 and 480 on phones).
     await ev(`__fake.workers[${hi.worker}].emit({ id: ${hi.id}, type: 'done', W: 1000, H: 750, data: Float32Array.from({ length: 750000 }, (_, k) => (k % 1000) / 999), mask: null })`);
     await waitFor(`__t.shown('edit-group')`, 'height map');
@@ -1002,17 +1002,16 @@ async function main() {
       await ev(`__t.click('btn-cancel-job')`);
       await waitFor(`__t.shown('crop-group')`, 'back on the photo');
     }
-    // 1600 x 1200 with Small (518 px): 2x 1036 x 777 -> 6 tiles, 3x 1554 x 1166 -> 12, 4x the crop's own 1600 px -> 12.
+    // 1600 x 1200 with Small (518 px): 2x 1036 x 777 -> 6 tiles, 3x 1554 x 1166 -> 12, 4x the crop own 1600 px -> 12 (+1 run each).
     const n4 = await note();
-    if (!n4.includes('AI passes for this crop (1600 px): 2×: 6 + 1, 3×: 12 + 1, 4×: 12 + 1.')) throw new Error(`pass counts: ${n4}`);
-    if (!n4.includes('This crop is too small for the full 4×: it has 1600 px, 4× needs 2072, so it runs at 1600 px.')) throw new Error(`4x on a 1600 px crop: ${n4}`);
+    eq(n4, 'Sharper detail. Each step is slower and uses more memory. For this crop: 2× = 7 AI runs, 3× = 13, 4× = 13. This crop is a little small for 4×: it gets close to 4× but not all of it.', '4x note on a 1600 px crop');
     await ev(`__t.setSlider('in-hi-detail', 2)`);
     const n3 = await note();
-    if (/too small|runs at/.test(n3)) throw new Error(`3x fits a 1600 px crop, no warning expected: ${n3}`);
+    eq(n3, 'Sharper detail. Each step is slower and uses more memory. For this crop: 2× = 7 AI runs, 3× = 13, 4× = 13.', '3x fits a 1600 px crop: no warning');
     eq(await ev(`document.getElementById('in-hi-detail').value`), '2', 'the level is kept');
     await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to 640 x 480
     const small = await note();
-    if (!small.includes('This crop is too small for 3× to add detail: it has 640 px, 3× needs 1554 (it gives the same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
+    if (!small.endsWith('This crop is too small for 3× to add detail (same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
     eq(await ev(`__t.shown('hi-detail-note')`), true, 'note shown');
   });
 
