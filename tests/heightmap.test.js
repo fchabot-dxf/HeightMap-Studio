@@ -87,24 +87,52 @@ function meshMetrics(t) {
       link.get(a).push([b, c]);
     }
   }
-  let directedEdgesWithoutReverse = 0, directedEdgeDuplicates = 0, edgesWithMoreThan2Faces = 0;
+  // Floor contact: where the relief reaches 0 between raised parts (base 0), the parts meet the back separately and share
+  // that 0 edge (4 faces) or 0 point. These are counted apart from every other fault.
+  const onFloor = (v) => Math.abs(Number(v.split(',')[2])) < 1e-6;
+  let directedEdgesWithoutReverse = 0, directedEdgeDuplicates = 0, edgesWithMoreThan2Faces = 0, floorContactEdges = 0;
+  const contactEnds = new Set();
   for (const [e, c] of dir) {
     const [a, b] = e.split('>');
     const r = dir.get(`${b}>${a}`) || 0;
-    if (c > 1) directedEdgeDuplicates++;
     if (r === 0) directedEdgesWithoutReverse++;
+    if (c === 2 && r === 2 && onFloor(a) && onFloor(b)) { if (a < b) floorContactEdges++; contactEnds.add(a).add(b); continue; }
+    if (c > 1) directedEdgeDuplicates++;
     if (c + r > 2) edgesWithMoreThan2Faces++;
   }
   // A vertex is manifold when the far edges of its faces chain into ONE cycle (a single fan of faces).
-  let nonManifoldVertices = 0;
-  for (const edges of link.values()) {
+  // Two or more closed fans = separate closed pieces that meet at that one point (a point contact).
+  // Anything else (an open fan, two faces on the same far edge) is a non-manifold vertex.
+  let nonManifoldVertices = 0, pointContacts = 0, pointContactsOffFloor = 0, floorContactVertices = 0;
+  for (const [v, edges] of link) {
     const next = new Map();
     for (const [b, c] of edges) next.set(b, c);
-    let cur = edges[0][0], steps = 0;
-    do { cur = next.get(cur); steps++; } while (cur !== undefined && cur !== edges[0][0] && steps <= edges.length);
-    if (cur !== edges[0][0] || steps !== edges.length || next.size !== edges.length) nonManifoldVertices++;
+    let cycles = 0, open = next.size !== edges.length;
+    const seen = new Set();
+    for (const [start] of edges) {
+      if (open || seen.has(start)) continue;
+      let cur = start;
+      do { seen.add(cur); cur = next.get(cur); } while (cur !== undefined && cur !== start && !seen.has(cur));
+      if (cur !== start) open = true; else cycles++;
+    }
+    if (open && contactEnds.has(v)) floorContactVertices++; // end of a shared 0 edge (checked by the edge counts)
+    else if (open) nonManifoldVertices++;
+    else if (cycles > 1) { pointContacts++; if (!onFloor(v)) pointContactsOffFloor++; }
   }
-  return { tris: n, degenerateTris, directedEdgesWithoutReverse, directedEdgeDuplicates, edgesWithMoreThan2Faces, nonManifoldVertices, topFacesOnFloor, signedVolume: +signedVolume.toFixed(3) };
+  // Closed pieces: faces joined through shared edges.
+  const parent = Array.from({ length: n }, (_, f) => f);
+  const find = (f) => { while (parent[f] !== f) f = parent[f] = parent[parent[f]]; return f; };
+  const edgeFace = new Map();
+  for (let f = 0; f < n; f++) {
+    const o = f * 9, v = [key(o), key(o + 3), key(o + 6)];
+    for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3], e = a < b ? `${a}|${b}` : `${b}|${a}`;
+      if (edgeFace.has(e)) parent[find(f)] = find(edgeFace.get(e)); else edgeFace.set(e, f);
+    }
+  }
+  let shells = 0;
+  for (let f = 0; f < n; f++) if (find(f) === f) shells++;
+  return { tris: n, shells, degenerateTris, directedEdgesWithoutReverse, directedEdgeDuplicates, edgesWithMoreThan2Faces, nonManifoldVertices, pointContacts, pointContactsOffFloor, floorContactEdges, floorContactVertices, topFacesOnFloor, signedVolume: +signedVolume.toFixed(3) };
 }
 
 const patterns = (() => {
@@ -126,6 +154,8 @@ const patterns = (() => {
     cornerSpike: make(20, 20, (x, y) => (x === 0 && y === 0 ? 1 : 0)),
     ramp: make(24, 18, (x) => x / 23),
     plateau: make(24, 18, (x, y) => (x >= 4 && x <= 15 && y >= 3 && y <= 12 ? 1 : 0)),
+    zeroGroove: make(24, 18, (x, y) => (x >= 4 && x <= 19 && y >= 3 && y <= 14 && x !== 11 && y !== 8 ? 1 : 0)),
+    dimple: make(24, 18, (x, y) => (x >= 3 && x <= 20 && y >= 3 && y <= 14 && !(x === 11 && y === 8) ? 0.4 + 0.02 * x : 0)),
   };
 })();
 
@@ -136,23 +166,59 @@ for (const holes of [false, true]) {
       for (const [name, p] of Object.entries(patterns)) {
         const res = heightmapToMesh(p.raw, p.w, p.h, { widthMm: 40, depthMm: 6, baseMm, holes, sink, cutoff: p.cutoff, smooth: 0, maxSide: Math.max(p.w, p.h) });
         const m = meshMetrics(res.tris);
-        const bad = m.degenerateTris + m.directedEdgesWithoutReverse + m.directedEdgeDuplicates + m.edgesWithMoreThan2Faces + m.nonManifoldVertices + m.topFacesOnFloor;
+        const contacts = m.pointContacts + m.floorContactEdges + m.floorContactVertices;
+        const bad = m.degenerateTris + m.directedEdgesWithoutReverse + m.directedEdgeDuplicates + m.edgesWithMoreThan2Faces + m.nonManifoldVertices + m.topFacesOnFloor + m.pointContactsOffFloor + (baseMm > 0 ? contacts : 0);
         const empty = m.tris === 0;
         const watertight = bad === 0 && (empty || m.signedVolume > 0);
-        matrix.push({ label: `${holes ? 'holes' : 'solid'} base=${baseMm} sink=${sink} ${name}`, baseMm, watertight, empty, m });
+        matrix.push({ label: `${holes ? 'holes' : 'solid'} base=${baseMm} sink=${sink} ${name}`, name, holes, baseMm, sink, watertight, empty, contacts, m });
       }
     }
   }
 }
-// base=0: a closed solid needs the relief to touch the floor only along its outline; where it touches the floor inside the
-// outline (a 0-height vertex or edge between raised parts) the solid pinches to zero thickness. That needs an owner decision
-// (task HM-B), so base=0 rows are reported here and not asserted.
-const asserted = matrix.filter((r) => r.baseMm > 0);
-const failing = asserted.filter((r) => !r.watertight);
+// Base 0 (owner ruling HM-B2, "zero is nothing"): no plate; where the relief is 0 there is no material, with or without
+// holes. Where the relief reaches 0 BETWEEN or INSIDE raised areas, the parts on each side meet the back separately and
+// share that 0 point or 0 edge (zero thickness): a floor contact. Floor contacts are the only fault allowed, only at base 0,
+// only on the floor, and only for reliefs that do reach 0 between raised parts (owner decision pending, task HM-B2).
+const failing = matrix.filter((r) => !r.watertight);
 for (const r of failing) console.log('NOT WATERTIGHT', r.label, JSON.stringify(r.m));
-for (const r of matrix.filter((x) => x.baseMm === 0)) console.log(`base=0 (owner decision pending) ${r.watertight ? 'watertight' : 'NOT watertight'}: ${r.label} ${JSON.stringify(r.m)}`);
-ok(failing.length === 0, `watertight solid STL for every base>0 combination (${asserted.length - failing.length}/${asserted.length})`);
-ok(asserted.filter((r) => r.empty).every((r) => r.label.includes('holes') && /flat|allZero/.test(r.label)), 'only an all-zero relief with holes gives an empty mesh');
+ok(failing.length === 0, `watertight solid STL for every combination apart from base-0 floor contacts (${matrix.length - failing.length}/${matrix.length})`);
+const withContacts = [...new Set(matrix.filter((r) => r.contacts > 0).map((r) => r.name))].sort();
+for (const r of matrix.filter((x) => x.contacts > 0)) console.log(`base-0 floor contacts: ${r.label} points ${r.m.pointContacts}, edges ${r.m.floorContactEdges}`);
+ok(JSON.stringify(withContacts) === JSON.stringify(['diagonalSpeckles', 'diamondLattice', 'dimple', 'speckles', 'zeroGroove']),
+  `floor contacts only where the relief reaches 0 between or inside raised areas (${withContacts.join(', ')})`);
+ok(matrix.filter((r) => r.empty).every((r) => (r.holes || r.baseMm === 0) && /^(flat|allZero)$/.test(r.name))
+  && matrix.filter((r) => (r.holes || r.baseMm === 0) && /^(flat|allZero)$/.test(r.name)).every((r) => r.empty),
+'a relief that is 0 everywhere gives an empty mesh exactly when 0 is cut (holes or base 0)');
+{
+  const row = (label) => matrix.find((r) => r.label === label).m;
+  const d0 = row('solid base=0 sink=0 diagonalSpeckles'), d2 = row('holes base=2 sink=0 diagonalSpeckles');
+  ok(d0.shells === 2 && d0.pointContacts === 1 && d2.shells === 1 && d2.pointContacts === 0,
+    `base 0: two raised points meeting at one 0 point are 2 separate pieces (shells ${d0.shells}, point contacts ${d0.pointContacts}); base 2 holes joins them (shells ${d2.shells})`);
+  const s0 = row('solid base=0 sink=0 plateau'), h0 = row('holes base=0 sink=0 plateau');
+  ok(JSON.stringify(s0) === JSON.stringify(h0) && s0.shells === 1, 'base 0 cuts the 0 areas whether or not holes is on');
+}
+
+// Base 0: the top above 0 is exactly today's grid triangles that have a corner above 0; nothing else faces up.
+{
+  const res = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 0, cutoff: 0.2, smooth: 1 });
+  const t = res.tris, gw = res.W, gh = res.H, d = res.data;
+  const X = (i) => (i / (gw - 1)) * 80, Y = (j) => ((gh - 1 - j) / (gh - 1)) * res.heightMm, Z = (i, j) => d[j * gw + i] * 10;
+  const fmt = (a) => a.map((v) => v.toFixed(4)).join(',');
+  const want = [];
+  for (let j = 0; j < gh - 1; j++) {
+    for (let i = 0; i < gw - 1; i++) {
+      const v00 = [X(i), Y(j), Z(i, j)], v01 = [X(i), Y(j + 1), Z(i, j + 1)], v11 = [X(i + 1), Y(j + 1), Z(i + 1, j + 1)], v10 = [X(i + 1), Y(j), Z(i + 1, j)];
+      for (const tri of [[v00, v01, v11], [v00, v11, v10]]) if (tri.some((v) => v[2] > 0)) want.push(fmt(tri.flat()));
+    }
+  }
+  const got = [];
+  for (let o = 0; o < t.length; o += 9) {
+    const cz = (t[o + 3] - t[o]) * (t[o + 7] - t[o + 1]) - (t[o + 4] - t[o + 1]) * (t[o + 6] - t[o]);
+    if (cz > 1e-9) got.push(fmt(Array.from(t.subarray(o, o + 9))));
+  }
+  want.sort(); got.sort();
+  ok(want.length > 0 && JSON.stringify(want) === JSON.stringify(got), `base 0 top = today's ${want.length} grid triangles above 0, nothing else facing up (${got.length})`);
+}
 
 // Top surface unchanged: the first 2*(W-1)*(H-1) triangles are the grid top at z = base + data * depth.
 {

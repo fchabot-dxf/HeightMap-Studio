@@ -20,10 +20,10 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, si
   let grid = new Float32Array(W * H);
   const outMask = mask ? new Uint8Array(W * H) : null;
   for (let y = 0; y < H; y++) {
-    const sy = (y / (H - 1)) * (srcH - 1);
+    const sy = (y * (srcH - 1)) / (H - 1); // multiply first: a grid point on a source pixel samples it exactly
     const y0 = Math.floor(sy), y1 = Math.min(srcH - 1, y0 + 1), ty = sy - y0;
     for (let x = 0; x < W; x++) {
-      const sx = (x / (W - 1)) * (srcW - 1);
+      const sx = (x * (srcW - 1)) / (W - 1);
       const x0 = Math.floor(sx), x1 = Math.min(srcW - 1, x0 + 1), tx = sx - x0;
       const idx = y * W + x;
       if (outMask) {
@@ -79,29 +79,52 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, si
 }
 
 /**
- * Which grid cells carry material. Returns a Uint8Array of (W+1)*(H+1) where cell (i, j) of the (W-1)*(H-1) grid is at
- * `(j + 1) * (W + 1) + i + 1` and the 1-cell border around the grid is 0 (empty). Without `holes` every cell is kept.
- * With `holes`, a cell is kept when any of its 4 corners is above 0. For a closed solid (`joinCorners`), two kept cells
- * that touch only at one corner would share that corner's vertical edge (4 faces on one edge), so the contact is joined:
- * the empty cell ABOVE the shared corner is kept too. Its corners are all 0, so it adds flat floor-height relief only.
+ * True when a solid has no base plate (base 0): then "zero is nothing" (owner ruling HM-B2). Wherever the relief is 0 there
+ * is no material, with or without `holes`, and the part's edge is where the relief reaches 0.
  */
-function keptCells(data, W, H, holes, joinCorners) {
+export function zeroIsEmpty({ solid = true, baseMm = 0 } = {}) {
+  return solid !== false && !(Number(baseMm) > 0);
+}
+
+/**
+ * Which top triangles carry material. Each grid cell (i, j) has 2 triangles: s = 0 is (00, 01, 11), the lower-left one,
+ * and s = 1 is (00, 11, 10), the upper-right one (corner names are (x, y) offsets in grid index; y grows downward).
+ * Returns a Uint8Array where triangle s of cell (i, j) is at `((j + 1) * (W + 1) + i + 1) * 2 + s`; the 1-cell border around
+ * the grid is 0 (empty).
+ * - `zeroEmpty` (base 0): the exact 0 contour of the piecewise-linear top. A triangle is kept when any of its 3 corners is
+ *   above 0; a triangle whose 3 corners are 0 lies on the floor and is nothing. Pieces that meet only at one 0 point stay
+ *   separate pieces sharing that floor point.
+ * - `holes` (base > 0): a cell (both triangles) is kept when any of its 4 corners is above 0. For a closed solid
+ *   (`joinCorners`), two kept cells that touch only at one corner would share that corner's vertical wall edge (4 faces on
+ *   one edge), so the contact is joined: the empty cell ABOVE the shared corner is kept too. Its corners are all 0, so it
+ *   adds flat base-height relief only.
+ * - otherwise every triangle is kept.
+ */
+function keptTriangles(data, W, H, { zeroEmpty, holes, joinCorners }) {
   const cw = W - 1, ch = H - 1, pw = W + 1;
-  const kept = new Uint8Array(pw * (H + 1));
+  const kept = new Uint8Array(pw * (H + 1) * 2);
   for (let j = 0; j < ch; j++) {
     for (let i = 0; i < cw; i++) {
-      if (!holes || data[j * W + i] > 0 || data[j * W + i + 1] > 0 || data[(j + 1) * W + i] > 0 || data[(j + 1) * W + i + 1] > 0) kept[(j + 1) * pw + i + 1] = 1;
+      const c = ((j + 1) * pw + i + 1) * 2;
+      const p00 = data[j * W + i] > 0, p10 = data[j * W + i + 1] > 0, p01 = data[(j + 1) * W + i] > 0, p11 = data[(j + 1) * W + i + 1] > 0;
+      if (zeroEmpty) {
+        kept[c] = p00 || p01 || p11 ? 1 : 0;
+        kept[c + 1] = p00 || p11 || p10 ? 1 : 0;
+      } else if (!holes || p00 || p10 || p01 || p11) {
+        kept[c] = 1; kept[c + 1] = 1;
+      }
     }
   }
-  if (!holes || !joinCorners) return kept;
-  // Grid vertex (i, j) sits between cells UL (i-1, j-1), UR (i, j-1), LL (i-1, j), LR (i, j); UL is at kept[j * pw + i].
+  if (zeroEmpty || !holes || !joinCorners) return kept;
+  // Grid vertex (i, j) sits between cells UL (i-1, j-1), UR (i, j-1), LL (i-1, j), LR (i, j); UL is cell index j * pw + i.
   const stack = [];
   const keep = (ci, cj) => {
-    kept[(cj + 1) * pw + ci + 1] = 1;
+    const c = ((cj + 1) * pw + ci + 1) * 2;
+    kept[c] = 1; kept[c + 1] = 1;
     stack.push(ci, cj, ci + 1, cj, ci, cj + 1, ci + 1, cj + 1);
   };
   const join = (i, j) => {
-    const ul = kept[j * pw + i], ur = kept[j * pw + i + 1], ll = kept[(j + 1) * pw + i], lr = kept[(j + 1) * pw + i + 1];
+    const ul = kept[(j * pw + i) * 2], ur = kept[(j * pw + i + 1) * 2], ll = kept[((j + 1) * pw + i) * 2], lr = kept[((j + 1) * pw + i + 1) * 2];
     if (ul && lr && !ur && !ll) keep(i, j - 1);
     else if (ur && ll && !ul && !lr) keep(i - 1, j - 1);
   };
@@ -112,10 +135,15 @@ function keptCells(data, W, H, holes, joinCorners) {
 
 /**
  * Convert processed heightmap grid [0..1] into a Float32Array triangle mesh (9 floats/tri).
- * Top: 2 triangles per kept cell at `z = baseMm + height * depthMm`. With `holes`, cells whose 4 corners are all 0 are cut out.
- * When `solid` is true (default), also emits a vertical wall on every outline edge of the kept cells and a flat back at `z = 0`.
- * The back is triangulated row by row through exactly the outline vertices its walls use, so every edge has one matching
- * reverse edge (no T-junctions) and all faces wind outward. A wall triangle of zero height is not emitted.
+ * Top: today's grid triangles at `z = baseMm + height * depthMm`, minus the ones that carry no material (see keptTriangles:
+ * `holes` cuts cells whose 4 corners are 0; base 0 cuts every triangle whose 3 corners are 0).
+ * When `solid` is true (default), also emits a vertical wall on every outline edge of the kept triangles and a flat back at
+ * `z = 0`. The back is triangulated row by row through exactly the outline vertices its walls use, so every edge has one
+ * matching reverse edge (no T-junctions) and all faces wind outward. A wall triangle of zero height is not emitted, so at
+ * base 0 the top meets the back directly at a sharp edge wherever the relief reaches 0.
+ * Where the relief reaches 0 inside or between raised areas (a 0 point or a 0 edge), that is part's edge too: the raised
+ * triangles on each side meet the back there separately, so the pieces share that floor point or edge (zero thickness).
+ * A relief that is 0 everywhere with 0 cut out gives an empty mesh (`tris.length === 0`).
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
 export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
@@ -129,41 +157,88 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
   const py = (j) => ((H - 1 - j) / (H - 1)) * hMm;
   const pz = (i, j) => bMm + data[j * W + i] * zMm;
   const cw = W - 1, ch = H - 1, pw = W + 1;
-  const kept = keptCells(data, W, H, holes, isSolid);
-  const k = (i, j) => kept[(j + 1) * pw + i + 1]; // i in [-1, cw], j in [-1, ch]; outside the grid is 0
+  const kept = keptTriangles(data, W, H, { zeroEmpty: zeroIsEmpty({ solid, baseMm }), holes, joinCorners: isSolid });
+  const k = (i, j, s) => kept[((j + 1) * pw + i + 1) * 2 + s]; // i in [-1, cw], j in [-1, ch]; outside the grid is 0
+
+  // The part's edge: an edge with a kept triangle on exactly one side, or an edge where the top lies on the floor
+  // (both ends at z = 0) between two kept triangles: there the relief reaches 0, so the two sides meet the back separately.
+  // Horizontal edge (i, r) on grid line r: above is triangle 0 of cell (i, r-1), below is triangle 1 of cell (i, r).
+  // Vertical edge (c, j) on grid column c: left is triangle 1 of cell (c-1, j), right is triangle 0 of cell (c, j).
+  // The diagonal of cell (i, j) splits its 2 triangles.
+  // Each callback gets the edge's two grid vertices in wall order: material on the left of A->B seen from above.
+  const zeroAt = (i, j) => bMm === 0 && data[j * W + i] === 0; // the top touches the floor at grid vertex (i, j)
+  const onFloor = (ai, aj, bi, bj) => zeroAt(ai, aj) && zeroAt(bi, bj);
+  const eachOutlineEdge = (fn) => {
+    for (let r = 0; r <= ch; r++) {
+      for (let i = 0; i < cw; i++) {
+        const above = k(i, r - 1, 0), below = k(i, r, 1);
+        if (above === below && !(above && onFloor(i, r, i + 1, r))) continue;
+        if (above) fn(i, r, i + 1, r); else fn(i + 1, r, i, r);
+      }
+    }
+    for (let j = 0; j < ch; j++) {
+      for (let c = 0; c <= cw; c++) {
+        const left = k(c - 1, j, 1), right = k(c, j, 0);
+        if (left === right && !(left && onFloor(c, j, c, j + 1))) continue;
+        if (right) fn(c, j, c, j + 1); else fn(c, j + 1, c, j);
+      }
+    }
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i < cw; i++) {
+        const lowerLeft = k(i, j, 0), upperRight = k(i, j, 1);
+        if (lowerLeft === upperRight && !(lowerLeft && onFloor(i, j, i + 1, j + 1))) continue;
+        if (lowerLeft) fn(i + 1, j + 1, i, j); else fn(i, j, i + 1, j + 1);
+      }
+    }
+  };
+  // Back strips: each run of consecutive kept triangles in row j (order 0 and 1 of cell 0, then of cell 1, ...), not
+  // crossing an edge that lies on the floor, is a convex strip between grid line j (upper) and j+1 (lower), spanning
+  // vertices [uS, uE] above and [lS, lE] below.
+  const kept1 = (s, j) => k(s >> 1, j, s & 1);
+  const joined = (s, j) => (s & 1 ? !onFloor(s >> 1, j, (s >> 1) + 1, j + 1) : !onFloor(s >> 1, j, s >> 1, j + 1)); // s and s-1
+  const eachRun = (j, fn) => {
+    const n = cw * 2;
+    for (let s0 = 0; s0 < n; s0++) {
+      if (!kept1(s0, j)) continue;
+      let s1 = s0;
+      while (s1 + 1 < n && kept1(s1 + 1, j) && joined(s1 + 1, j)) s1++;
+      fn(s0 >> 1, (s0 >> 1) + (s0 & 1), (s1 >> 1) + (s1 & 1), (s1 >> 1) + 1);
+      s0 = s1; // the next triangle is empty or across a floor edge: it starts the next run
+    }
+  };
 
   // Count: top, walls (+ mark the outline vertices the back must pass through), back.
   let keptCount = 0;
   for (let n = 0; n < kept.length; n++) keptCount += kept[n];
   const outline = isSolid ? new Uint8Array(W * H) : null;
   let wallTris = 0, backTris = 0;
-  const wallTriCount = (za, zb) => (za > 0 ? 1 : 0) + (zb > 0 ? 1 : 0);
   if (isSolid) {
-    for (let j = 0; j <= ch; j++) {
+    eachOutlineEdge((ai, aj, bi, bj) => {
+      outline[aj * W + ai] = 1; outline[bj * W + bi] = 1;
+      wallTris += (pz(ai, aj) > 0 ? 1 : 0) + (pz(bi, bj) > 0 ? 1 : 0);
+    });
+    // A kept triangle's corner at z = 0 touches the floor: the back passes through it there (only possible at base 0).
+    for (let j = 0; j < ch && bMm === 0; j++) {
       for (let i = 0; i < cw; i++) {
-        if (k(i, j - 1) === k(i, j)) continue;
-        outline[j * W + i] = 1; outline[j * W + i + 1] = 1;
-        wallTris += wallTriCount(pz(i, j), pz(i + 1, j));
+        const t0 = k(i, j, 0), t1 = k(i, j, 1);
+        if (!t0 && !t1) continue;
+        if (zeroAt(i, j)) outline[j * W + i] = 1;
+        if (zeroAt(i + 1, j + 1)) outline[(j + 1) * W + i + 1] = 1;
+        if (t0 && zeroAt(i, j + 1)) outline[(j + 1) * W + i] = 1;
+        if (t1 && zeroAt(i + 1, j)) outline[j * W + i + 1] = 1;
       }
     }
+    // A strip has (outline vertices on its upper line - 1) + (outline vertices on its lower line - 1) triangles.
     for (let j = 0; j < ch; j++) {
-      for (let i = 0; i <= cw; i++) {
-        if (k(i - 1, j) === k(i, j)) continue;
-        outline[j * W + i] = 1; outline[(j + 1) * W + i] = 1;
-        wallTris += wallTriCount(pz(i, j), pz(i, j + 1));
-      }
-    }
-    // A run's strip has (outline vertices on its upper line - 1) + (outline vertices on its lower line - 1) triangles.
-    for (let j = 0; j < ch; j++) {
-      for (let i = 0; i <= cw; i++) {
-        if (!k(i - 1, j) && !k(i, j)) continue;
-        backTris += outline[j * W + i] + outline[(j + 1) * W + i];
-        if (!k(i - 1, j)) backTris -= 2;
-      }
+      eachRun(j, (uS, lS, uE, lE) => {
+        for (let i = uS; i <= uE; i++) backTris += outline[j * W + i];
+        for (let i = lS; i <= lE; i++) backTris += outline[(j + 1) * W + i];
+        backTris -= 2;
+      });
     }
   }
 
-  const tris = new Float32Array((keptCount * 2 + wallTris + backTris) * 9);
+  const tris = new Float32Array((keptCount + wallTris + backTris) * 9);
   let ptr = 0;
   const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
     tris[ptr++] = ax; tris[ptr++] = ay; tris[ptr++] = az;
@@ -173,52 +248,36 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
   for (let j = 0; j < ch; j++) {
     const y0 = py(j), y1 = py(j + 1);
     for (let i = 0; i < cw; i++) {
-      if (!k(i, j)) continue;
+      const t0 = k(i, j, 0), t1 = k(i, j, 1);
+      if (!t0 && !t1) continue;
       const x0 = px(i), x1 = px(i + 1);
       const z00 = pz(i, j), z10 = pz(i + 1, j), z01 = pz(i, j + 1), z11 = pz(i + 1, j + 1);
-      push(x0, y0, z00, x0, y1, z01, x1, y1, z11);
-      push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
+      if (t0) push(x0, y0, z00, x0, y1, z01, x1, y1, z11);
+      if (t1) push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
     }
   }
   if (!isSolid) return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
 
   // Wall from grid vertex A to B, material on the left of A->B seen from above, so it faces outward (right).
-  const wall = (ai, aj, bi, bj) => {
+  eachOutlineEdge((ai, aj, bi, bj) => {
     const ax = px(ai), ay = py(aj), az = pz(ai, aj), bx = px(bi), by = py(bj), bz = pz(bi, bj);
     if (bz > 0) push(ax, ay, 0, bx, by, 0, bx, by, bz);
     if (az > 0) push(ax, ay, 0, bx, by, bz, ax, ay, az);
-  };
-  for (let j = 0; j <= ch; j++) {
-    for (let i = 0; i < cw; i++) {
-      const above = k(i, j - 1), below = k(i, j);
-      if (above === below) continue;
-      if (above) wall(i, j, i + 1, j); else wall(i + 1, j, i, j);
-    }
-  }
-  for (let j = 0; j < ch; j++) {
-    for (let i = 0; i <= cw; i++) {
-      const left = k(i - 1, j), right = k(i, j);
-      if (left === right) continue;
-      if (right) wall(i, j, i, j + 1); else wall(i, j + 1, i, j);
-    }
-  }
-  // Back at z = 0, facing down: each run of kept cells in a row is a strip between its upper and lower grid lines,
-  // zipped through the outline vertices on each line (the same vertices the walls and the neighbouring rows use).
+  });
+  // Back at z = 0, facing down: each strip zipped through the outline vertices on its two grid lines (the same vertices
+  // the walls and the neighbouring rows use).
   for (let j = 0; j < ch; j++) {
     const yU = py(j), yL = py(j + 1), rowU = j * W, rowL = (j + 1) * W;
-    for (let i0 = 0; i0 < cw; i0++) {
-      if (!k(i0, j) || k(i0 - 1, j)) continue;
-      let end = i0 + 1;
-      while (end < cw && k(end, j)) end++;
-      let a = i0, b = i0;
-      while (a < end || b < end) {
+    eachRun(j, (uS, lS, uE, lE) => {
+      let a = uS, b = lS;
+      while (a < uE || b < lE) {
         let na = a + 1, nb = b + 1;
-        while (na < end && !outline[rowU + na]) na++;
-        while (nb < end && !outline[rowL + nb]) nb++;
-        if (a < end && (b >= end || na <= nb)) { push(px(a), yU, 0, px(na), yU, 0, px(b), yL, 0); a = na; }
+        while (na < uE && !outline[rowU + na]) na++;
+        while (nb < lE && !outline[rowL + nb]) nb++;
+        if (a < uE && (b >= lE || na <= nb)) { push(px(a), yU, 0, px(na), yU, 0, px(b), yL, 0); a = na; }
         else { push(px(b), yL, 0, px(a), yU, 0, px(nb), yL, 0); b = nb; }
       }
-    }
+    });
   }
   return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
 }
