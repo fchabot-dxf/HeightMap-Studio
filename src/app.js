@@ -213,6 +213,7 @@ let depthKind = 'ai';
 /** Every new depth map comes through here (AI result, Texture Relief, Photometric build). */
 function depthArrived(kind) {
   depthKind = kind;
+  tuneCommitted = tuneSnapshot(); // the new map starts its undo history from the Tune settings it arrives with
 }
 
 /** Rotate X / Rotate Y in degrees: part of the depth state (undo, project), shown on the sliders and their number fields. */
@@ -224,14 +225,39 @@ function setRot(next) {
   rotXNum.value = String(rot.x); rotYNum.value = String(rot.y);
 }
 for (const [axis, range, num] of [['x', rotXEl, rotXNum], ['y', rotYEl, rotYNum]]) {
-  // One undo step per drag or key press: the state before it is pushed when it starts.
-  range.addEventListener('pointerdown', () => pushUndo());
-  range.addEventListener('keydown', (ev) => { if (/^(Arrow|Page|Home|End)/.test(ev.key)) pushUndo(); });
   range.addEventListener('input', () => { setRot({ ...rot, [axis]: range.value }); requestRender(); });
-  range.addEventListener('change', scheduleAutosave);
-  num.addEventListener('change', () => { pushUndo(); setRot({ ...rot, [axis]: num.value }); renderAll(); scheduleAutosave(); });
+  num.addEventListener('change', () => { setRot({ ...rot, [axis]: num.value }); renderAll(); commitTune(); });
 }
-$('btn-rot-reset').addEventListener('click', () => { pushUndo(); setRot({ x: 0, y: 0 }); renderAll(); scheduleAutosave(); });
+$('btn-rot-reset').addEventListener('click', () => { setRot({ x: 0, y: 0 }); renderAll(); commitTune(); });
+
+/** Every Tune setting as one value. It is part of the depth state: undo / redo bring the settings back with the map. */
+const tuneSnapshot = () => ({
+  rot: { ...rot }, cut: cutEl.value, contrast: contrastEl.value, sink: sinkEl.value, smooth: smoothEl.value,
+  invert: invertEl.checked, holes: holesChoice,
+});
+function applyTune(t) {
+  setRot(t.rot);
+  cutEl.value = t.cut; contrastEl.value = t.contrast; sinkEl.value = t.sink; smoothEl.value = t.smooth;
+  invertEl.checked = t.invert; holesChoice = t.holes; holesEl.checked = t.holes;
+  tuneCommitted = tuneSnapshot();
+}
+/** The Tune settings as of the last finished change: what an undo of the next change goes back to. */
+let tuneCommitted = null;
+/**
+ * A Tune change finished (the end of a drag, one key step, a typed value, a toggle, Reset): the settings before it become one
+ * undo step, unless nothing changed.
+ */
+function commitTune() {
+  const now = tuneSnapshot();
+  if (raw && tuneCommitted && JSON.stringify(now) !== JSON.stringify(tuneCommitted)) {
+    pushCapped(undoStack, { ...depthSnapshot(), tune: tuneCommitted });
+    redoStack.length = 0;
+    syncUndoButtons();
+  }
+  tuneCommitted = now;
+  scheduleAutosave();
+}
+for (const el of [rotXEl, rotYEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl, holesEl]) el.addEventListener('change', commitTune);
 
 unitEl.addEventListener('change', () => {
   const prev = unitEl.value === 'in' ? 1 : 25.4;
@@ -819,7 +845,7 @@ function applyPhotoSnapshot(s) {
   setTone(s.tone);
   photoChanged();
 }
-const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null, rot: { ...rot } });
+const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null, tune: tuneSnapshot() });
 
 const pushUndo = () => {
   if (stageMode === 'crop' && photoRgba) {
@@ -877,7 +903,7 @@ const doUndo = () => {
   const prev = undoStack.pop();
   if (!prev || !raw) return;
   pushCapped(redoStack, depthSnapshot());
-  raw = prev.raw; mask = prev.mask; setRot(prev.rot);
+  raw = prev.raw; mask = prev.mask; applyTune(prev.tune);
   renderAll();
 };
 
@@ -895,7 +921,7 @@ const doRedo = () => {
   const next = redoStack.pop();
   if (!next || !raw) return;
   pushCapped(undoStack, depthSnapshot());
-  raw = next.raw; mask = next.mask; setRot(next.rot);
+  raw = next.raw; mask = next.mask; applyTune(next.tune);
   renderAll();
 };
 
@@ -1298,6 +1324,7 @@ async function restoreProject(rec) {
   holesChoice = !!s.holes;
   holesEl.checked = holesChoice;
   setRot({ x: s.rotX, y: s.rotY });
+  tuneCommitted = tuneSnapshot();
   // A model this device does not offer (Large on a phone) falls back to Auto.
   modelEl.value = s.model && modelEl.querySelector(`option[value="${s.model}"]`) ? s.model : 'auto';
   setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));

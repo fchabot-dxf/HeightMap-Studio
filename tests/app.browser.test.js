@@ -514,8 +514,7 @@ async function main() {
     await ev(`__t.click('btn-rot-reset')`); await frame();
     eq([(await rotVals())[0], (await rotVals())[2], await spread(), await ev(`!document.getElementById('rot-note').hidden`)], ['0', '0', leaning, false], 'Reset sets both to 0');
     await ev(`__t.click('btn-undo')`); await frame();
-    await ev(`__t.click('btn-undo')`); await frame();
-    await ev(`__t.click('btn-undo')`); await frame(); // back past Reset, 60 (kept 45) and 45 to the typed lean
+    await ev(`__t.click('btn-undo')`); await frame(); // back past Reset and 45 to the typed lean (60, kept as 45, changed nothing)
     eq([(await rotVals())[0], await spread()], [String(Number(lean.toFixed(3))), flat], 'undo walks back to the typed lean');
     await ev(`document.getElementById('in-rot-x').dispatchEvent(new Event('change', { bubbles: true }))`);
     await sleep(1600); // autosave (1 s after the change)
@@ -523,6 +522,41 @@ async function main() {
     await waitFor(`document.readyState === 'complete' && __t.shown('edit-group')`, 'restored project', 8000);
     await frame();
     eq([(await rotVals())[0], await spread()], [String(Number(lean.toFixed(3))), flat], 'the project keeps Rotate X after a reload');
+  });
+
+  // HM-D item 1: every Tune control is one undo step per drag / toggle, and redo brings it back, with the relief.
+  await test('14 undo/redo for every Tune setting', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    const depth = `Float32Array.from({ length: 2400 }, (_, k) => { const i = k % 60, j = Math.floor(k / 60); return 0.5 + 0.4 * Math.sin(i / 6) * Math.cos(j / 5); })`;
+    await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: ${depth}, mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`document.getElementById('in-base').value = '2'; document.getElementById('in-base').dispatchEvent(new Event('change'))`); await frame(); // Holes can be toggled
+    const look = () => ev(`(() => { const v = []; for (let y = 2; y < 40; y += 6) for (let x = 2; x < 60; x += 6) v.push(__t.px(x, y)[0]); return v.join(','); })()`);
+    const val = (id) => ev(`(() => { const e = document.getElementById('${id}'); return e.type === 'checkbox' ? String(e.checked) : e.value; })()`);
+    const steps = [['in-cut', '40'], ['in-contrast', '200'], ['in-sink', '20'], ['in-smooth', '3'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['in-invert', null], ['in-holes', null]];
+    const before = [], looks = [await look()];
+    for (const [id, v] of steps) {
+      before.push(await val(id));
+      if (v === null) await ev(`__t.click('${id}')`); else await ev(`__t.setSlider('${id}', ${v})`);
+      await frame();
+      looks.push(await look());
+    }
+    const after = await Promise.all(steps.map(([id]) => val(id)));
+    eq(after, ['40', '200', '20', '3', '6', '-4', 'true', 'true'], 'all set');
+    for (let k = steps.length - 1; k >= 0; k--) {
+      await ev(`__t.click('btn-undo')`); await frame();
+      eq(await val(steps[k][0]), before[k], `undo ${steps[k][0]}`);
+      eq(await look(), looks[k], `undo ${steps[k][0]}: relief as before that change`);
+    }
+    eq(await ev(`document.getElementById('btn-undo').disabled`), true, 'one undo step per change, no more');
+    for (let k = 0; k < steps.length; k++) {
+      await ev(`__t.click('btn-redo')`); await frame();
+      eq(await val(steps[k][0]), after[k], `redo ${steps[k][0]}`);
+      eq(await look(), looks[k + 1], `redo ${steps[k][0]}: relief as after that change`);
+    }
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;
