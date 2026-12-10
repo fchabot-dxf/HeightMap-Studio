@@ -21,13 +21,15 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
 /**
  * Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales),
  * smoothing (`smooth` passes, `edgeKeep` 0..1 toward a guided filter led by `guide`: see smoothDepthGrid),
+ * `detail` (0..1: adds `detailLayer`, photoDetailLayer at srcW x srcH, times `detail` to the 0..1 heights after realism, kept
+ * within 0..1: the AI's large shape is not rescaled),
  * `realism` (0..1, AI nearness only: depthRealismFn), the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
  * box blur `smooth` (0..4).
  * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
  * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
  * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
  */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, detail = 0, detailLayer = null, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
@@ -37,6 +39,9 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
   const keep = passes > 0 ? Math.max(0, Math.min(1, Number(edgeKeep) || 0)) : 0;
   if (keep && guide && guide.length !== srcW * srcH) throw new Error(`guide is ${guide.length} pixels, the depth ${srcW}x${srcH}`);
   const guideGrid = keep && guide ? new Float32Array(W * H) : null; // the guide sampled like the depth, 0..1
+  const amount = Math.max(0, Math.min(1, Number(detail) || 0));
+  if (amount && detailLayer?.length !== srcW * srcH) throw new Error(`detail layer is ${detailLayer?.length} pixels, the depth ${srcW}x${srcH}`);
+  const detailGrid = amount ? new Float32Array(W * H) : null; // the detail layer sampled like the depth
   for (let y = 0; y < H; y++) {
     const sy = (y * (srcH - 1)) / (H - 1); // multiply first: a grid point on a source pixel samples it exactly
     const y0 = Math.floor(sy), y1 = Math.min(srcH - 1, y0 + 1), ty = sy - y0;
@@ -52,6 +57,10 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
       if (guideGrid) {
         const g00 = guide[y0 * srcW + x0], g10 = guide[y0 * srcW + x1], g01 = guide[y1 * srcW + x0], g11 = guide[y1 * srcW + x1];
         guideGrid[idx] = ((g00 * (1 - tx) + g10 * tx) * (1 - ty) + (g01 * (1 - tx) + g11 * tx) * ty) / 255;
+      }
+      if (detailGrid) {
+        const d00 = detailLayer[y0 * srcW + x0], d10 = detailLayer[y0 * srcW + x1], d01 = detailLayer[y1 * srcW + x0], d11 = detailLayer[y1 * srcW + x1];
+        detailGrid[idx] = (d00 * (1 - tx) + d10 * tx) * (1 - ty) + (d01 * (1 - tx) + d11 * tx) * ty;
       }
       const v00 = raw[y0 * srcW + x0], v10 = raw[y0 * srcW + x1];
       const v01 = raw[y1 * srcW + x0], v11 = raw[y1 * srcW + x1];
@@ -77,6 +86,7 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
     if (outMask && !outMask[i]) { grid[i] = 0; continue; }
     let n = (grid[i] - mn) / span;
     if (real) n = invert ? 1 - real(1 - n) : real(n); // on the nearness itself, before Invert
+    if (detailGrid) n = Math.max(0, Math.min(1, n + amount * detailGrid[i])); // on the heights (bright = up); the floor and the top stay
     const afterCut = n <= cut ? 0 : curve((n - cut) / denom);
     grid[i] = afterCut <= sk ? 0 : afterCut - sk;
   }
@@ -1180,6 +1190,53 @@ export function photometricStereoDepth(rgbaList, W, H, lightElevDeg = 45) {
   return { W, H, data: raw, mask: hasAlpha ? mask : null, hasAlpha };
 }
 
+/** The box blur radius Texture Relief levels the lighting with (about 5% of the longer side); also photoDetailLayer's low-pass. */
+const shadingBlurRadius = (W, H) => Math.max(4, Math.min(28, Math.round(Math.max(W, H) * 0.05)));
+
+/** Separable box blur of `src` (W x H) with radius `rad`; the window shrinks at the borders. Returns a new array. */
+function boxBlur(src, W, H, rad) {
+  const N = W * H, tmp = new Float32Array(N), low = new Float32Array(N);
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    let sum = 0, cnt = 0;
+    for (let x = 0; x <= Math.min(W - 1, rad); x++) { sum += src[row + x]; cnt++; }
+    for (let x = 0; x < W; x++) {
+      tmp[row + x] = sum / cnt;
+      const addX = x + rad + 1, remX = x - rad;
+      if (addX < W) { sum += src[row + addX]; cnt++; }
+      if (remX >= 0) { sum -= src[row + remX]; cnt--; }
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let sum = 0, cnt = 0;
+    for (let y = 0; y <= Math.min(H - 1, rad); y++) { sum += tmp[y * W + x]; cnt++; }
+    for (let y = 0; y < H; y++) {
+      low[y * W + x] = sum / cnt;
+      const addY = y + rad + 1, remY = y - rad;
+      if (addY < H) { sum += tmp[addY * W + x]; cnt++; }
+      if (remY >= 0) { sum -= tmp[remY * W + x]; cnt--; }
+    }
+  }
+  return low;
+}
+
+/**
+ * The photo's fine detail for processDepthGrid's `detail`: Texture Relief's shading height (textureShadingDepth) of the photo
+ * luminance `luma` (0..255, W x H) minus its own low-pass (a box blur of shadingBlurRadius, over the photo's pixels only),
+ * in the shading height's 0..1 units. `mask` (0 = outside a cut-out photo) gives 0 there.
+ */
+export function photoDetailLayer(luma, W, H, mask = null) {
+  const N = W * H, rgba = new Uint8ClampedArray(N * 4);
+  for (let i = 0; i < N; i++) {
+    rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = luma[i];
+    rgba[i * 4 + 3] = mask && !mask[i] ? 0 : 255;
+  }
+  const shade = textureShadingDepth(rgba, W, H).data; // 0 outside the mask
+  const inside = Float32Array.from({ length: N }, (_, i) => (mask && !mask[i] ? 0 : 1));
+  const rad = shadingBlurRadius(W, H), sum = boxBlur(shade, W, H, rad), share = boxBlur(inside, W, H, rad);
+  return Float32Array.from(shade, (v, i) => (inside[i] ? v - sum[i] / share[i] : 0));
+}
+
 /**
  * Single-image Texture / Shading-to-Height relief (for stone, brick, wood grain, bark, fabric).
  * Levels uneven lighting, integrates shading gradients via 2D FFT, and blends fine crevice detail.
@@ -1197,30 +1254,7 @@ export function textureShadingDepth(rgba, W, H, { detailWeight = 0.3 } = {}) {
   }
 
   // Separable box blur (~20 px radius) to remove large-scale lighting gradient
-  const rad = Math.max(4, Math.min(28, Math.round(Math.max(W, H) * 0.05)));
-  const tmp = new Float32Array(N);
-  const low = new Float32Array(N);
-  for (let y = 0; y < H; y++) {
-    const row = y * W;
-    let sum = 0, cnt = 0;
-    for (let x = 0; x <= Math.min(W - 1, rad); x++) { sum += luma[row + x]; cnt++; }
-    for (let x = 0; x < W; x++) {
-      tmp[row + x] = sum / cnt;
-      const addX = x + rad + 1, remX = x - rad;
-      if (addX < W) { sum += luma[row + addX]; cnt++; }
-      if (remX >= 0) { sum -= luma[row + remX]; cnt--; }
-    }
-  }
-  for (let x = 0; x < W; x++) {
-    let sum = 0, cnt = 0;
-    for (let y = 0; y <= Math.min(H - 1, rad); y++) { sum += tmp[y * W + x]; cnt++; }
-    for (let y = 0; y < H; y++) {
-      low[y * W + x] = sum / cnt;
-      const addY = y + rad + 1, remY = y - rad;
-      if (addY < H) { sum += tmp[addY * W + x]; cnt++; }
-      if (remY >= 0) { sum -= tmp[remY * W + x]; cnt--; }
-    }
-  }
+  const low = boxBlur(luma, W, H, shadingBlurRadius(W, H));
 
   const hp = new Float32Array(N);
   for (let i = 0; i < N; i++) {

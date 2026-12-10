@@ -316,6 +316,10 @@
                 <span class="lbl-top"><span>Edge keep</span><span id="val-edge">0%</span></span>
                 <input type="range" id="in-edge" min="0" max="100" step="5" value="0" title="Smoothing keeps the depth's edges where the photo has an edge, and smooths where the photo is flat">
               </label>
+              <label class="fld" id="detail-fld">
+                <span class="lbl-top"><span>Detail</span><span id="val-detail">0%</span></span>
+                <input type="range" id="in-detail" min="0" max="100" step="5" value="0" title="Adds the photo's fine detail (Texture Relief's shading) on top of the depth">
+              </label>
               <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
               <label class="chk"><input type="checkbox" id="in-holes"><span>Cut out 0 (Holes)</span></label>
               <div class="note" id="holes-hint" hidden>Base 0: nothing is left where the relief is 0</div>

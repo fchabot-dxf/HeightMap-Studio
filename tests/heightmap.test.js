@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -97,6 +97,34 @@ ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data
   let threw = '';
   try { processDepthGrid(depth, EW, EH, { smooth: 2, edgeKeep: 1, guide: new Uint8Array(10) }); } catch (err) { threw = err.message; }
   ok(/guide is 10 pixels/.test(threw), `a guide of the wrong size is refused: "${threw}"`);
+}
+
+// Detail (HM-D 5): the photo's fine detail rides on the AI's large shape. A dome in mid-height (one pixel at 0 and one at 1 set
+// the range) under a photo of a lighting ramp plus an 8 px checker texture: 0% changes nothing; 100% adds the texture
+// (bright = up) and leaves the dome's 16 px block means where nothing reached the floor or the top.
+{
+  const DW = 128, DH = 96, N = DW * DH, xs = (i) => i % DW, ys = (i) => Math.floor(i / DW);
+  const tex = (i) => Math.sin((2 * Math.PI * xs(i)) / 8) * Math.sin((2 * Math.PI * ys(i)) / 8);
+  const dome = (i) => Math.max(0, 1 - Math.hypot(xs(i) - 64, ys(i) - 48) / 60);
+  const depth = Float32Array.from({ length: N }, (_, i) => (i === 0 ? 0 : i === N - 1 ? 1 : 0.4 + 0.2 * dome(i)));
+  const photo = Uint8Array.from({ length: N }, (_, i) => 60 + xs(i) + 25 * tex(i));
+  const layer = photoDetailLayer(photo, DW, DH), o = { maxSide: 128 };
+  const base = processDepthGrid(depth, DW, DH, o).data;
+  ok(processDepthGrid(depth, DW, DH, { ...o, detail: 0, detailLayer: layer }).data.every((v, i) => v === base[i]), 'Detail 0% leaves the depth unchanged');
+  const full = processDepthGrid(depth, DW, DH, { ...o, detail: 1, detailLayer: layer }).data;
+  let st = 0, ss = 0, tt = 0, worst = 0, blocksIn = 0;
+  for (let i = 0; i < N; i++) { const d = full[i] - base[i]; st += d * tex(i); ss += d * d; tt += tex(i) * tex(i); }
+  for (let by = 0; by < DH / 16; by++) for (let bx = 0; bx < DW / 16; bx++) {
+    let a = 0, b = 0, inside = true;
+    for (let y = by * 16; y < by * 16 + 16; y++) for (let x = bx * 16; x < bx * 16 + 16; x++) { const i = y * DW + x; a += base[i]; b += full[i]; if (full[i] <= 0 || full[i] >= 1) inside = false; }
+    if (inside) { blocksIn++; worst = Math.max(worst, Math.abs(a - b) / 256); }
+  }
+  const corr = st / Math.sqrt(ss * tt);
+  ok(corr > 0.9, `Detail 100% adds the photo's texture: correlation ${corr.toFixed(3)} (needs 0.9)`);
+  ok(blocksIn >= 12 && worst < 0.01, `Detail 100% keeps the large shape: ${blocksIn} blocks clear of the floor and top, worst block mean change ${worst.toFixed(4)} (needs < 0.01)`);
+  let threw = '';
+  try { processDepthGrid(depth, DW, DH, { detail: 0.5, detailLayer: new Float32Array(10) }); } catch (err) { threw = err.message; }
+  ok(/detail layer is 10 pixels/.test(threw), `a detail layer of the wrong size is refused: "${threw}"`);
 }
 
 // Photo tone & rotate/flip helpers

@@ -536,7 +536,7 @@ async function main() {
     await ev(`document.getElementById('in-base').value = '2'; document.getElementById('in-base').dispatchEvent(new Event('change'))`); await frame(); // Holes can be toggled
     const look = () => ev(`(() => { const v = []; for (let y = 2; y < 40; y += 6) for (let x = 2; x < 60; x += 6) v.push(__t.px(x, y)[0]); return v.join(','); })()`);
     const val = (id) => ev(`(() => { const e = document.getElementById('${id}'); return e.type === 'checkbox' ? String(e.checked) : e.value; })()`);
-    const steps = [['in-cut', '40'], ['in-contrast', '200'], ['in-sink', '20'], ['in-smooth', '3'], ['in-edge', '60'], ['in-mid', '40'], ['in-realism', '50'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['in-invert', null], ['in-holes', null]];
+    const steps = [['in-cut', '40'], ['in-contrast', '200'], ['in-sink', '20'], ['in-smooth', '3'], ['in-edge', '60'], ['in-detail', '70'], ['in-mid', '40'], ['in-realism', '50'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['in-invert', null], ['in-holes', null]];
     const before = [], looks = [await look()];
     for (const [id, v] of steps) {
       before.push(await val(id));
@@ -545,7 +545,7 @@ async function main() {
       looks.push(await look());
     }
     const after = await Promise.all(steps.map(([id]) => val(id)));
-    eq(after, ['40', '200', '20', '3', '60', '40', '50', '6', '-4', 'true', 'true'], 'all set');
+    eq(after, ['40', '200', '20', '3', '60', '70', '40', '50', '6', '-4', 'true', 'true'], 'all set');
     for (let k = steps.length - 1; k >= 0; k--) {
       await ev(`__t.click('btn-undo')`); await frame();
       eq(await val(steps[k][0]), before[k], `undo ${steps[k][0]}`);
@@ -568,10 +568,12 @@ async function main() {
     await waitFor(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!g.result); r.result.close(); }; }; })`, 'autosave', 5000);
     await ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error); r.onsuccess = () => {
       const st = r.result.transaction('projects', 'readwrite').objectStore('projects'), g = st.get('__autosave__');
-      g.onsuccess = () => { const rec = g.result; rec.settings.contrast = '200'; delete rec.settings.midtones; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
+      g.onsuccess = () => { const rec = g.result; rec.settings.contrast = '200'; delete rec.settings.midtones; delete rec.settings.edgeKeep; delete rec.settings.detail; delete rec.guide; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
     await S('Page.navigate', { url: `${base}/index.html` });
     await waitFor(`document.readyState === 'complete' && __t.shown('edit-group')`, 'restored project', 8000);
     eq(await ev(`[document.getElementById('in-mid').value, document.getElementById('in-contrast').value]`), ['80', '100'], 'old Contrast 200% -> Midtones +80, Contrast 100%');
+    eq(await ev(`['in-edge', 'in-detail'].map((id) => document.getElementById(id).value).concat(document.getElementById('detail-fld').hidden)`), ['0', '0', true],
+      'saved before Edge keep and Detail: both 0%; no photo guide kept, so Detail is hidden');
   });
 
   // HM-D item 3: Depth realism shows and works for AI depth, and is hidden and has no effect for Texture Relief.
@@ -622,6 +624,35 @@ async function main() {
     const kept = [await share(30), await share(60)];
     if (!(kept[1] > 0.8 && kept[0] < 0.5 && plain[1] < 0.5))
       throw new Error(`share of a step in one pixel at x 30 (photo flat) / x 60 (photo edge): plain ${plain.map((v) => v.toFixed(3))}, Edge keep 100% ${kept.map((v) => v.toFixed(3))}`);
+  });
+
+  // HM-D item 5: Detail adds the photo's fine texture to a flat AI depth, and 0% gives back the depth as it was.
+  await test('18 detail adds the photo texture', async () => {
+    await ev(`(async () => { const c = document.createElement('canvas'); c.width = 120; c.height = 80; const x = c.getContext('2d'), im = x.createImageData(120, 80);
+      for (let k = 0; k < 9600; k++) { const g = 128 + 70 * Math.sin((2 * Math.PI * (k % 120)) / 8); im.data.set([g, g, g, 255], k * 4); }
+      x.putImageData(im, 0, 0);
+      const b = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([b], 'stripes.png', { type: 'image/png' }));
+      const i = document.getElementById('file-input'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`__t.shown('crop-group') && document.getElementById('src-origin').textContent.includes('120×80')`, 'crop stage');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    // Flat at mid-height; one pixel at 0 and one at 1 set the depth's range.
+    await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 120, H: 80, data: Float32Array.from({ length: 9600 }, (_, k) => (k === 0 ? 0 : k === 9599 ? 1 : 0.5)), mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0); __t.setSlider('in-detail', 0)`); await frame();
+    eq(await ev(`!document.getElementById('detail-fld').hidden`), true, 'shown when the photo lines up with the depth');
+    const row = () => ev(`(() => { const v = []; for (let x = 16; x < 104; x++) v.push(__t.px(x, 40)[0]); return v; })()`);
+    const flat = await row();
+    await ev(`__t.setSlider('in-detail', 100)`); await frame();
+    const detailed = await row();
+    let st = 0, ss = 0, tt = 0; const m = detailed.reduce((a, v) => a + v, 0) / detailed.length;
+    detailed.forEach((v, k) => { const t = Math.sin((2 * Math.PI * (k + 16)) / 8); st += (v - m) * t; ss += (v - m) ** 2; tt += t * t; });
+    const corr = st / Math.sqrt(ss * tt), swing = Math.max(...detailed) - Math.min(...detailed);
+    if (!(new Set(flat).size === 1 && corr > 0.8 && swing > 60))
+      throw new Error(`row before: ${new Set(flat).size} distinct; Detail 100%: correlation with the photo stripes ${corr.toFixed(3)} (needs 0.8), swing ${swing} (needs 60 of 255)`);
+    await ev(`__t.setSlider('in-detail', 0)`); await frame();
+    eq(await row(), flat, 'Detail 0% gives back the depth as it was');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;
