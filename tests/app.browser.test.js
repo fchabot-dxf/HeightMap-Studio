@@ -150,7 +150,15 @@ async function main() {
         if (/mesh-worker[.]js/.test(String(url))) { const w = new RealWorker(url, opts); window.__meshWorkers.push(w); return w; }
         super(); this.url = String(url); this.terminated = false; window.__fake.workers.push(this);
       }
-      postMessage(m) { const c = { ...m }; delete c.bitmap; c.worker = window.__fake.workers.indexOf(this); window.__fake.posted.push(c); }
+      postMessage(m) {
+        const c = { ...m }; delete c.bitmap; c.worker = window.__fake.workers.indexOf(this);
+        if (m.bitmap) { // size + top-left pixel of the photo the job was sent
+          const oc = new OffscreenCanvas(1, 1).getContext('2d');
+          oc.drawImage(m.bitmap, 0, 0, 1, 1, 0, 0, 1, 1);
+          c.bitmapSize = [m.bitmap.width, m.bitmap.height]; c.bitmapPx = Array.from(oc.getImageData(0, 0, 1, 1).data.slice(0, 3));
+        }
+        window.__fake.posted.push(c);
+      }
       terminate() { this.terminated = true; }
       emit(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
       fail(message) { this.dispatchEvent(new ErrorEvent('error', { message, cancelable: true })); }
@@ -620,8 +628,21 @@ async function main() {
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
   await test('11 iPadOS is treated as mobile', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');
+    const [ua, platform] = await ev('[navigator.userAgent, navigator.platform]');
+    try {
+      await asIpad();
+      await test11();
+    } finally {
+      // The tests after this one run as the desktop again.
+      await S('Emulation.setUserAgentOverride', { userAgent: ua, platform });
+      await S('Emulation.setTouchEmulationEnabled', { enabled: false });
+    }
+  });
+  async function asIpad() {
     await S('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15', platform: 'MacIntel' });
     await S('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  }
+  async function test11() {
     await reload();
     eq(await ev(`[navigator.platform, navigator.maxTouchPoints]`), ['MacIntel', 5], 'emulated iPad');
     eq(await ev(`document.getElementById('model-badge').textContent`), 'Mobile', 'badge');
@@ -632,7 +653,7 @@ async function main() {
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     eq([job.model, job.mobile, job.tiled], ['auto', true, false], 'job message model/mobile/tiled');
     eq(await ev(`__t.shown('in-hi-detail')`), false, 'High detail is not offered on a phone or tablet');
-  });
+  }
 
   // HM-B2: base 0 = zero is nothing. Holes shows on and greyed with a hint, STEP says why it can't, an all-0 relief
   // gives a message instead of an empty STL; a base above 0 gives the user's own Holes choice back.
@@ -870,6 +891,63 @@ async function main() {
     } finally {
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
     }
+  });
+
+  // Leaving the app on a phone: the page is hidden (document.hidden / visibilityState stubbed, then visibilitychange, as a
+  // real switch to another app fires it); the app's own code runs unchanged.
+  const setHidden = (h) => ev(`(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${h} });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${h ? 'hidden' : 'visible'}' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (!${h}) { delete document.hidden; delete document.visibilityState; }
+  })()`);
+  const title = () => ev('document.title');
+
+  await test('B1 leaving the app: the job keeps running, progress in the tab title, result applied while hidden', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    const w = `__fake.workers[${job.worker}]`;
+    eq(await title(), 'HeightMap Studio', 'title while shown');
+    await setHidden(true);
+    eq([await ev(`${w}.terminated`), await ev(`__t.shown('progress-box')`), await title()], [false, true, 'Analyzing… · HeightMap Studio'], 'hidden: job kept, title says so');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'download', loadedMB: 10.8, totalMB: 27, progress: 40, backend: 'wasm', modelLabel: 'Small' })`);
+    eq(await title(), '40% · HeightMap Studio', 'download progress in the title');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 3, tiles: 4, backend: 'wasm', modelLabel: 'Small' })`);
+    eq(await title(), '75% · HeightMap Studio', 'tile progress in the title');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
+    eq([await ev(`__t.shown('edit-group')`), await ev(`__t.shown('progress-box')`), await title()], [true, false, '✓ Height map ready · HeightMap Studio'], 'result applied while hidden');
+    await setHidden(false);
+    eq([await title(), await ev(`__t.shown('edit-group')`), await ev('__fake.posted.filter((m) => m.op === "depth").length')], ['HeightMap Studio', true, 1], 'back: title restored, height map there, nothing re-sent');
+  });
+
+  await test('B2 worker stopped while away: starts again once on return, same photo / crop / model / High detail', async () => {
+    await loadPhoto(400, 300, 'quad');
+    await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to the white quarter
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })(); const h = document.getElementById('in-hi-detail'); if (!h.checked) h.click(); __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const first = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    eq([first.model, first.tiled, first.bitmapPx], ['small', true, [255, 255, 255]], 'first job: small, tiled, the white quarter');
+    await setHidden(true);
+    await ev(`__fake.workers[${first.worker}].fail('killed in the background')`);
+    eq([await ev(`__t.shown('progress-box')`), await ev(`__t.shown('status-line')`), await ev('__fake.posted.filter((m) => m.op === "depth").length')], [true, false, 1], 'still hidden: nothing restarted yet, no message');
+    await setHidden(false);
+    await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'job sent again on return');
+    const again = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    eq([again.model, again.tiled, again.mobile, again.bitmapSize, again.bitmapPx], [first.model, first.tiled, first.mobile, first.bitmapSize, first.bitmapPx], 'same inputs');
+    if (!(again.id > first.id && again.worker !== first.worker)) throw new Error(`restart must be a new job on a new worker: ${JSON.stringify([first, again])}`);
+    eq(await ev(`document.getElementById('status-msg').textContent`), 'The browser stopped the analysis while you were away; it started again.', 'status line');
+    // Only once: stopped again while away -> the plain crash message, back on the photo.
+    await setHidden(true);
+    await ev(`__fake.workers[${again.worker}].fail('killed again')`);
+    await setHidden(false);
+    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'back on the photo after a second stop');
+    eq(await ev('__fake.posted.filter((m) => m.op === "depth").length'), 2, 'no second restart');
+    if (!/killed again/.test(await ev(`document.getElementById('status-msg').textContent`))) throw new Error('no crash message after the second stop');
+    // A late reply of the first (stopped) worker is ignored.
+    await ev(`__fake.workers[${first.worker}].emit({ id: ${first.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
+    eq(await ev(`__t.shown('edit-group')`), false, 'late reply of the stopped job ignored');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

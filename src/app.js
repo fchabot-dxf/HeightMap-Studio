@@ -835,6 +835,8 @@ wireSideTabs('crop-tabs', 'crop-pane');
 wireSideTabs('edit-tabs', 'edit-pane');
 
 // AI worker jobs. Only ONE job is current; a message for any other job id is ignored.
+// job: { id, op, args: { model, mobile, tiled }, title, input, away, restarted, restartOnReturn }. For depth, `input` is
+// the cropped photo as it was when Analyze was pressed (one copy, closed when the job ends), so the job can start again.
 let worker = null, jobSeq = 0, job = null;
 function getWorker() {
   if (!worker) {
@@ -854,26 +856,77 @@ function hideDownloadAsk() {
   dlAsk.hidden = true;
   dlYes.onclick = null; dlNo.onclick = null;
 }
+/** The current job is over (result, error, crash, Cancel): its kept photo copy is released. */
+function clearJob() {
+  if (job && job.input) job.input.close();
+  job = null;
+  hideDownloadAsk();
+}
 /** A newer action (new photo, project load, Cancel) replaces the running job: stop it and start a new job number. */
 function abandonJob() {
   jobSeq++;
-  hideDownloadAsk();
-  if (job) {
-    job = null;
-    dropWorker();
-  }
+  const had = !!job;
+  clearJob();
+  if (had) dropWorker();
 }
 /** The job ended without a result: back to the photo with a plain message. */
 function endJob(text) {
-  job = null;
-  hideDownloadAsk();
+  clearJob();
   if (text) setStatus(text);
+  awayTitle('Stopped');
   setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
 }
+/** Sends the job to the worker; a depth job sends a copy of its kept input, so it can be sent again. */
+async function postJob(j) {
+  const id = j.id;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(j.input);
+  } catch (err) {
+    if (job === j && j.id === id) endJob(`Could not read the photo: ${errText(err)}`);
+    return;
+  }
+  if (job !== j || j.id !== id) { bitmap.close(); return; }
+  getWorker().postMessage({ id, op: j.op, bitmap, ...j.args }, [bitmap]);
+}
+
+// Leaving the app (phone: another app, the home screen). Nothing stops the job when the page is hidden, and a result that
+// arrives meanwhile is applied as usual. While hidden, the tab title carries the progress. Phones may still stop the
+// worker in the background: if it died while the page was away, the analysis starts again once, by itself, on return,
+// from the same photo, crop and settings.
+const APP_TITLE = document.title;
+function awayTitle(text) {
+  document.title = document.hidden && text ? `${text} · ${APP_TITLE}` : APP_TITLE;
+}
+function restartJob() {
+  const j = job;
+  j.restartOnReturn = false;
+  j.restarted = true;
+  j.id = ++jobSeq;
+  hideDownloadAsk(); // a question from the stopped worker; the new one asks again if it must
+  setStatus(`The ${isMobile ? 'phone' : 'browser'} stopped the analysis while you were away; it started again.`);
+  progMsg.textContent = 'Starting again…';
+  progBar.style.width = '0%';
+  postJob(j);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (job) { job.away = true; awayTitle(job.title); }
+    return;
+  }
+  awayTitle(null);
+  if (job && job.restartOnReturn) restartJob();
+});
+
 function onWorkerCrash(ev) {
   if (ev.target !== worker) return;
   ev.preventDefault();
   dropWorker();
+  if (job && job.away && job.input && !job.restarted) {
+    job.restartOnReturn = true;
+    if (!document.hidden) restartJob();
+    return;
+  }
   const why = ev.message || 'it stopped unexpectedly: out of memory, or it could not load';
   const text = `The AI worker crashed (${why}). Try again, or pick a smaller model.`;
   if (job) endJob(text);
@@ -907,14 +960,20 @@ function showProgress(m) {
       ? `${Math.round(m.loadedMB)} / ${Math.round(m.totalMB)} MB`
       : (Number.isFinite(m.progress) ? `${m.progress}%` : '');
     progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${amount}`;
-    if (Number.isFinite(m.progress)) progBar.style.width = `${m.progress}%`;
+    if (Number.isFinite(m.progress)) {
+      progBar.style.width = `${m.progress}%`;
+      job.title = `${Math.round(m.progress)}%`;
+    }
   } else if (m.phase === 'infer' && m.tiles) {
     progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})… ${m.tile ? `tile ${m.tile} of ${m.tiles}` : 'whole image'}`;
     progBar.style.width = `${Math.round((100 * m.tile) / m.tiles)}%`;
+    job.title = `${Math.round((100 * m.tile) / m.tiles)}%`;
   } else if (m.phase === 'infer') {
     progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})…`;
     progBar.style.width = '100%';
+    job.title = job.op === 'depth' ? 'Analyzing…' : 'Working…';
   }
+  awayTitle(job.title);
 }
 
 function onWorkerMessage(ev) {
@@ -930,14 +989,14 @@ function onWorkerMessage(ev) {
   } else if (m.type === 'confirm-download') {
     askDownload(m, ev.target);
   } else if (m.type === 'image-done') {
-    job = null;
-    hideDownloadAsk();
+    clearJob();
+    awayTitle('✓ Photo ready');
     setPhotoPixels(m.rgba, m.w, m.h);
     crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
     setStage('crop');
   } else if (m.type === 'done') {
-    job = null;
-    hideDownloadAsk();
+    clearJob();
+    awayTitle('✓ Height map ready');
     raw = m.data; origRaw = new Float32Array(m.data);
     mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
     undoStack.length = 0;
@@ -987,7 +1046,8 @@ async function runImageOp(op) {
 
   abandonJob();
   const id = ++jobSeq;
-  job = { id, op };
+  const tiled = op === 'depth' && !isMobile && hiDetailEl.checked;
+  job = { id, op, args: { model, mobile: isMobile, tiled }, title: op === 'depth' ? 'Analyzing…' : 'Working…', input: null, away: false, restarted: false, restartOnReturn: false };
   setStatus('');
   progMsg.textContent = 'Starting…';
   progBar.style.width = '0%';
@@ -1000,8 +1060,12 @@ async function runImageOp(op) {
     return;
   }
   if (!job || job.id !== id) { cropped.close(); return; }
-  const tiled = op === 'depth' && !isMobile && hiDetailEl.checked;
-  getWorker().postMessage({ id, op, bitmap: cropped, model, mobile: isMobile, tiled }, [cropped]);
+  if (op === 'depth') {
+    job.input = cropped; // kept until the job ends, to start again after the phone stopped it (see restartJob)
+    postJob(job);
+    return;
+  }
+  getWorker().postMessage({ id, op, bitmap: cropped, ...job.args }, [cropped]);
 }
 
 $('btn-rmbg').addEventListener('click', () => runImageOp('remove-bg'));
