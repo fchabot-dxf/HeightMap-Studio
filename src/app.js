@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
@@ -67,7 +67,7 @@ let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let depthStale = false; // the photo was rotated or flipped after its depth map was made
-let brushMode = 'off', painting = false, lastPaintPt = null, drag = null;
+let brushMode = 'off', stroke = null, drag = null; // stroke: the brush stroke in progress (pointer down to up), else null
 const undoStack = [], redoStack = [];
 const photoUndoStack = [], photoRedoStack = [];
 let threeState = null;
@@ -809,25 +809,14 @@ const paintStrokeTo = (ev) => {
   const W = isCrop ? photoW : srcW, H = isCrop ? photoH : srcH;
   const p = normPt(ev), cx = p.x * W, cy = p.y * H;
   const radius = Math.max(2, (Number(brushEl.value) || 12) * (W / 320));
-  const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100 };
+  const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke };
   if (isPrev && (brushMode === 'erase' || brushMode === 'restore') && !mask) {
     mask = new Uint8Array(srcW * srcH).fill(1);
     if (!origMask) origMask = new Uint8Array(mask);
   }
-  const dab = (x, y) => (isCrop
+  brushStrokeTo(stroke, cx, cy, radius, (x, y) => (isCrop
     ? applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, x, y, opts)
-    : applyBrushDab(raw, mask, srcW, srcH, x, y, opts));
-  if (!lastPaintPt) {
-    dab(cx, cy);
-  } else {
-    const dist = Math.hypot(cx - lastPaintPt.x, cy - lastPaintPt.y);
-    const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.3)));
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      dab(lastPaintPt.x + (cx - lastPaintPt.x) * t, lastPaintPt.y + (cy - lastPaintPt.y) * t);
-    }
-  }
-  lastPaintPt = { x: cx, y: cy };
+    : applyBrushDab(raw, mask, srcW, srcH, x, y, opts)));
   if (isCrop) photoChanged();
   requestRender();
 };
@@ -907,8 +896,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
   if (stageMode === 'preview' && raw && brushMode !== 'off') {
     canvas2d.setPointerCapture(ev.pointerId);
     pushUndo();
-    painting = true;
-    lastPaintPt = null;
+    stroke = beginBrushStroke();
     paintStrokeTo(ev);
     return;
   }
@@ -925,8 +913,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
   if (brushMode !== 'off') {
     canvas2d.setPointerCapture(ev.pointerId);
     pushUndo();
-    painting = true;
-    lastPaintPt = null;
+    stroke = beginBrushStroke();
     paintStrokeTo(ev);
     return;
   }
@@ -941,7 +928,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
 });
 
 canvas2d.addEventListener('pointermove', (ev) => {
-  if ((stageMode === 'crop' || stageMode === 'preview') && painting) { paintStrokeTo(ev); return; }
+  if ((stageMode === 'crop' || stageMode === 'preview') && stroke) { paintStrokeTo(ev); return; }
   if (!drag || stageMode !== 'crop') return;
   const p = normPt(ev), minS = 0.08, o = drag.orig;
   if (drag.kind === 'move') {
@@ -957,8 +944,8 @@ canvas2d.addEventListener('pointermove', (ev) => {
   requestRender();
 });
 
-canvas2d.addEventListener('pointerup', () => { drag = null; painting = false; lastPaintPt = null; });
-canvas2d.addEventListener('pointercancel', () => { drag = null; painting = false; lastPaintPt = null; });
+canvas2d.addEventListener('pointerup', () => { drag = null; stroke = null; });
+canvas2d.addEventListener('pointercancel', () => { drag = null; stroke = null; });
 
 function downloadBlob(blob, name) {
   const url = URL.createObjectURL(blob);

@@ -293,11 +293,77 @@ function brushWeight(dx, dy, rad, hard) {
   return s * s;
 }
 
+/** Raise / Lower (Paint / Burn) move by at most this fraction of the full range per stroke, times the opacity. */
+export const BRUSH_STROKE_FRACTION = 0.5;
+
+/**
+ * One brush stroke (pointer down to up). Holds the dab spacing along the pointer path for every brush, and for Raise / Lower
+ * (Paint / Burn) the values at stroke start plus the strongest weight each pixel got in this stroke, so one stroke moves a
+ * pixel by `opacity * BRUSH_STROKE_FRACTION * weight` from where it started: the same everywhere the brush fully covered,
+ * however slowly or often the pointer passed. The start values are taken at the stroke's first Raise / Lower dab, before it
+ * changes anything (again if that array is replaced mid-stroke); other brushes keep none.
+ */
+export function beginBrushStroke() {
+  return { of: null, start: null, weight: null, last: null, carry: 0 };
+}
+
+/** Move the stroke to (x, y): `dab(px, py)` at the first point, then every 0.3 * radius of travel along the path. */
+export function brushStrokeTo(stroke, x, y, radius, dab) {
+  const step = Math.max(1, radius * 0.3);
+  if (!stroke.last) {
+    dab(x, y);
+    stroke.carry = 0;
+  } else {
+    const { x: lx, y: ly } = stroke.last;
+    const dist = Math.hypot(x - lx, y - ly);
+    let d = step - stroke.carry; // travel along this segment to the next dab
+    for (; d <= dist; d += step) dab(lx + ((x - lx) * d) / dist, ly + ((y - ly) * d) / dist);
+    stroke.carry = dist - (d - step); // travel since the last dab
+  }
+  stroke.last = { x, y };
+}
+
+/**
+ * Raise (`dir` = 1) or lower (`dir` = -1) inside one dab, from the stroke's start values. `values` holds `stride` numbers
+ * per pixel; the first `channels` of them move, within 0..`range`. `mask` (depth Raise only) is set where the dab is strong.
+ */
+function strokeDab(stroke, values, W, H, cx, cy, { radius, hardness, opacity }, dir, stride, channels, range, mask) {
+  const rad = Math.max(1, Number(radius) || 10);
+  const hard = Math.max(0, Math.min(1, Number(hardness) ?? 0.7));
+  const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.5));
+  const amount = dir * op * BRUSH_STROKE_FRACTION * range;
+  if (stroke.of !== values) { // first Raise / Lower dab of the stroke, or the array was replaced (a new analysis) mid-stroke
+    stroke.of = values;
+    stroke.start = values.slice();
+    stroke.weight = new Float32Array(W * H);
+  }
+  const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
+  const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const idx = y * W + x;
+      const w = brushWeight(x - cx, y - cy, rad, hard);
+      if (w <= stroke.weight[idx]) continue;
+      stroke.weight[idx] = w;
+      for (let c = 0; c < channels; c++) {
+        const v = stroke.start[idx * stride + c] + amount * w;
+        values[idx * stride + c] = v < 0 ? 0 : v > range ? range : v;
+      }
+      if (mask && dir > 0 && w * op > 0.15) mask[idx] = 1;
+    }
+  }
+}
+
 /**
  * Apply a single circular brush dab to `raw` (Float32Array [0..1]) and/or `mask` (Uint8Array 0|1) in-place.
- * `mode`: 'paint' (raise toward 1), 'burn' (lower toward 0), 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1).
+ * `mode`: 'paint' (raise) and 'burn' (lower) move by opacity * BRUSH_STROKE_FRACTION from the `stroke` start values
+ * (no `stroke`: this dab is a stroke of its own); 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1).
  */
-export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius = 10, hardness = 0.7, opacity = 0.5 } = {}) {
+export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius = 10, hardness = 0.7, opacity = 0.5, stroke = null } = {}) {
+  if (mode === 'paint' || mode === 'burn') {
+    strokeDab(stroke || beginBrushStroke(), raw, W, H, cx, cy, { radius, hardness, opacity }, mode === 'burn' ? -1 : 1, 1, 1, 1, mask);
+    return;
+  }
   const rad = Math.max(1, Number(radius) || 10);
   const hard = Math.max(0, Math.min(1, Number(hardness) ?? 0.7));
   const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.5));
@@ -345,25 +411,18 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
     }
     return;
   }
-
-  const target = mode === 'burn' ? 0 : 1;
-  for (let y = y0; y <= y1; y++) {
-    const dy = y - cy;
-    for (let x = x0; x <= x1; x++) {
-      const w = brushWeight(x - cx, dy, rad, hard) * op;
-      if (w <= 0) continue;
-      const idx = y * W + x;
-      raw[idx] = raw[idx] * (1 - w) + target * w;
-      if (mask && mode === 'paint' && w > 0.15) mask[idx] = 1;
-    }
-  }
 }
 
 /**
  * Apply a circular brush dab onto an RGBA Uint8ClampedArray photo (`origRgba` optional for 'restore').
- * `mode`: 'paint' (dodge/brighten), 'burn' (darken), 'blur', 'erase' (alpha -> 0), 'restore' (restore origRgba + alpha 255).
+ * `mode`: 'paint' (brighten) and 'burn' (darken) move RGB by opacity * BRUSH_STROKE_FRACTION * 255 from the `stroke` start
+ * values (no `stroke`: this dab is a stroke of its own); 'blur', 'erase' (alpha -> 0), 'restore' (restore origRgba + alpha 255).
  */
-export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint', radius = 12, hardness = 0.7, opacity = 0.4 } = {}) {
+export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint', radius = 12, hardness = 0.7, opacity = 0.4, stroke = null } = {}) {
+  if (mode === 'paint' || mode === 'burn') {
+    strokeDab(stroke || beginBrushStroke(), rgba, W, H, cx, cy, { radius, hardness, opacity }, mode === 'burn' ? -1 : 1, 4, 3, 255, null);
+    return;
+  }
   const rad = Math.max(1, Number(radius) || 12);
   const hard = Math.max(0, Math.min(1, Number(hardness) ?? 0.7));
   const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.4));
@@ -421,11 +480,6 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
         } else {
           rgba[p + 3] = Math.round(rgba[p + 3] * (1 - w) + 255 * w);
         }
-      } else {
-        const tgt = mode === 'burn' ? 0 : 255;
-        rgba[p] = Math.round(rgba[p] * (1 - w) + tgt * w);
-        rgba[p + 1] = Math.round(rgba[p + 1] * (1 - w) + tgt * w);
-        rgba[p + 2] = Math.round(rgba[p + 2] * (1 - w) + tgt * w);
       }
     }
   }

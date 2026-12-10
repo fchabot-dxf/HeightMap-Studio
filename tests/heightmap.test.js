@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -264,7 +264,7 @@ const bMask = new Uint8Array(20 * 20).fill(1);
 applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'paint', radius: 4, hardness: 1, opacity: 0.5 });
 ok(Math.abs(bRaw[10 * 20 + 10] - 0.75) < 1e-6, 'paint raises center by 50% opacity toward 1');
 applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'burn', radius: 4, hardness: 1, opacity: 0.5 });
-ok(bRaw[10 * 20 + 10] < 0.5, 'burn lowers height toward 0');
+ok(Math.abs(bRaw[10 * 20 + 10] - 0.5) < 1e-6, 'burn lowers center by 50% opacity x 0.5 of the range (0.75 -> 0.5)');
 bRaw.fill(0);
 bRaw[10 * 20 + 10] = 1;
 applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'blur', radius: 4, hardness: 0.5, opacity: 1 });
@@ -273,6 +273,50 @@ applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'erase', radius: 3 });
 ok(bMask[10 * 20 + 10] === 0, 'erase sets mask to 0');
 applyBrushDab(bRaw, bMask, 20, 20, 10, 10, { mode: 'restore', radius: 3 });
 ok(bMask[10 * 20 + 10] === 1, 'restore sets mask back to 1');
+
+// Burn / Raise strokes (HM-B2 part B): a stroke moves every fully covered pixel by the same amount from where it started,
+// whatever the pointer speed, however often it passes; a new stroke adds again.
+{
+  const SW = 120, SH = 40, ramp = new Float32Array(SW * SH);
+  for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) ramp[y * SW + x] = 0.3 + 0.6 * (x / (SW - 1));
+  const opts = { mode: 'burn', radius: 6, hardness: 1, opacity: 0.4 };
+  // pts: pointer positions along the stroke, as pointermove events deliver them.
+  const strokeOver = (pts, base = ramp, o = opts) => {
+    const r = new Float32Array(base), stroke = beginBrushStroke();
+    for (const [x, y] of pts) brushStrokeTo(stroke, x, y, o.radius, (px, py) => applyBrushDab(r, null, SW, SH, px, py, { ...o, stroke }));
+    return r;
+  };
+  const line = (x0, x1, step) => { const p = []; for (let x = x0; step > 0 ? x <= x1 : x >= x1; x += step) p.push([x, 20]); return p; };
+  // At the app's default hardness (0.7) the brush edge is continuous; at hardness 1 a pixel exactly one radius away
+  // flips on float rounding of the dab position, which is not a speed effect.
+  const soft = { ...opts, hardness: 0.7 };
+  const fastSoft = strokeOver(line(10, 110, 25), ramp, soft), slowSoft = strokeOver(line(10, 110, 0.5), ramp, soft);
+  let maxDiff = 0;
+  for (let i = 0; i < fastSoft.length; i++) maxDiff = Math.max(maxDiff, Math.abs(fastSoft[i] - slowSoft[i]));
+  ok(maxDiff <= 0.01, `a slow stroke (0.5 px moves) and a fast one (25 px moves) over the same path match (max diff ${maxDiff.toFixed(4)} of the 0..1 range)`);
+  const fast = strokeOver(line(10, 110, 25)), slow = strokeOver(line(10, 110, 0.5));
+  const want = opts.opacity * BRUSH_STROKE_FRACTION;
+  let worst = 0, covered = 0;
+  for (let y = 18; y <= 22; y++) for (let x = 12; x <= 108; x++) { covered++; worst = Math.max(worst, Math.abs((ramp[y * SW + x] - slow[y * SW + x]) - want)); }
+  ok(worst < 1e-6, `one Burn stroke over a ramp lowers all ${covered} fully covered pixels by the same ${want} (worst error ${worst.toExponential(1)})`);
+  const back = strokeOver([...line(10, 110, 0.5), ...line(110, 10, -0.5), ...line(10, 110, 3), ...Array.from({ length: 200 }, (_, i) => [60 + (i % 2), 20])]);
+  // The extra passes can reach a pixel or two past the first pass's edge; what they must not do is go deeper.
+  let passDiff = 0, deepest = 0, full = 0;
+  for (let i = 0; i < back.length; i++) {
+    deepest = Math.max(deepest, ramp[i] - back[i]);
+    if (Math.abs((ramp[i] - slow[i]) - want) < 1e-6) { full++; passDiff = Math.max(passDiff, Math.abs(back[i] - slow[i])); }
+  }
+  ok(deepest <= want + 1e-6 && passDiff < 1e-6, `more passes and resting with jitter in the same stroke change nothing: ${full} fully lowered pixels unchanged (max diff ${passDiff}), nothing lowered past ${want} (deepest ${deepest.toFixed(6)})`);
+  const twice = strokeOver(line(10, 110, 5), fast);
+  ok(Math.abs((ramp[20 * SW + 60] - twice[20 * SW + 60]) - 2 * want) < 1e-6, 'a second stroke lowers again');
+  const rgba = new Uint8ClampedArray(SW * SH * 4);
+  for (let i = 0; i < SW * SH; i++) { const v = Math.round(ramp[i] * 255); rgba.set([v, v, v, 200], i * 4); }
+  const photo = new Uint8ClampedArray(rgba), pStroke = beginBrushStroke();
+  for (const [x, y] of line(10, 110, 0.5)) brushStrokeTo(pStroke, x, y, 6, (px, py) => applyPhotoBrushDab(photo, null, SW, SH, px, py, { ...opts, stroke: pStroke }));
+  let pWorst = 0;
+  for (let y = 18; y <= 22; y++) for (let x = 12; x <= 108; x++) { const p = (y * SW + x) * 4; pWorst = Math.max(pWorst, Math.abs(rgba[p] - photo[p] - want * 255), Math.abs(photo[p + 3] - 200)); }
+  ok(pWorst <= 0.5, `photo Burn stroke darkens every fully covered pixel by the same ${want * 255} (worst error ${pWorst}), alpha kept`);
+}
 
 // Pre-analysis photo brushes
 const pRgba = new Uint8ClampedArray(20 * 20 * 4).fill(120);
