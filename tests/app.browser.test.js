@@ -187,6 +187,19 @@ async function main() {
         },
       };
     })();
+    // Slow storage: when __slowOpen is set, the next indexedDB.open hands its database over that many ms late (a busy
+    // phone), so a save started first can finish after one started later.
+    window.__slowOpen = 0;
+    const realOpen = indexedDB.open.bind(indexedDB);
+    indexedDB.open = (...a) => {
+      const req = realOpen(...a), ms = window.__slowOpen;
+      if (!ms) return req;
+      window.__slowOpen = 0;
+      let handler = null;
+      Object.defineProperty(req, 'onsuccess', { configurable: true, get: () => handler, set: (fn) => { handler = fn; } });
+      req.addEventListener('success', (e) => window.setTimeout(() => handler && handler.call(req, e), ms));
+      return req;
+    };
     // Counters: redraws of the 2D view, PNG/JPEG encodes, camera requests (the fake camera comes from browser flags).
     window.__count = { draw2d: 0, toBlob: 0 };
     const drawImage = CanvasRenderingContext2D.prototype.drawImage;
@@ -1123,6 +1136,19 @@ async function main() {
     await reopen();
     await sleep(500);
     eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'after Cancel: no restart');
+  });
+
+  await test('C3 Cancel while the first save is still being written: the record ends cleared (saves in order)', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await sleep(1500); // the photo's autosave is written
+    await ev(`document.getElementById('in-model').value = 'small'; window.__slowOpen = 800; __t.click('btn-analyze')`);
+    await waitFor(`window.__slowOpen === 0`, 'the pending save has started (and is slow)');
+    await ev(`__t.click('btn-cancel-job')`); // its own save starts now, while the first is still being written
+    await sleep(1500);
+    eq(await pendingSaved(), 'null', 'record cleared after both saves');
+    await reopen();
+    await sleep(500);
+    eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'no restart on the next start');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

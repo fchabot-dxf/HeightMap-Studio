@@ -1725,11 +1725,16 @@ async function restoreProject(rec) {
   if (rec.pendingAnalysis && photoRgba) resumeAnalysis(rec.pendingAnalysis);
 }
 
+// Autosaves run one after another on ONE chain: each starts when the previous one is stored and records the state at its
+// own turn, so a later save (e.g. a Cancel clearing pendingAnalysis) can never be overwritten by an earlier one.
+let autosaveChain = Promise.resolve();
 function autosaveNow() {
   clearTimeout(autosaveTimer);
-  if (!photoRgba && !raw) return Promise.resolve();
-  return serializeProject('__autosave__', fileName).then((rec) => saveProject(rec))
-    .catch((err) => setStatus(`Autosave failed: ${errText(err)}`));
+  autosaveChain = autosaveChain.then(() => {
+    if (!photoRgba && !raw) return null;
+    return serializeProject('__autosave__', fileName).then((rec) => saveProject(rec));
+  }).catch((err) => setStatus(`Autosave failed: ${errText(err)}`));
+  return autosaveChain;
 }
 function scheduleAutosave() {
   if (!photoRgba && !raw) return;
