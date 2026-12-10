@@ -208,6 +208,13 @@ function reliefOptions(maxSide) {
   };
 }
 
+/** Where the current depth map came from: 'ai' (relative nearness from the AI), 'texture' or 'photometric'. */
+let depthKind = 'ai';
+/** Every new depth map comes through here (AI result, Texture Relief, Photometric build). */
+function depthArrived(kind) {
+  depthKind = kind;
+}
+
 /** Rotate X / Rotate Y in degrees: part of the depth state (undo, project), shown on the sliders and their number fields. */
 let rot = { x: 0, y: 0 };
 function setRot(next) {
@@ -722,6 +729,7 @@ function onWorkerMessage(ev) {
     depthStale = false;
     if (m.hasAlpha) cutEl.value = '0';
     if (m.filled) setStatus(`${m.filled} depth pixels came back empty (NaN) from the model; they were filled from their neighbours.`);
+    depthArrived('ai');
     setStage('preview');
   } else if (m.type === 'error') {
     endJob(m.declined ? `${m.message} Pick another model, or reload the page to be asked again.` : `AI step failed: ${m.message}`);
@@ -755,6 +763,7 @@ async function runImageOp(op) {
     depthStale = false;
     if (res.hasAlpha) cutEl.value = '0';
     badgeEl.textContent = 'Texture Relief · Instant';
+    depthArrived('texture');
     setStage('preview');
     return;
   }
@@ -1197,6 +1206,7 @@ psBuildBtn.addEventListener('click', () => {
   srcOriginLabel = `4 shots · ${srcW}×${srcH}`;
   badgeEl.textContent = 'Photometric · 4-Light';
   psModal.hidden = true;
+  depthArrived('photometric');
   setStage('preview');
 });
 

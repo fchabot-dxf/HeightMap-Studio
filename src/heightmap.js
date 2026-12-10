@@ -226,8 +226,9 @@ function keptTriangles(data, W, H, { zeroEmpty, holes, joinCorners }) {
  * A relief that is 0 everywhere with 0 cut out gives an empty mesh (`tris.length === 0`).
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
-export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0 } = {}) {
-  const { W, H, data, top } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide, rotX, rotY, widthMm, depthMm });
+export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
+  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, maxSide = MAX_GRID_SIDE } = opts;
+  const { W, H, data, top } = processDepthGrid(raw, srcW, srcH, { ...opts, maxSide }); // every relief option, as reliefOptions gave it
   const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
   const isSolid = solid !== false;
   const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0;
@@ -644,25 +645,11 @@ export function stepBlockReason(opts = {}) {
  * - `solid = false`: `MANIFOLD_SURFACE_SHAPE_REPRESENTATION` (`OPEN_SHELL`) with the NURBS top surface only.
  * Throws with stepBlockReason() for settings STEP cannot represent (a solid at base 0).
  */
-export function heightmapToStep(raw, srcW, srcH, {
-  widthMm = 120,
-  depthMm = 12,
-  baseMm = 0,
-  solid = true,
-  cutoff = 0,
-  contrast = 1,
-  sink = 0,
-  smooth = 0,
-  invert = false,
-  mask = null,
-  maxSide = 64,
-  label = 'HeightMapRelief',
-  rotX = 0,
-  rotY = 0,
-} = {}) {
+export function heightmapToStep(raw, srcW, srcH, opts = {}) {
+  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, maxSide = 64, label = 'HeightMapRelief' } = opts;
   const blocked = stepBlockReason({ solid, baseMm });
   if (blocked) throw new Error(blocked);
-  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)), rotX, rotY, widthMm, depthMm });
+  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { ...opts, maxSide: Math.max(4, Math.min(96, maxSide)) }); // every relief option
   const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
   const isSolid = solid !== false;
   const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0; // > 0 for a solid (checked above): walls never have zero height
