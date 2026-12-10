@@ -10,8 +10,10 @@ const $ = (id) => document.getElementById(id);
 // iPadOS Safari reports a Mac user agent, so a touch-screen "Mac" is an iPad.
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const maxPxPerMm = isMobile ? 4.5 : 5.0;
-const maxCap = isMobile ? 480 : 800;
+// Relief grid limits: the same on phones as on a PC (a larger grid is slower to show and export; the Resolution label shows
+// the grid size it gives).
+const maxPxPerMm = 5.0;
+const maxCap = 800;
 // A loaded photo is downscaled once to this long side. The largest consumer of photo pixels is the Remove BG model
 // input (1024 px on PC, 768 on phones, depth-worker.js); depth takes 518-700, Texture Relief 640, the export grid is
 // built from the depth map (<= 800). 2048 = 2x that largest input, so a crop down to half the frame still feeds it in full.
@@ -87,18 +89,18 @@ function cropPx() {
   return { sx, sy, sw, sh };
 }
 
-// High detail (tiled AI depth, planned by depth-tiles.js): Off / 2x / 3x / 4x. It needs several times the memory: PC
-// only, and only for the AI depth models. The note says what the level costs for this crop, and when the crop is too
-// small for it (the level is never changed behind the user's back).
+// High detail (tiled AI depth, planned by depth-tiles.js): Off / 2x / 3x / 4x, for the AI depth models, on PCs and phones.
+// It needs several times the time and memory. The note says what the level costs for this crop, that a phone is slow at
+// it, and when the crop is too small for it (the level is never changed behind the user's back).
 const hiDetailEl = $('in-hi-detail');
 const hiDetailLevel = () => HI_DETAIL_LEVELS[Number(hiDetailEl.value)] || 0;
 function syncHiDetail() {
   const ai = !['texture', 'photometric'].includes(modelEl.value);
   const level = hiDetailLevel();
   $('val-hi-detail').textContent = level ? `${level}×` : 'Off';
-  $('hi-detail-row').hidden = isMobile || !ai;
+  $('hi-detail-row').hidden = !ai;
   const note = $('hi-detail-note');
-  note.hidden = isMobile || !ai || !level;
+  note.hidden = !ai || !level;
   if (note.hidden) return;
   // The model the worker will use: Auto is Base on a PC with WebGPU, else Small (depth-worker.js).
   const model = modelEl.value === 'auto' ? (!isMobile && navigator.gpu ? 'base' : 'small') : modelEl.value;
@@ -112,6 +114,7 @@ function syncHiDetail() {
     if (long <= (level - 1) * side) lines.push(`This crop is too small for ${level}× to add detail: it has ${long} px, ${level}× needs ${level * side} (it gives the same as ${below}).`);
     else if (long < level * side) lines.push(`This crop is too small for the full ${level}×: it has ${long} px, ${level}× needs ${level * side}, so it runs at ${long} px.`);
   }
+  if (isMobile) lines.push('On a phone this can take several minutes and a lot of memory.');
   note.textContent = lines.join(' ');
 }
 modelEl.addEventListener('change', syncHiDetail);
@@ -1072,7 +1075,7 @@ async function runImageOp(op) {
 
   abandonJob();
   const id = ++jobSeq;
-  const detail = op === 'depth' && !isMobile ? hiDetailLevel() : 0;
+  const detail = op === 'depth' ? hiDetailLevel() : 0;
   job = { id, op, args: { model, mobile: isMobile, detail }, title: op === 'depth' ? 'Analyzing…' : 'Working…', input: null, away: false, restarted: false, restartOnReturn: false };
   setStatus('');
   progMsg.textContent = 'Starting…';

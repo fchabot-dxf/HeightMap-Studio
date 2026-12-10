@@ -626,7 +626,7 @@ async function main() {
   });
 
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
-  await test('11 iPadOS is treated as mobile', async () => {
+  await test('11 iPadOS is treated as mobile; High detail and the 800 px grid cap as on a PC', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');
     const [ua, platform] = await ev('[navigator.userAgent, navigator.platform]');
     try {
@@ -652,7 +652,22 @@ async function main() {
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     eq([job.model, job.mobile, job.detail], ['auto', true, 0], 'job message model/mobile/detail');
-    eq(await ev(`__t.shown('in-hi-detail')`), false, 'High detail is not offered on a phone or tablet');
+    await ev(`__t.click('btn-cancel-job')`);
+    await waitFor(`__t.shown('crop-group')`, 'back on the photo');
+    // High detail on a phone / tablet: offered (Off by default), sent, and the note says it is slow there.
+    eq([await ev(`__t.shown('in-hi-detail')`), await ev(`document.getElementById('in-hi-detail').value`)], [true, '0'], 'High detail offered, Off');
+    await ev(`__t.setSlider('in-hi-detail', 1); __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'High detail job posted');
+    const hi = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    eq([hi.mobile, hi.detail], [true, 2], 'phone job: 2x');
+    if (!/On a phone this can take several minutes and a lot of memory[.]/.test(await ev(`document.getElementById('hi-detail-note').textContent`))) throw new Error('no phone line in the High detail note');
+    // Grid limits as on a PC: 5 px/mm, cap 800 (was 4.5 and 480 on phones).
+    await ev(`__fake.workers[${hi.worker}].emit({ id: ${hi.id}, type: 'done', W: 1000, H: 750, data: Float32Array.from({ length: 750000 }, (_, k) => (k % 1000) / 999), mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    eq(await ev(`document.getElementById('in-res').max`), '5', 'Resolution up to 5 px/mm');
+    await ev(`(() => { const w = document.getElementById('in-width'); w.value = '200'; w.dispatchEvent(new Event('input', { bubbles: true })); w.dispatchEvent(new Event('change', { bubbles: true })); })(); __t.setSlider('in-res', 5)`);
+    await frame();
+    eq(await ev(`document.getElementById('val-res').textContent`), '5.0 px/mm · 800×600', '200 mm at 5 px/mm: the grid is capped at 800');
   }
 
   // HM-B2: base 0 = zero is nothing. Holes shows on and greyed with a hint, STEP says why it can't, an all-0 relief
