@@ -1064,6 +1064,68 @@ async function main() {
     eq([await dead(d), await ev(`__fake.posted.filter((m) => m.op === 'depth').length`), await ev(`__t.shown('status-line')`)], [true, 4, false], 'freed on return, nothing restarted, no message');
   });
 
+  // An analysis cut off by closing / reloading the page runs again by itself on the next start, once.
+  const pendingSaved = () => ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(g.result ? JSON.stringify(g.result.pendingAnalysis || null) : 'no record'); r.result.close(); }; }; })`);
+  const reopen = async () => { // the same storage: as a reload, a tab closed and opened again, or a discarded tab
+    await S('Page.navigate', { url: `${base}/index.html` });
+    await waitFor(`document.readyState === 'complete' && !!document.getElementById('btn-rotate')`, 'page load');
+  };
+  const depthPosts = () => ev(`__fake.posted.filter((m) => m.op === 'depth')`);
+
+  await test('C1 page closed during an analysis: started again once on the next start; a second cut-off is not', async () => {
+    await loadPhoto(400, 300, 'quad');
+    await dragNorm([0.01, 0.01], [0.6, 0.6]); // the white quarter
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })(); __t.setSlider('in-hi-detail', 1); __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const first = (await depthPosts()).at(-1);
+    const saved = JSON.parse(await pendingSaved());
+    eq([saved.model, saved.level, saved.restarts, saved.crop.x0 > 0.55], ['small', 2, 0, true], 'pending analysis stored before the job was sent');
+    await reopen(); // the fake worker still holds its reply: the job never finished
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job sent again on the next start');
+    await sleep(500);
+    const again = await depthPosts();
+    eq(again.length, 1, 'sent once');
+    eq([again[0].model, again[0].detail, again[0].bitmapSize, again[0].bitmapPx], [first.model, first.detail, first.bitmapSize, first.bitmapPx], 'same model, level and crop');
+    eq(await ev(`document.getElementById('status-msg').textContent`), "The last analysis didn't finish; it started again.", 'status line');
+    eq(JSON.parse(await pendingSaved()).restarts, 1, 'the restart is counted in the record');
+    await reopen(); // cut off again
+    await waitFor(`__t.shown('status-line') && /stopped twice/.test(document.getElementById('status-msg').textContent)`, 'stopped-twice message');
+    eq(await ev(`document.getElementById('status-msg').textContent`), 'The last analysis stopped twice before finishing. Try a lower High detail or a smaller model.', 'message');
+    await sleep(500);
+    eq([(await depthPosts()).length, await ev(`__t.shown('crop-group')`)], [0, true], 'no third start; the photo is back');
+    for (let i = 0; i < 40 && (await pendingSaved()) !== 'null'; i++) await sleep(50);
+    eq(await pendingSaved(), 'null', 'record cleared');
+    await reopen();
+    await sleep(500);
+    eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'nothing on the start after that');
+  });
+
+  await test('C2 done and Cancel clear the pending analysis (no restart on the next start)', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    let j = (await depthPosts()).at(-1);
+    for (let i = 0; i < 40 && (await pendingSaved()) === 'null'; i++) await sleep(50);
+    await ev(`__fake.workers[${j.worker}].emit({ id: ${j.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
+    for (let i = 0; i < 40 && (await pendingSaved()) !== 'null'; i++) await sleep(50);
+    eq(await pendingSaved(), 'null', 'done clears it');
+    await reopen();
+    await waitFor(`__t.shown('edit-group')`, 'the height map is back');
+    await sleep(400);
+    eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'after done: no restart');
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job 2 posted');
+    for (let i = 0; i < 40 && (await pendingSaved()) === 'null'; i++) await sleep(50);
+    eq(JSON.parse(await pendingSaved()).restarts, 0, 'pending while it runs');
+    await ev(`__t.click('btn-cancel-job')`);
+    for (let i = 0; i < 40 && (await pendingSaved()) !== 'null'; i++) await sleep(50);
+    eq(await pendingSaved(), 'null', 'Cancel clears it');
+    await reopen();
+    await sleep(500);
+    eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'after Cancel: no restart');
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);

@@ -907,6 +907,35 @@ function clearJob() {
   if (job && job.input) job.input.close();
   job = null;
   hideDownloadAsk();
+  setPendingAnalysis(null);
+}
+
+// An AI depth job in progress is kept in the autosave record as `pendingAnalysis` { model, level, crop, startedAt,
+// restarts }, saved at once (with the photo), and cleared (saved at once) when the job ends in any way. If the page is
+// closed, reloaded or discarded first, the next start runs it again by itself, once: a second unfinished run (a phone
+// that kills the tab for memory, say) is not started a third time.
+let pendingAnalysis = null;
+/**
+ * Sets or clears the pending analysis and saves the autosave record right after the current handler (so a result it
+ * applies after clearing, e.g. the new height map, is in the record); resolves when it is stored.
+ */
+function setPendingAnalysis(p) {
+  if (!p && !pendingAnalysis) return Promise.resolve();
+  pendingAnalysis = p;
+  return Promise.resolve().then(autosaveNow);
+}
+function resumeAnalysis(p) {
+  if (p.restarts >= 1) {
+    autosaveNow(); // the restored record still holds it; pendingAnalysis is null here
+    setStatus('The last analysis stopped twice before finishing. Try a lower High detail or a smaller model.');
+    return;
+  }
+  crop = { ...p.crop };
+  modelEl.value = modelEl.querySelector(`option[value="${p.model}"]`) ? p.model : 'auto';
+  hiDetailEl.value = String(Math.max(0, HI_DETAIL_LEVELS.indexOf(p.level)));
+  syncHiDetail();
+  runImageOp('depth', p.restarts + 1);
+  setStatus("The last analysis didn't finish; it started again.");
 }
 /** A newer action (new photo, project load, Cancel) replaces the running job: stop it and start a new job number. */
 function abandonJob() {
@@ -1062,7 +1091,7 @@ function onWorkerMessage(ev) {
   }
 }
 
-async function runImageOp(op) {
+async function runImageOp(op, restarts = 0) {
   if (!photoRgba) return;
   const model = modelEl.value;
   const { sx, sy, sw, sh } = cropPx();
@@ -1110,6 +1139,9 @@ async function runImageOp(op) {
   if (!job || job.id !== id) { cropped.close(); return; }
   if (op === 'depth') {
     job.input = cropped; // kept until the job ends, to start again after the phone stopped it (see restartJob)
+    // Stored before the worker starts, so a page closed during the run finds it (and a restart's count) on the next start.
+    await setPendingAnalysis({ model, level: detail, crop: { ...crop }, startedAt: Date.now(), restarts });
+    if (!job || job.id !== id) return;
     postJob(job);
     return;
   }
@@ -1624,6 +1656,7 @@ async function serializeProject(id, name) {
     origMask: origMask ? new Uint8Array(origMask) : null,
     guide: depthGuide ? new Uint8Array(depthGuide) : null,
     depthStale,
+    pendingAnalysis: id === '__autosave__' ? pendingAnalysis : null, // named projects never restart an analysis
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
       res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, midtones: midEl.value, realism: realismEl.value, depthKind, edgeKeep: edgeEl.value, detail: detailEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
@@ -1689,15 +1722,19 @@ async function restoreProject(rec) {
   // A model this device does not offer (Large on a phone) falls back to Auto.
   modelEl.value = s.model && modelEl.querySelector(`option[value="${s.model}"]`) ? s.model : 'auto';
   setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));
+  if (rec.pendingAnalysis && photoRgba) resumeAnalysis(rec.pendingAnalysis);
 }
 
+function autosaveNow() {
+  clearTimeout(autosaveTimer);
+  if (!photoRgba && !raw) return Promise.resolve();
+  return serializeProject('__autosave__', fileName).then((rec) => saveProject(rec))
+    .catch((err) => setStatus(`Autosave failed: ${errText(err)}`));
+}
 function scheduleAutosave() {
   if (!photoRgba && !raw) return;
   clearTimeout(autosaveTimer);
-  autosaveTimer = setTimeout(() => {
-    serializeProject('__autosave__', fileName).then((rec) => saveProject(rec))
-      .catch((err) => setStatus(`Autosave failed: ${errText(err)}`));
-  }, 1000);
+  autosaveTimer = setTimeout(autosaveNow, 1000);
 }
 
 for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl]) {
