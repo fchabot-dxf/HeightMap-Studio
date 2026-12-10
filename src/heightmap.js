@@ -4,6 +4,12 @@ const MIN_GRID_SIDE = 96;
 const MAX_GRID_SIDE = 320;
 export const DEFAULT_PX_PER_MM = 3;
 
+/** The relief's real size in mm: `wMm` = Width, `hMm` from the picture's aspect, `zMm` = Depth Z (relief height 1). */
+export function reliefSizeMm(srcW, srcH, { widthMm = 120, depthMm = 12 } = {}) {
+  const wMm = Math.max(1, Number(widthMm) || 120);
+  return { wMm, hMm: wMm * (srcH / srcW), zMm: Math.max(0.5, Number(depthMm) || 12) };
+}
+
 /** Compute target longest grid side in pixels from physical `widthMm` and desired `pxPerMm` (clamped to [96, maxCap]). */
 export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_MM, maxCap = MAX_GRID_SIDE) {
   const wMm = Math.max(1, Number(widthMm) || 120);
@@ -12,13 +18,19 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
   return Math.max(MIN_GRID_SIDE, Math.min(Math.max(MIN_GRID_SIDE, maxCap), target));
 }
 
-/** Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales), contrast [1..3], sink [0..0.95] (cuts from bottom without rescaling), and separable box blur `smooth` (0..4). */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
+/**
+ * Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales),
+ * contrast [1..3], sink [0..0.95] (cuts from bottom without rescaling), and separable box blur `smooth` (0..4).
+ * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
+ * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
+ * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
+ */
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
   let grid = new Float32Array(W * H);
-  const outMask = mask ? new Uint8Array(W * H) : null;
+  let outMask = mask ? new Uint8Array(W * H) : null;
   for (let y = 0; y < H; y++) {
     const sy = (y * (srcH - 1)) / (H - 1); // multiply first: a grid point on a source pixel samples it exactly
     const y0 = Math.floor(sy), y1 = Math.min(srcH - 1, y0 + 1), ty = sy - y0;
@@ -75,7 +87,75 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, si
     const afterCut = n <= cut ? 0 : Math.min(1, ((n - cut) / denom) * cGain);
     grid[i] = afterCut <= sk ? 0 : afterCut - sk;
   }
-  return { W, H, data: grid, mask: outMask };
+  let overhang = false;
+  const rx = Number(rotX) || 0, ry = Number(rotY) || 0;
+  if (rx || ry) {
+    const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
+    const turned = rotateHeightField(grid.map((v) => v * zMm), W, H, { wMm, hMm, rotX: rx, rotY: ry, pivotZ: zMm / 2, valid: outMask });
+    overhang = turned.overhang;
+    let lo = Infinity;
+    for (let i = 0; i < grid.length; i++) if (turned.valid[i] && turned.z[i] < lo) lo = turned.z[i];
+    for (let i = 0; i < grid.length; i++) grid[i] = turned.valid[i] ? (turned.z[i] - lo) / zMm : 0;
+    if (outMask || turned.valid.includes(0)) outMask = turned.valid;
+  }
+  let top = 0;
+  for (let i = 0; i < grid.length; i++) if ((!outMask || outMask[i]) && grid[i] > top) top = grid[i];
+  return { W, H, data: grid, mask: outMask, overhang, top };
+}
+
+/**
+ * Turn a height field as a solid. `z` holds heights in mm on a W x H grid spanning `wMm` x `hMm` (row 0 = top of the picture).
+ * `rotX` degrees turns it about the axis along the picture's height (+ raises the right edge), then `rotY` degrees about the
+ * axis across it (+ raises the top edge), each about the middle of the footprint at height `pivotZ` mm (processDepthGrid:
+ * half of Depth Z, the middle of the relief block). Every sample moves to its turned
+ * position (new height plus the horizontal shift the turn gives it) and the turned surface is resampled onto the same grid.
+ * Where it hangs over itself the top-most height is kept and `overhang` is true. `valid` (in: samples that carry a surface,
+ * null = all; out: grid points the turned surface reaches).
+ */
+export function rotateHeightField(z, W, H, { wMm, hMm, rotX = 0, rotY = 0, pivotZ = 0, valid = null } = {}) {
+  let cur = { z, ok: valid ? new Uint8Array(valid) : new Uint8Array(W * H).fill(1), overhang: false }, overhang = false;
+  if (rotX) {
+    cur = turnProfiles(cur.z, cur.ok, H, W, wMm, rotX, pivotZ, (row, k) => row * W + k);
+    overhang = cur.overhang;
+  }
+  if (rotY) {
+    cur = turnProfiles(cur.z, cur.ok, W, H, hMm, rotY, pivotZ, (col, k) => (H - 1 - k) * W + col); // k counts up from the bottom row
+    overhang = overhang || cur.overhang;
+  }
+  return { z: cur.z, valid: cur.ok, overhang };
+}
+
+/** Turn `profiles` straight profiles of `n` samples over `len` mm by `deg` (+ raises the far end) about (len / 2, pivotZ); `at(p, k)` = grid index. */
+function turnProfiles(z, ok, profiles, n, len, deg, pivotZ, at) {
+  const out = new Float32Array(z.length), outOk = new Uint8Array(z.length);
+  const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t), ds = len / (n - 1), mid = len / 2;
+  const px = new Float64Array(n), pz = new Float64Array(n), best = new Float64Array(n);
+  let overhang = false;
+  for (let p = 0; p < profiles; p++) {
+    for (let k = 0; k < n; k++) {
+      const d = k * ds - mid, h = z[at(p, k)] - pivotZ;
+      px[k] = mid + d * c - h * s;
+      pz[k] = pivotZ + d * s + h * c;
+      best[k] = -Infinity;
+    }
+    for (let k = 0; k + 1 < n; k++) {
+      if (!ok[at(p, k)] || !ok[at(p, k + 1)]) continue;
+      const xa = px[k], xb = px[k + 1], za = pz[k], zb = pz[k + 1];
+      if (xb < xa - 1e-6 * ds) overhang = true; // the surface turned back over itself
+      const lo = Math.min(xa, xb), hi = Math.max(xa, xb);
+      const i0 = Math.max(0, Math.ceil(lo / ds - 1e-9)), i1 = Math.min(n - 1, Math.floor(hi / ds + 1e-9));
+      for (let i = i0; i <= i1; i++) {
+        const v = hi - lo > 1e-12 ? za + ((zb - za) * (i * ds - xa)) / (xb - xa) : Math.max(za, zb);
+        if (v > best[i]) best[i] = v;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      if (best[i] === -Infinity) continue;
+      out[at(p, i)] = best[i];
+      outOk[at(p, i)] = 1;
+    }
+  }
+  return { z: out, ok: outOk, overhang };
 }
 
 /**
@@ -146,11 +226,9 @@ function keptTriangles(data, W, H, { zeroEmpty, holes, joinCorners }) {
  * A relief that is 0 everywhere with 0 cut out gives an empty mesh (`tris.length === 0`).
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  */
-export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE } = {}) {
-  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide });
-  const wMm = Math.max(1, Number(widthMm) || 120);
-  const hMm = wMm * (srcH / srcW);
-  const zMm = Math.max(0.5, Number(depthMm) || 12);
+export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0 } = {}) {
+  const { W, H, data, top } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide, rotX, rotY, widthMm, depthMm });
+  const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
   const isSolid = solid !== false;
   const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0;
   const px = (i) => (i / (W - 1)) * wMm;
@@ -256,7 +334,7 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
       if (t1) push(x0, y0, z00, x1, y1, z11, x1, y0, z10);
     }
   }
-  if (!isSolid) return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
+  if (!isSolid) return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + Math.max(1, top) * zMm, W, H, data };
 
   // Wall from grid vertex A to B, material on the left of A->B seen from above, so it faces outward (right).
   eachOutlineEdge((ai, aj, bi, bj) => {
@@ -279,7 +357,7 @@ export function heightmapToMesh(raw, srcW, srcH, { widthMm = 120, depthMm = 12, 
       }
     });
   }
-  return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + zMm, W, H, data };
+  return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + Math.max(1, top) * zMm, W, H, data };
 }
 
 /** Brush falloff at offset (dx, dy): 1 within `hard * rad`, easing as (1 - u^2)^2 to 0 at `rad`, 0 outside. */
@@ -579,13 +657,13 @@ export function heightmapToStep(raw, srcW, srcH, {
   mask = null,
   maxSide = 64,
   label = 'HeightMapRelief',
+  rotX = 0,
+  rotY = 0,
 } = {}) {
   const blocked = stepBlockReason({ solid, baseMm });
   if (blocked) throw new Error(blocked);
-  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)) });
-  const wMm = Math.max(1, Number(widthMm) || 120);
-  const hMm = wMm * (srcH / srcW);
-  const zMm = Math.max(0.5, Number(depthMm) || 12);
+  const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)), rotX, rotY, widthMm, depthMm });
+  const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
   const isSolid = solid !== false;
   const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0; // > 0 for a solid (checked above): walls never have zero height
   const uDeg = Math.min(3, W - 1);

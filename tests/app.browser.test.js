@@ -477,6 +477,54 @@ async function main() {
     eq([(await state()).holes, (await state()).holesDisabled], [true, false], 'base 1: the own Holes choice (on) is kept');
   });
 
+  // HM-C: Rotate X / Rotate Y turn the relief; typed values, undo / redo per change, the overhang note, kept by the project.
+  await test('13 rotate: flattens a lean, undo/redo, overhang note, kept after reload', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    // 60 x 40 depth: rows 0..19 a ramp (0 -> 0.3 left to right); rows 20..39 the same ramp plus a 0.5 block in columns 45..59 (peak 0.8).
+    const depth = `Float32Array.from({ length: 2400 }, (_, k) => { const i = k % 60, j = Math.floor(k / 60); return 0.3 * i / 59 + (j >= 20 && i >= 45 ? 0.5 : 0); })`;
+    await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: ${depth}, mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0)`); await frame();
+    // Relief 0..1 = 0..0.8 of the depth; the ramp rises 0.3 / 0.8 of Depth Z (12 mm) over the 120 mm width.
+    const lean = -(Math.atan((0.375 * 12) / 120) * 180) / Math.PI;
+    const spread = () => ev(`(() => { const v = []; for (let x = 5; x < 55; x++) v.push(__t.px(x, 5)[0]); return Math.max(...v) - Math.min(...v); })()`);
+    const typeRot = async (id, v) => { await ev(`(() => { const n = document.getElementById('${id}'); n.value = '${v}'; n.dispatchEvent(new Event('change', { bubbles: true })); })()`); await frame(); };
+    const rotVals = () => ev(`[document.getElementById('num-rot-x').value, document.getElementById('in-rot-x').value, document.getElementById('num-rot-y').value]`);
+    const leaning = await spread();
+    if (!(leaning > 30)) throw new Error(`the ramp row should lean before rotating (grey spread ${leaning})`);
+    await typeRot('num-rot-x', lean.toFixed(3));
+    const flat = await spread();
+    if (!(flat <= 1)) throw new Error(`Rotate X ${lean.toFixed(3)} deg should flatten the ramp row (grey spread ${flat})`);
+    eq(await ev(`!document.getElementById('rot-note').hidden`), false, 'no overhang note for a small turn');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq([await spread(), (await rotVals())[0]], [leaning, '0'], 'undo: the lean and Rotate X 0 are back');
+    await ev(`__t.click('btn-redo')`); await frame();
+    eq([await spread(), (await rotVals())[0]], [flat, String(Number(lean.toFixed(3)))], 'redo: flat again');
+    await ev(`__t.setSlider('in-rot-y', 3)`); await frame();
+    eq((await rotVals())[2], '3', 'Rotate Y slider');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq((await rotVals()).slice(0, 3), [String(Number(lean.toFixed(3))), '-2', '0'], 'one undo step per slider drag (the slider shows the typed angle on its 0.5 step)');
+    await typeRot('num-rot-x', 45); // the block's left face (71 deg) turned 45 deg hangs over itself
+    eq(await ev(`!document.getElementById('rot-note').hidden`), true, 'overhang note at Rotate X 45');
+    await typeRot('num-rot-x', 60);
+    eq((await rotVals()).slice(0, 2), ['45', '45'], 'typed values are kept within -45..45');
+    await ev(`__t.click('btn-rot-reset')`); await frame();
+    eq([(await rotVals())[0], (await rotVals())[2], await spread(), await ev(`!document.getElementById('rot-note').hidden`)], ['0', '0', leaning, false], 'Reset sets both to 0');
+    await ev(`__t.click('btn-undo')`); await frame();
+    await ev(`__t.click('btn-undo')`); await frame();
+    await ev(`__t.click('btn-undo')`); await frame(); // back past Reset, 60 (kept 45) and 45 to the typed lean
+    eq([(await rotVals())[0], await spread()], [String(Number(lean.toFixed(3))), flat], 'undo walks back to the typed lean');
+    await ev(`document.getElementById('in-rot-x').dispatchEvent(new Event('change', { bubbles: true }))`);
+    await sleep(1600); // autosave (1 s after the change)
+    await S('Page.navigate', { url: `${base}/index.html` }); // same storage: the autosaved project comes back
+    await waitFor(`document.readyState === 'complete' && __t.shown('edit-group')`, 'restored project', 8000);
+    await frame();
+    eq([(await rotVals())[0], await spread()], [String(Number(lean.toFixed(3))), flat], 'the project keeps Rotate X after a reload');
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);

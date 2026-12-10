@@ -38,6 +38,7 @@ const statusEl = $('status-line'), statusMsg = $('status-msg');
 const dlAsk = $('dl-ask'), dlAskMsg = $('dl-ask-msg'), dlYes = $('btn-dl-yes'), dlNo = $('btn-dl-no');
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
+const rotXEl = $('in-rot-x'), rotYEl = $('in-rot-y'), rotXNum = $('num-rot-x'), rotYNum = $('num-rot-y');
 const cutEl = $('in-cut'), contrastEl = $('in-contrast'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const stlModeEl = $('in-stl-mode'), baseEl = $('in-base'), holesEl = $('in-holes');
 const valRes = $('val-res'), valCut = $('val-cut'), valContrast = $('val-contrast'), valSink = $('val-sink'), valSmooth = $('val-smooth');
@@ -200,10 +201,30 @@ function reliefOptions(maxSide) {
     sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
+    rotX: rot.x,
+    rotY: rot.y,
     mask,
     maxSide,
   };
 }
+
+/** Rotate X / Rotate Y in degrees: part of the depth state (undo, project), shown on the sliders and their number fields. */
+let rot = { x: 0, y: 0 };
+function setRot(next) {
+  const clamp = (v) => Math.max(-45, Math.min(45, Number(v) || 0));
+  rot = { x: clamp(next.x), y: clamp(next.y) };
+  rotXEl.value = String(rot.x); rotYEl.value = String(rot.y);
+  rotXNum.value = String(rot.x); rotYNum.value = String(rot.y);
+}
+for (const [axis, range, num] of [['x', rotXEl, rotXNum], ['y', rotYEl, rotYNum]]) {
+  // One undo step per drag or key press: the state before it is pushed when it starts.
+  range.addEventListener('pointerdown', () => pushUndo());
+  range.addEventListener('keydown', (ev) => { if (/^(Arrow|Page|Home|End)/.test(ev.key)) pushUndo(); });
+  range.addEventListener('input', () => { setRot({ ...rot, [axis]: range.value }); requestRender(); });
+  range.addEventListener('change', scheduleAutosave);
+  num.addEventListener('change', () => { pushUndo(); setRot({ ...rot, [axis]: num.value }); renderAll(); scheduleAutosave(); });
+}
+$('btn-rot-reset').addEventListener('click', () => { pushUndo(); setRot({ x: 0, y: 0 }); renderAll(); scheduleAutosave(); });
 
 unitEl.addEventListener('change', () => {
   const prev = unitEl.value === 'in' ? 1 : 25.4;
@@ -357,7 +378,8 @@ function currentProcessed(maxSide = exportGridSide()) {
 
 function render2dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
-  const { W, H, data, mask: outMask } = currentProcessed(640);
+  const { W, H, data, mask: outMask, top } = currentProcessed(640);
+  const gain = 220 / Math.max(1, top); // a rotated relief can rise above Depth Z: keep its top white
   canvas2d.width = W; canvas2d.height = H;
   const ctx = canvas2d.getContext('2d');
   const img = ctx.createImageData(W, H);
@@ -368,7 +390,7 @@ function render2dPreview() {
     } else if (v <= 0) {
       img.data[p] = 12; img.data[p + 1] = 12; img.data[p + 2] = 16; img.data[p + 3] = 255;
     } else {
-      const g = Math.round(35 + v * 220);
+      const g = Math.round(35 + v * gain);
       img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = 255;
     }
   }
@@ -485,6 +507,7 @@ function renderAll() {
   baseEl.disabled = stlModeEl.value !== 'solid';
   syncExportOptions();
   syncUndoButtons();
+  $('rot-note').hidden = !(raw && (rot.x || rot.y) && processDepthGrid(raw, srcW, srcH, reliefOptions(360)).overhang);
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
     if (viewMode === '2d' || viewMode === 'split') render2dPreview();
@@ -787,7 +810,7 @@ function applyPhotoSnapshot(s) {
   setTone(s.tone);
   photoChanged();
 }
-const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null });
+const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null, rot: { ...rot } });
 
 const pushUndo = () => {
   if (stageMode === 'crop' && photoRgba) {
@@ -845,7 +868,7 @@ const doUndo = () => {
   const prev = undoStack.pop();
   if (!prev || !raw) return;
   pushCapped(redoStack, depthSnapshot());
-  raw = prev.raw; mask = prev.mask;
+  raw = prev.raw; mask = prev.mask; setRot(prev.rot);
   renderAll();
 };
 
@@ -863,7 +886,7 @@ const doRedo = () => {
   const next = redoStack.pop();
   if (!next || !raw) return;
   pushCapped(undoStack, depthSnapshot());
-  raw = next.raw; mask = next.mask;
+  raw = next.raw; mask = next.mask; setRot(next.rot);
   renderAll();
 };
 
@@ -973,11 +996,12 @@ $('btn-step').addEventListener('click', () => {
 
 $('btn-png').addEventListener('click', () => {
   if (!raw) return;
-  const { W, H, data } = currentProcessed();
+  const { W, H, data, top } = currentProcessed();
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d'), img = ctx.createImageData(W, H);
+  const full = Math.max(1, top); // white = Depth Z, or the top of a relief rotated above it
   for (let i = 0; i < data.length; i++) {
-    const v = Math.round(Math.max(0, Math.min(1, data[i])) * 255), p = i * 4;
+    const v = Math.round(Math.max(0, Math.min(1, data[i] / full)) * 255), p = i * 4;
     img.data[p] = v; img.data[p + 1] = v; img.data[p + 2] = v; img.data[p + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
@@ -1218,7 +1242,7 @@ async function serializeProject(id, name) {
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
       res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
-      stlMode: stlModeEl.value, holes: holesChoice, model: modelEl.value,
+      stlMode: stlModeEl.value, holes: holesChoice, model: modelEl.value, rotX: rot.x, rotY: rot.y,
     },
   };
 }
@@ -1263,6 +1287,7 @@ async function restoreProject(rec) {
   if (s.stlMode) stlModeEl.value = s.stlMode;
   holesChoice = !!s.holes;
   holesEl.checked = holesChoice;
+  setRot({ x: s.rotX, y: s.rotY });
   // A model this device does not offer (Large on a phone) falls back to Auto.
   modelEl.value = s.model && modelEl.querySelector(`option[value="${s.model}"]`) ? s.model : 'auto';
   setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));

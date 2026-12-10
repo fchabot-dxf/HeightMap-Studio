@@ -56,6 +56,9 @@
     .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     label.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
     .lbl-top { display: flex; justify-content: space-between; }
+    .rot-top { align-items: center; gap: 8px; }
+    .deg { display: inline-flex; align-items: center; gap: 2px; }
+    .deg input[type="number"] { width: 72px; height: 30px; padding: 0 6px; text-align: right; }
     input[type="number"], select { height: 38px; border-radius: 8px; border: 1px solid var(--border); background: var(--field); color: var(--text); padding: 0 10px; font-size: 14px; width: 100%; }
     input[type="range"] { width: 100%; accent-color: var(--accent); height: 28px; }
     .chk { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
@@ -274,6 +277,16 @@
           <div class="side-pane group" id="edit-pane-tune" hidden>
             <div class="card">
               <div class="sec-title">Relief Tuning</div>
+              <div class="lbl-top rot-top"><span class="note">Rotate the relief, e.g. to remove a lean the AI adds.</span><button type="button" id="btn-rot-reset">Reset</button></div>
+              <label class="fld">
+                <span class="lbl-top"><span>Rotate X</span><span class="deg"><input type="number" id="num-rot-x" min="-45" max="45" step="any" value="0" aria-label="Rotate X in degrees">°</span></span>
+                <input type="range" id="in-rot-x" min="-45" max="45" step="0.5" value="0" title="+ raises the right edge">
+              </label>
+              <label class="fld">
+                <span class="lbl-top"><span>Rotate Y</span><span class="deg"><input type="number" id="num-rot-y" min="-45" max="45" step="any" value="0" aria-label="Rotate Y in degrees">°</span></span>
+                <input type="range" id="in-rot-y" min="-45" max="45" step="0.5" value="0" title="+ raises the top edge">
+              </label>
+              <div class="note" id="rot-note" hidden>The rotated surface hangs over itself in places; a height map keeps only the top-most surface there.</div>
               <label class="fld">
                 <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
                 <input type="range" id="in-cut" min="0" max="95" value="15">

@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -316,6 +316,81 @@ ok(bMask[10 * 20 + 10] === 1, 'restore sets mask back to 1');
   let pWorst = 0;
   for (let y = 18; y <= 22; y++) for (let x = 12; x <= 108; x++) { const p = (y * SW + x) * 4; pWorst = Math.max(pWorst, Math.abs(rgba[p] - photo[p] - want * 255), Math.abs(photo[p + 3] - 200)); }
   ok(pWorst <= 0.5, `photo Burn stroke darkens every fully covered pixel by the same ${want * 255} (worst error ${pWorst}), alpha kept`);
+}
+
+// Rotate X / Rotate Y (HM-C): the relief turns as a solid at its real size, then its lowest point goes back on the floor.
+{
+  const W = 201, H = 101, wMm = 100, hMm = 50, ds = wMm / (W - 1); // 0.5 mm grid, no resampling below (maxSide 400)
+  const t8 = Math.tan((8 * Math.PI) / 180), bumpMm = 3, sig = 5;
+  const zIn = new Float32Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const x = i * ds, y = j * ds, r2 = (x - 50) ** 2 + (y - 25) ** 2;
+    zIn[j * W + i] = x * t8 + bumpMm * Math.exp(-r2 / (2 * sig * sig));
+  }
+  let zLo = Infinity, zHi = -Infinity;
+  for (const v of zIn) { zLo = Math.min(zLo, v); zHi = Math.max(zHi, v); }
+  const rawRamp = zIn.map((v) => (v - zLo) / (zHi - zLo)), depthMm = zHi - zLo; // relief 0..1 maps back to these mm exactly
+  const opts = { cutoff: 0, smooth: 0, maxSide: 400, widthMm: wMm, depthMm };
+  const asIs = processDepthGrid(rawRamp, W, H, opts);
+  ok(Math.abs(asIs.data[50 * W + 200] * depthMm - asIs.data[50 * W + 0] * depthMm - 100 * t8) < 1e-3 && asIs.overhang === false, 'synthetic: an 8 deg ramp in mm before turning');
+  const lev = processDepthGrid(rawRamp, W, H, { ...opts, rotX: -8 });
+  let fLo = Infinity, fHi = -Infinity, peak = 0, lowest = Infinity;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const v = lev.data[j * W + i] * depthMm, x = i * ds, y = j * ds;
+    lowest = Math.min(lowest, v);
+    if (Math.hypot(x - 50, y - 25) > 20) { fLo = Math.min(fLo, v); fHi = Math.max(fHi, v); } else peak = Math.max(peak, v);
+  }
+  const wantPeak = bumpMm * Math.cos((8 * Math.PI) / 180); // the bump's height measured square to the surface
+  ok(fHi - fLo < 0.02 && Math.abs(lowest) < 1e-6, `Rotate X -8 deg on an 8 deg ramp: flat floor (spread ${(fHi - fLo).toFixed(4)} mm), on the floor (lowest ${lowest.toExponential(1)} mm)`);
+  ok(Math.abs(peak - fLo - wantPeak) < 0.03 * wantPeak, `the bump survives: ${(peak - fLo).toFixed(3)} mm above the floor (want ${wantPeak.toFixed(3)} mm)`);
+  ok(lev.mask === null || lev.mask.every((m) => m === 1), 'turned flat, the 8 deg surface (longer than the footprint) still covers every grid point');
+
+  // +theta then -theta (undoing Y first, then X) returns the surface.
+  const wavy = new Float32Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) wavy[j * W + i] = 5 + 2 * Math.sin((i * ds) / 4) * Math.cos((j * ds) / 6);
+  const fwd = rotateHeightField(wavy, W, H, { wMm, hMm, rotX: 20, rotY: 10, pivotZ: 5 });
+  const backY = rotateHeightField(fwd.z, W, H, { wMm, hMm, rotY: -10, pivotZ: 5, valid: fwd.valid });
+  const back = rotateHeightField(backY.z, W, H, { wMm, hMm, rotX: -20, pivotZ: 5, valid: backY.valid });
+  let rtErr = 0, rtN = 0;
+  for (let j = 10; j < H - 10; j++) for (let i = 20; i < W - 20; i++) {
+    const k = j * W + i;
+    if (!back.valid[k]) continue;
+    rtN++; rtErr = Math.max(rtErr, Math.abs(back.z[k] - wavy[k]));
+  }
+  ok(rtN > 0.95 * (W - 40) * (H - 20) && rtErr < 0.02, `rotate +20/+10 deg then back returns the surface: ${rtN} interior points, max error ${rtErr.toFixed(4)} mm`);
+
+  // 45 deg: a flat plate turns into a 45 deg plate over cos 45 of the footprint (a ramp would keep the full footprint).
+  const flat = new Float32Array(W * H).fill(0.5);
+  const p45 = processDepthGrid(flat, W, H, { ...opts, depthMm: 10, rotX: 45 });
+  let cover = 0, slopeErr = 0;
+  for (let i = 0; i < W; i++) if (p45.mask[50 * W + i]) cover++;
+  for (let i = 1; i < W; i++) {
+    const a = 50 * W + i - 1, b = 50 * W + i;
+    if (p45.mask[a] && p45.mask[b]) slopeErr = Math.max(slopeErr, Math.abs(((p45.data[b] - p45.data[a]) * 10) / ds - 1));
+  }
+  ok(Math.abs(cover * ds - wMm * Math.SQRT1_2) <= 2 * ds && slopeErr < 1e-4 && p45.overhang === false,
+    `Rotate X 45 deg on a flat plate: a 45 deg plate (slope error ${slopeErr.toExponential(1)}) over ${(cover * ds).toFixed(1)} mm of the 100 mm footprint (cos 45 = ${(wMm * Math.SQRT1_2).toFixed(1)}), no overhang`);
+  // A step steeper than 45 deg on the side facing the turn hangs over: the top-most height is kept and `overhang` says so.
+  const step = new Float32Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) step[j * W + i] = i >= 100 && i < 140 ? 1 : 0;
+  const s45 = processDepthGrid(step, W, H, { ...opts, depthMm: 8, rotX: 45 });
+  const s30 = processDepthGrid(flat, W, H, { ...opts, depthMm: 8, rotX: -45, rotY: 30 });
+  ok(s45.overhang === true && s30.overhang === false, 'a 8 mm step turned 45 deg reports an overhang; a flat plate at -45 / 30 deg does not');
+  // Top-most kept, worked out by hand: turned 45 deg about (50 mm, 4 mm), the block's top (8 mm) lies on z = x - 46 + 8 cos45
+  // and the plate (0 mm) left of it on z = x - 46 - 8 cos45; the plate runs on under the block's top from x = 47.17 mm
+  // (the block's corner) to 52.47 mm (the plate's last sample). There the map must follow the block's top, 11.3 mm higher.
+  const turned = rotateHeightField(step.map((v) => v * 8), W, H, { wMm, hMm, rotX: 45, pivotZ: 4 });
+  let topErr = 0, under = 0;
+  for (let i = 0; i < W; i++) {
+    const x = i * ds;
+    if (x < 47.5 || x > 52) continue;
+    under++;
+    topErr = Math.max(topErr, Math.abs(turned.z[50 * W + i] - (x - 46 + 8 * Math.SQRT1_2)));
+  }
+  ok(under === 10 && topErr < 1e-4, `the overhang keeps the top-most surface: ${under} grid points over the hidden plate follow the block's top (max error ${topErr.toExponential(1)} mm; the plate is ${(16 * Math.SQRT1_2).toFixed(1)} mm lower)`);
+  // Unturned (0 deg) output is unchanged: no top/overhang side effects on the old path.
+  const same = processDepthGrid(rawRamp, W, H, { ...opts, rotX: 0, rotY: 0 });
+  ok(same.data.every((v, i) => v === asIs.data[i]) && same.mask === null, 'Rotate 0 / 0 leaves the relief exactly as before');
 }
 
 // Pre-analysis photo brushes
