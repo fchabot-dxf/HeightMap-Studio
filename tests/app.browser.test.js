@@ -431,6 +431,38 @@ async function main() {
     if (!((await ev('__count.toBlob')) - c0 >= 2)) throw new Error('changed photo was not re-encoded');
   });
 
+  // HM-E item 1: High detail (tiled AI depth) is a PC option, off by default; progress names the tile; Cancel stops it.
+  await test('E1 high detail: off by default, tiled job, tile k of n, Cancel between tiles', async () => {
+    await loadPhoto(120, 80, '#808080');
+    eq([await ev(`__t.shown('in-hi-detail')`), await ev(`document.getElementById('in-hi-detail').checked`)], [true, false], 'shown on PC, off');
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'texture'; m.dispatchEvent(new Event('change')); })()`);
+    eq(await ev(`__t.shown('in-hi-detail')`), false, 'hidden for Texture Relief');
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`);
+    await ev(`__t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    eq((await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).tiled, false, 'default job is not tiled');
+    await ev(`__t.click('btn-cancel-job')`);
+    await waitFor(`__t.shown('crop-group')`, 'back to the photo');
+    await ev(`__t.click('in-hi-detail')`);
+    eq(await ev(`__t.shown('hi-detail-note')`), true, 'the note says what High detail does');
+    await ev(`__t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'tiled job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    eq([job.tiled, job.mobile], [true, false], 'tiled job message');
+    const w = `__fake.workers[${job.worker}]`;
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 0, tiles: 6, backend: 'webgpu', modelLabel: 'Small' })`);
+    eq(await ev(`document.getElementById('progress-msg').textContent`), 'Running Small (webgpu)… whole image', 'whole pass');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 3, tiles: 6, backend: 'webgpu', modelLabel: 'Small' })`);
+    eq([await ev(`document.getElementById('progress-msg').textContent`), await ev(`document.getElementById('progress-bar').style.width`)],
+      ['Running Small (webgpu)… tile 3 of 6', '50%'], 'tile 3 of 6');
+    await ev(`__t.click('btn-cancel-job')`);
+    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'Cancel goes back to the photo');
+    eq(await ev(`${w}.terminated`), true, 'Cancel stops the worker between tiles');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
+    await frame();
+    eq(await ev(`__t.shown('edit-group')`), false, 'a late result of the cancelled job is ignored');
+  });
+
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
   await test('11 iPadOS is treated as mobile', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');
@@ -444,7 +476,8 @@ async function main() {
     await ev(`__t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    eq([job.model, job.mobile], ['auto', true], 'job message model/mobile');
+    eq([job.model, job.mobile, job.tiled], ['auto', true, false], 'job message model/mobile/tiled');
+    eq(await ev(`__t.shown('in-hi-detail')`), false, 'High detail is not offered on a phone or tablet');
   });
 
   // HM-B2: base 0 = zero is nothing. Holes shows on and greyed with a hint, STEP says why it can't, an all-0 relief

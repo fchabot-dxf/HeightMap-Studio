@@ -51,6 +51,16 @@ $('brush-slot').appendChild(brushGroup);
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
 if (isMobile) modelEl.querySelector('option[value="large"]').remove();
+// High detail (tiled AI depth) needs several times the memory: PC only, and only for the AI depth models.
+const hiDetailEl = $('in-hi-detail');
+function syncHiDetail() {
+  const ai = !['texture', 'photometric'].includes(modelEl.value);
+  $('hi-detail-row').hidden = isMobile || !ai;
+  $('hi-detail-note').hidden = isMobile || !ai || !hiDetailEl.checked;
+}
+modelEl.addEventListener('change', syncHiDetail);
+hiDetailEl.addEventListener('change', syncHiDetail);
+syncHiDetail();
 
 /** One plain status line for errors and notices (no popups). Empty text hides it. */
 function setStatus(text) {
@@ -694,6 +704,9 @@ function showProgress(m) {
       : (Number.isFinite(m.progress) ? `${m.progress}%` : '');
     progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${amount}`;
     if (Number.isFinite(m.progress)) progBar.style.width = `${m.progress}%`;
+  } else if (m.phase === 'infer' && m.tiles) {
+    progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})… ${m.tile ? `tile ${m.tile} of ${m.tiles}` : 'whole image'}`;
+    progBar.style.width = `${Math.round((100 * m.tile) / m.tiles)}%`;
   } else if (m.phase === 'infer') {
     progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})…`;
     progBar.style.width = '100%';
@@ -783,7 +796,8 @@ async function runImageOp(op) {
     return;
   }
   if (!job || job.id !== id) { cropped.close(); return; }
-  getWorker().postMessage({ id, op, bitmap: cropped, model, mobile: isMobile }, [cropped]);
+  const tiled = op === 'depth' && !isMobile && hiDetailEl.checked;
+  getWorker().postMessage({ id, op, bitmap: cropped, model, mobile: isMobile, tiled }, [cropped]);
 }
 
 $('btn-rmbg').addEventListener('click', () => runImageOp('remove-bg'));

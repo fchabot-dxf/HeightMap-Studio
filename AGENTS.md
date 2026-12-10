@@ -9,6 +9,7 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / PNG** applic
   - Depth estimation: `Depth Anything V2` (PC WebGPU Base vs Mobile WASM Small).
   - Background removal: `briaai/RMBG-1.4`.
   - Upscale 2x: `Xenova/swin2SR-classical-sr-x2-64`.
+- `src/depth-tiles.js`: Pure tile layout + stitching for "High detail" AI depth (tiles fitted to a whole-image pass by least-squares scale + offset, feather-blended).
 - `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `heightmapToMesh`, `trisToBinaryStl`, `applyBrushDab`, `applyPhotoBrushDab`). Keep this file free of DOM/browser globals so Node tests run directly.
 - `tests/heightmap.test.js`: Node ESM unit tests for mesh generation, STL output, `px/mm` scaling, and brush engines.
 
@@ -19,8 +20,10 @@ node --check src/app.js
 node --check src/heightmap.js
 node --check src/depth-worker.js
 node --check src/depth-fill.js
+node --check src/depth-tiles.js
 node tests/heightmap.test.js
 node tests/depth-fill.test.js
+node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake depth model
 node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded
 ```
 
