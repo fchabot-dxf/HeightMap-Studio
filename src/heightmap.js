@@ -22,7 +22,7 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
  * Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales),
  * smoothing (`smooth` passes, `edgeKeep` 0..1 toward a guided filter led by `guide`: see smoothDepthGrid),
  * `detail` (0..1: adds `detailLayer`, photoDetailLayer at srcW x srcH, times `detail` to the 0..1 heights after realism, kept
- * within 0..1: the AI's large shape is not rescaled),
+ * within 0..1, which the layer's small size makes rare: the AI's large shape is not rescaled),
  * `realism` (0..1, AI nearness only: depthRealismFn), the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
  * box blur `smooth` (0..4).
  * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
@@ -1220,10 +1220,18 @@ function boxBlur(src, W, H, rad) {
   return low;
 }
 
+/** Photo texture contrast at which Detail is at full strength: the high-pass of the luminance (0..1) has this standard deviation. */
+export const DETAIL_REF_CONTRAST = 0.1;
+/** Standard deviation of the detail layer, in depth ranges, at Detail 100% for a photo at DETAIL_REF_CONTRAST or more (peaks about +-0.12 of the range). */
+export const DETAIL_STD = 0.03;
+
 /**
  * The photo's fine detail for processDepthGrid's `detail`: Texture Relief's shading height (textureShadingDepth) of the photo
- * luminance `luma` (0..255, W x H) minus its own low-pass (a box blur of shadingBlurRadius, over the photo's pixels only),
- * in the shading height's 0..1 units. `mask` (0 = outside a cut-out photo) gives 0 there.
+ * luminance `luma` (0..255, W x H) minus its own low-pass (a box blur of shadingBlurRadius, over the photo's pixels only).
+ * textureShadingDepth normalises its height, so the layer is then scaled to the photo's real texture contrast: its standard
+ * deviation is DETAIL_STD x min(1, s / DETAIL_REF_CONTRAST), s = the standard deviation of the luminance's own high-pass (the
+ * same box blur). A soft photo adds little; a strongly textured one about +-0.12 of the depth range at Detail 100%.
+ * `mask` (0 = outside a cut-out photo) gives 0 there.
  */
 export function photoDetailLayer(luma, W, H, mask = null) {
   const N = W * H, rgba = new Uint8ClampedArray(N * 4);
@@ -1233,8 +1241,14 @@ export function photoDetailLayer(luma, W, H, mask = null) {
   }
   const shade = textureShadingDepth(rgba, W, H).data; // 0 outside the mask
   const inside = Float32Array.from({ length: N }, (_, i) => (mask && !mask[i] ? 0 : 1));
-  const rad = shadingBlurRadius(W, H), sum = boxBlur(shade, W, H, rad), share = boxBlur(inside, W, H, rad);
-  return Float32Array.from(shade, (v, i) => (inside[i] ? v - sum[i] / share[i] : 0));
+  const rad = shadingBlurRadius(W, H), share = boxBlur(inside, W, H, rad);
+  const highPass = (v) => { const low = boxBlur(Float32Array.from(v, (x, i) => x * inside[i]), W, H, rad); return Float32Array.from(v, (x, i) => (inside[i] ? x - low[i] / share[i] : 0)); };
+  const std = (v) => { let n = 0, s1 = 0, s2 = 0; for (let i = 0; i < N; i++) if (inside[i]) { n++; s1 += v[i]; s2 += v[i] * v[i]; } return n ? Math.sqrt(Math.max(0, s2 / n - (s1 / n) ** 2)) : 0; };
+  const layer = highPass(shade), layerStd = std(layer);
+  const contrast = std(highPass(Float32Array.from(luma, (v) => v / 255)));
+  const k = layerStd > 0 ? (DETAIL_STD * Math.min(1, contrast / DETAIL_REF_CONTRAST)) / layerStd : 0; // a flat photo has no detail
+  for (let i = 0; i < N; i++) layer[i] *= k;
+  return layer;
 }
 
 /**

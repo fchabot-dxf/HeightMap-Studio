@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -121,7 +121,12 @@ ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data
   }
   const corr = st / Math.sqrt(ss * tt);
   ok(corr > 0.9, `Detail 100% adds the photo's texture: correlation ${corr.toFixed(3)} (needs 0.9)`);
-  ok(blocksIn >= 12 && worst < 0.01, `Detail 100% keeps the large shape: ${blocksIn} blocks clear of the floor and top, worst block mean change ${worst.toFixed(4)} (needs < 0.01)`);
+  ok(blocksIn >= 40 && worst < 0.01, `Detail 100% keeps the large shape: ${blocksIn} blocks clear of the floor and top, worst block mean change ${worst.toFixed(4)} (needs < 0.01)`);
+  // The layer follows the photo's real texture contrast: a soft texture adds little, a strong one at most about +-0.12.
+  const sized = (amp) => { const l = photoDetailLayer(Uint8Array.from({ length: N }, (_, i) => 128 + amp * tex(i)), DW, DH); let s2 = 0, peak = 0; for (const v of l) { s2 += v * v; peak = Math.max(peak, Math.abs(v)); } return { std: Math.sqrt(s2 / N), peak }; };
+  const soft = sized(4), strong = sized(60), flat = sized(0);
+  ok(flat.peak === 0 && soft.std < strong.std / 4 && Math.abs(strong.std - DETAIL_STD) < 0.002 && strong.peak <= 0.12,
+    `layer size: flat photo peak ${flat.peak}; texture +-4: std ${soft.std.toFixed(4)}; texture +-60: std ${strong.std.toFixed(4)}, peak ${strong.peak.toFixed(4)} (DETAIL_STD ${DETAIL_STD}, peak <= 0.12)`);
   let threw = '';
   try { processDepthGrid(depth, DW, DH, { detail: 0.5, detailLayer: new Float32Array(10) }); } catch (err) { threw = err.message; }
   ok(/detail layer is 10 pixels/.test(threw), `a detail layer of the wrong size is refused: "${threw}"`);

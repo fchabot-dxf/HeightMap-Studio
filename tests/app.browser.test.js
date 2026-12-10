@@ -649,8 +649,9 @@ async function main() {
     let st = 0, ss = 0, tt = 0; const m = detailed.reduce((a, v) => a + v, 0) / detailed.length;
     detailed.forEach((v, k) => { const t = Math.sin((2 * Math.PI * (k + 16)) / 8); st += (v - m) * t; ss += (v - m) ** 2; tt += t * t; });
     const corr = st / Math.sqrt(ss * tt), swing = Math.max(...detailed) - Math.min(...detailed);
-    if (!(new Set(flat).size === 1 && corr > 0.8 && swing > 60))
-      throw new Error(`row before: ${new Set(flat).size} distinct; Detail 100%: correlation with the photo stripes ${corr.toFixed(3)} (needs 0.8), swing ${swing} (needs 60 of 255)`);
+    // Strong stripes (+-70 of 255): the layer is at full size, DETAIL_STD 0.03 of the depth range (a sine peaks at 0.042).
+    if (!(new Set(flat).size === 1 && corr > 0.8 && swing >= 15 && swing <= 31))
+      throw new Error(`row before: ${new Set(flat).size} distinct; Detail 100%: correlation with the photo stripes ${corr.toFixed(3)} (needs 0.8), swing ${swing} (needs 15..31 of 255)`);
     await ev(`__t.setSlider('in-detail', 0)`); await frame();
     eq(await row(), flat, 'Detail 0% gives back the depth as it was');
   });
