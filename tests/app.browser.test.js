@@ -1158,6 +1158,161 @@ async function main() {
     eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'no restart on the next start');
   });
 
+  // Projects window: a grid of cards (newest first, relative date, Height map / Photo only chip), tap a card to open it,
+  // inline delete question, rename, Esc / backdrop close, empty state, the autosave record never listed.
+  const cards = () => ev(`[...document.querySelectorAll('#proj-list .proj-card')].map((c) => ({ name: c.querySelector('.proj-name') ? c.querySelector('.proj-name').textContent : null,
+    date: c.querySelector('.proj-date').textContent, chip: c.querySelector('.proj-chip').textContent, id: c.dataset.id }))`);
+  const openProjects = async () => {
+    await ev(`__t.click('btn-projects')`);
+    await waitFor(`__t.shown('proj-modal') && !!document.querySelector('#proj-list .proj-card, #proj-list .proj-empty')`, 'projects window drawn');
+  };
+  const saveAs = async (name) => {
+    if (!(await ev(`__t.shown('proj-modal')`))) await openProjects();
+    const n = (await cards()).length;
+    await ev(`document.getElementById('in-proj-name').value = ${JSON.stringify(name)}; __t.click('btn-proj-save')`);
+    await waitFor(`document.querySelectorAll('#proj-list .proj-card').length === ${n + 1}`, `card for "${name}"`);
+  };
+  const key = async (k, code, text) => {
+    await S('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: { Enter: 13, Escape: 27 }[k], text });
+    await S('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: { Enter: 13, Escape: 27 }[k] });
+  };
+  const tapAt = async (selector) => {
+    const [x, y] = await ev(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+  };
+  const autosaved = () => ev(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!g.result); r.result.close(); }; }; })`);
+
+  await test('P1 projects: empty state; two saves -> two cards newest first, chips, highlight, Enter saves; autosave not listed; 256 px thumbnail; URLs revoked', async () => {
+    await ev(`(() => { window.__urls = { made: [], revoked: [] }; const make = URL.createObjectURL, rev = URL.revokeObjectURL;
+      URL.createObjectURL = (b) => { const u = make(b); window.__urls.made.push(u); return u; }; URL.revokeObjectURL = (u) => { window.__urls.revoked.push(u); return rev(u); }; })()`);
+    await openProjects();
+    eq(await ev(`document.querySelector('#proj-list .proj-empty').textContent`), "No saved projects yetSave your current work above; it's also saved automatically and restored when you reopen the app.", 'empty state');
+    eq(await ev(`[document.querySelector('#proj-modal h2').textContent, document.getElementById('btn-proj-close').getAttribute('aria-label'), document.getElementById('btn-proj-save').disabled]`), ['Projects', 'Close', true], 'title, close icon, Save off with nothing loaded');
+    await ev(`__t.click('btn-proj-close')`);
+    await loadPhoto(400, 300, '#ff0000', 'alpha.png');
+    await openProjects();
+    eq(await ev(`document.getElementById('in-proj-name').value`), 'alpha', 'name field prefilled with the file name');
+    await saveAs('alpha');
+    await ev(`__t.click('btn-proj-close')`);
+    await loadPhoto(400, 300, 'quad', 'beta.png');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    for (let i = 0; i < 60 && !(await autosaved()); i++) await sleep(50);
+    eq(await autosaved(), true, 'the autosave record exists');
+    await openProjects();
+    await ev(`(() => { const i = document.getElementById('in-proj-name'); i.value = 'beta map'; i.focus(); })()`);
+    await key('Enter', 'Enter', '\r'); // Enter in the name field saves
+    await waitFor(`document.querySelectorAll('#proj-list .proj-card').length === 2`, 'second card');
+    const list = await cards();
+    eq(list.map(({ name, date, chip }) => [name, date, chip]), [['beta map', 'today', 'Height map'], ['alpha', 'today', 'Photo only']], 'cards, newest first');
+    eq(list.some((c) => c.id === '__autosave__'), false, 'autosave not listed');
+    eq(await ev(`[...document.querySelectorAll('#proj-list .proj-card')].map((c) => c.classList.contains('just-saved'))`), [true, false], 'the new card is highlighted');
+    const thumb = await ev(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get(${JSON.stringify(list[0].id)});
+      g.onsuccess = () => { r.result.close(); createImageBitmap(g.result.thumbBlob).then((b) => res([b.width, b.height])); }; }; })`);
+    eq(thumb, [256, 192], 'new saves keep a 256 px thumbnail');
+    const srcs = await ev(`[...document.querySelectorAll('#proj-list .proj-card img')].map((i) => i.src)`);
+    eq([srcs.length, await ev(`${JSON.stringify(srcs)}.every((u) => __urls.made.includes(u) && !__urls.revoked.includes(u))`)], [2, true], 'thumbnails shown from live object URLs');
+    await ev(`__t.click('btn-proj-close')`);
+    eq(await ev(`[${JSON.stringify(srcs)}.every((u) => __urls.revoked.includes(u)), document.querySelectorAll('#proj-list img').length]`), [true, 0], 'closing revokes the thumbnail URLs');
+  });
+
+  await test('P2 projects: tap a card opens it; Esc / backdrop close; rename persists; delete asks inline (Keep keeps, Delete removes)', async () => {
+    await ev(`window.__confirms = 0; window.confirm = () => { window.__confirms++; return true; }`);
+    await loadPhoto(400, 300, '#ff0000', 'alpha.png');
+    await saveAs('alpha');
+    await ev(`__t.click('btn-proj-close')`);
+    await loadPhoto(400, 300, '#0000ff', 'beta.png');
+    await saveAs('beta');
+    eq((await cards()).map((c) => c.name), ['beta', 'alpha'], 'two cards');
+    await tapAt('#proj-list .proj-card:nth-child(2) .proj-name'); // a tap on the card (not on a button)
+    await waitFor(`!__t.shown('proj-modal') && document.getElementById('src-name').textContent === 'alpha'`, 'alpha opened and the window closed');
+    await frame();
+    eq(await ev(`(() => { const c = document.getElementById('view-2d'); return __t.px(c.width >> 1, c.height >> 1); })()`), [255, 0, 0], 'the red photo is back');
+    // Esc closes; a click on the backdrop closes; a click inside the window does not.
+    await openProjects();
+    await key('Escape', 'Escape');
+    await waitFor(`!__t.shown('proj-modal')`, 'Esc closed it');
+    await openProjects();
+    await tapAt('#proj-title');
+    eq(await ev(`__t.shown('proj-modal')`), true, 'a click inside keeps it open');
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: 4, y: 4, button: 'left', buttons: 1, clickCount: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 4, y: 4, button: 'left', buttons: 0, clickCount: 1 });
+    await waitFor(`!__t.shown('proj-modal')`, 'backdrop click closed it');
+    // Rename: Esc cancels (and leaves the window open), Enter keeps the new name, which is there after reopening.
+    await openProjects();
+    await ev(`document.querySelector('#proj-list .proj-card:nth-child(2) .proj-rename').click()`);
+    eq(await ev(`[document.activeElement.className, document.activeElement.value]`), ['proj-rename-in', 'alpha'], 'inline name field');
+    await ev(`document.activeElement.value = 'nope'`);
+    await key('Escape', 'Escape');
+    await frame();
+    eq([(await cards()).map((c) => c.name), await ev(`__t.shown('proj-modal')`)], [['beta', 'alpha'], true], 'Esc cancels the rename only');
+    await ev(`document.querySelector('#proj-list .proj-card:nth-child(2) .proj-rename').click()`);
+    await ev(`document.activeElement.value = 'alpha renamed'`);
+    await key('Enter', 'Enter', '\r');
+    await waitFor(`[...document.querySelectorAll('#proj-list .proj-name')].some((n) => n.textContent === 'alpha renamed')`, 'renamed card');
+    await ev(`__t.click('btn-proj-close')`);
+    await openProjects();
+    eq((await cards()).map((c) => c.name), ['beta', 'alpha renamed'], 'the new name after reopening (order kept)');
+    // Delete: the trash asks on the card; Keep keeps it, Delete removes it. No browser confirm().
+    await ev(`document.querySelector('#proj-list .proj-card:nth-child(1) .proj-del').click()`);
+    eq(await ev(`[...document.querySelectorAll('#proj-list .proj-confirm')].map((q) => q.textContent)`), ['Delete this project?DeleteKeep'], 'inline question');
+    const delBox = await ev(`(() => { const r = document.querySelector('#proj-list .proj-del').getBoundingClientRect(); return [r.width, r.height]; })()`);
+    if (!(delBox[0] >= 32 && delBox[1] >= 32)) throw new Error(`trash target ${delBox} must be at least 32 x 32`);
+    await tapAt('#proj-list .proj-confirm button:not(.danger)');
+    await frame();
+    eq([(await cards()).map((c) => c.name), await ev(`document.querySelectorAll('#proj-list .proj-confirm').length`), await ev(`__t.shown('proj-modal')`)], [['beta', 'alpha renamed'], 0, true], 'Keep keeps it');
+    await ev(`document.querySelector('#proj-list .proj-card:nth-child(1) .proj-del').click()`);
+    await tapAt('#proj-list .proj-confirm button.danger');
+    await waitFor(`document.querySelectorAll('#proj-list .proj-card').length === 1`, 'one card left');
+    eq((await cards()).map((c) => c.name), ['alpha renamed'], 'Delete removes it');
+    eq(await ev('window.__confirms'), 0, 'no browser confirm()');
+  });
+
+  await test('P3 projects at 390 x 844 and 844 x 390: no sideways overflow, 2 columns on the phone, scrolls inside; relative dates', async () => {
+    await loadPhoto(400, 300, 'quad', 'grid.png');
+    for (const n of ['one', 'two', 'three', 'four', 'five', 'six', 'seven']) await saveAs(n); // 4 rows on a phone: the list scrolls
+    await ev(`__t.click('btn-proj-close')`);
+    const day = 86400000;
+    const old = await ev(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const tx = r.result.transaction('projects', 'readwrite'), st = tx.objectStore('projects'), g = st.getAll();
+      const ages = { one: ${40 * day}, two: ${3 * day}, three: ${day}, four: 60000, five: 2000, six: 1000, seven: 0 }; let oldTs = 0;
+      g.onsuccess = () => { for (const rec of g.result) if (rec.id !== '__autosave__') { rec.updatedAt = Date.now() - ages[rec.name]; if (rec.name === 'one') oldTs = rec.updatedAt; st.put(rec); } };
+      tx.oncomplete = () => { r.result.close(); res(new Date(oldTs).toLocaleDateString()); }; }; })`);
+    await openProjects();
+    eq((await cards()).map((c) => [c.name, c.date]), [['seven', 'today'], ['six', 'today'], ['five', 'today'], ['four', 'today'], ['three', 'yesterday'], ['two', '3 days ago'], ['one', old]], 'relative dates, newest first');
+    await ev(`__t.click('btn-proj-close')`);
+    const layout = () => ev(`(() => { const md = document.querySelector('#proj-modal .modal'), m = md.getBoundingClientRect(), l = document.getElementById('proj-list');
+      const cs = [...l.querySelectorAll('.proj-card')].map((c) => c.getBoundingClientRect()), de = document.documentElement;
+      return { page: de.scrollWidth <= de.clientWidth, modal: md.scrollWidth <= md.clientWidth, list: l.scrollWidth <= l.clientWidth,
+        inView: m.left >= 0 && m.top >= 0 && m.right <= innerWidth && m.bottom <= innerHeight,
+        cols: cs.filter((r) => Math.abs(r.top - cs[0].top) < 1).length, scrolls: l.scrollHeight > l.clientHeight,
+        thumb: [...l.querySelectorAll('.proj-open')].map((t) => (t.offsetWidth / t.offsetHeight).toFixed(1)).filter((v, i, a) => a.indexOf(v) === i) }; })()`); // the picture keeps its shape
+    try {
+      await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      await openProjects();
+      await frame();
+      eq(await layout(), { page: true, modal: true, list: true, inView: true, cols: 2, scrolls: true, thumb: ['1.3'] }, 'phone portrait');
+      await ev(`__t.click('btn-proj-close')`);
+      await S('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: false });
+      await openProjects();
+      await frame();
+      const got = await layout();
+      eq([got.page, got.modal, got.list, got.inView, got.scrolls, got.thumb], [true, true, true, true, true, ['1.8']], `phone landscape ${JSON.stringify(got)}`);
+      const saveTop = () => ev(`document.getElementById('in-proj-name').getBoundingClientRect().top`);
+      const top0 = await saveTop();
+      await ev(`(() => { const l = document.getElementById('proj-list'); l.scrollTop = l.scrollHeight; })()`); await frame();
+      eq([await saveTop(), await ev(`document.getElementById('proj-list').scrollTop > 0`)], [top0, true], 'the list scrolls; the save row stays put');
+      await ev(`__t.click('btn-proj-close')`);
+      await S('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await openProjects();
+      await frame();
+      const pc = await layout();
+      eq([pc.page, pc.inView, pc.cols, pc.thumb], [true, true, 4, ['1.3']], 'PC 1280 x 800: 4 columns');
+    } finally {
+      await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);

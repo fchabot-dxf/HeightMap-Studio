@@ -51,6 +51,24 @@ export async function listProjects() {
   });
 }
 
+/** Renames a saved project in place (its date and everything else stay). Resolves false when no record has that id. */
+export async function renameProject(id, name) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const st = tx.objectStore(STORE);
+    let found = false;
+    const req = st.get(id);
+    req.onsuccess = () => {
+      if (!req.result) return;
+      found = true;
+      st.put({ ...req.result, name });
+    };
+    tx.oncomplete = () => { db.close(); resolve(found); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
+
 export async function deleteProject(id) {
   const db = await openDb();
   return new Promise((resolve, reject) => {

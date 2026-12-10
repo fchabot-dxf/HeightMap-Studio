@@ -107,14 +107,41 @@
     .ps-cam-wrap[hidden] { display: none; }
     .ps-cam-wrap video { width: 100%; max-height: 240px; object-fit: cover; display: block; }
     .ps-cam-wrap img.ghost { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.35; pointer-events: none; }
-    .proj-list { display: flex; flex-direction: column; gap: 8px; }
-    .proj-item { display: flex; align-items: center; gap: 10px; background: var(--field); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
-    .proj-item img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; background: #0b0e14; flex-shrink: 0; }
-    .proj-meta { flex: 1; min-width: 0; }
-    .proj-meta b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .proj-meta span { font-size: 11px; color: var(--muted); }
-    .proj-btns { display: flex; gap: 4px; }
-    .proj-btns button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
+    /* Projects window: a header, a save row that stays on top, then the saved projects as cards in a grid that scrolls
+       inside the window (2 columns at least, 3-4 on a PC). */
+    .modal.proj-modal { max-width: 780px; overflow: hidden; }
+    .proj-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
+    .proj-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+    .icon-btn { width: 36px; min-height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .proj-save { display: flex; gap: 8px; flex-shrink: 0; margin: 0; }
+    .proj-save input, .proj-rename-in { flex: 1; min-width: 0; height: 38px; border-radius: 8px; border: 1px solid var(--border); background: var(--field); color: var(--text); padding: 0 10px; font: inherit; }
+    .proj-save input:focus, .proj-rename-in:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .proj-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, calc(50% - 5px)), 1fr)); grid-auto-rows: max-content; gap: 10px; align-content: start; padding: 2px; }
+    .proj-card { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--field); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; cursor: pointer; }
+    @media (hover: hover) { .proj-card:hover { border-color: rgba(59,130,246,0.6); } }
+    .proj-open { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 100%; aspect-ratio: 4 / 3; padding: 0; border: 0; border-radius: 0; background: #0b0e14; color: var(--muted); }
+    .proj-open img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .proj-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .proj-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 6px 4px 8px 10px; }
+    .proj-name-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+    .proj-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .proj-rename-in { height: 32px; padding: 0 8px; font-size: 13px; }
+    .proj-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding-right: 6px; font-size: 11px; color: var(--muted); }
+    .proj-chip { padding: 2px 7px; border-radius: 99px; background: rgba(255,255,255,0.08); white-space: nowrap; }
+    .proj-chip.hm { background: rgba(59,130,246,0.18); color: #93c5fd; }
+    button.proj-icon { width: 32px; height: 32px; min-height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: transparent; border-color: transparent; color: var(--muted); }
+    button.proj-icon:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+    button.proj-del { position: absolute; top: 6px; right: 6px; background: rgba(14,17,24,0.78); border-color: var(--border); color: var(--text); }
+    button.proj-del:hover { background: #7f1d1d; }
+    .proj-confirm { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px; background: rgba(14,17,24,0.93); text-align: center; font-size: 13px; cursor: default; }
+    .proj-confirm div { display: flex; gap: 8px; }
+    .proj-confirm button { min-height: 36px; padding: 6px 12px; }
+    button.danger { background: #dc2626; border-color: transparent; color: #fff; font-weight: 600; }
+    .proj-card.just-saved { animation: proj-flash 1.8s ease-out; }
+    @keyframes proj-flash { 0%, 45% { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); } 100% { border-color: var(--border); box-shadow: 0 0 0 0 transparent; } }
+    @media (max-height: 500px) { .proj-open { aspect-ratio: 16 / 9; } } /* phone landscape: more of the list in view */
+    .proj-empty { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 12px; text-align: center; font-size: 13px; color: var(--muted); }
+    .proj-empty b { font-size: 14px; color: var(--text); }
     .note { font-size: 11px; line-height: 1.4; color: var(--muted); }
     .note.warn { color: #fbbf24; }
     .note[hidden] { display: none; }
@@ -464,15 +491,15 @@
     </div>
   </div>
   <div class="modal-bg" id="proj-modal" hidden>
-    <div class="modal">
-      <div class="lbl-top" style="align-items:center">
-        <b>Saved Projects</b>
-        <button type="button" id="btn-proj-close" style="min-height:30px;padding:4px 10px;font-size:12px">Close</button>
+    <div class="modal proj-modal" role="dialog" aria-modal="true" aria-labelledby="proj-title">
+      <div class="proj-head">
+        <h2 id="proj-title">Projects</h2>
+        <button type="button" class="icon-btn" id="btn-proj-close" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
-      <div style="display:flex;gap:6px">
-        <input type="text" id="in-proj-name" placeholder="Project name" style="flex:1;height:38px;border-radius:8px;border:1px solid var(--border);background:var(--field);color:var(--text);padding:0 10px">
-        <button type="button" class="primary" id="btn-proj-save">Save</button>
-      </div>
+      <form class="proj-save" id="proj-save-form">
+        <input type="text" id="in-proj-name" placeholder="Project name" aria-label="Project name" autocomplete="off" enterkeyhint="done">
+        <button type="submit" class="primary" id="btn-proj-save">Save</button>
+      </form>
       <div class="proj-list" id="proj-list"></div>
     </div>
   </div>
