@@ -491,6 +491,24 @@ async function main() {
     eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'Reset: the default light, nothing stored');
   });
 
+  // HM-E item 3: Simplify mesh is an Export option, off by default; on, the STL is smaller (same mesh code as the tests).
+  await test('E3 simplify mesh: off by default, smaller STL when on', async () => {
+    await loadPhoto(160, 120, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`(() => { window.__stl = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__stl.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); })()`);
+    eq([await ev(`document.getElementById('in-simplify').checked`), await ev(`__t.shown('simplify-tol-row')`)], [false, false], 'off, no tolerance shown');
+    const stl = async () => { await ev(`__t.click('btn-stl')`); return ev(`window.__stl.at(-1).arrayBuffer().then((b) => [b.byteLength, new DataView(b).getUint32(80, true)])`); };
+    const [fullBytes, fullTris] = await stl();
+    await ev(`__t.click('in-simplify')`);
+    eq([await ev(`__t.shown('simplify-tol-row')`), await ev(`document.getElementById('in-simplify-tol').value`)], [true, '0.02'], 'tolerance 0.02 mm shown');
+    const [simpBytes, simpTris] = await stl();
+    if (!(simpTris < fullTris / 2 && simpBytes === 84 + 50 * simpTris)) throw new Error(`simplified STL ${simpTris} tris / ${simpBytes} bytes vs full ${fullTris} / ${fullBytes}`);
+    await ev(`__t.click('in-simplify')`);
+    eq(await stl(), [fullBytes, fullTris], 'off again: the full STL');
+  });
+
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
   await test('11 iPadOS is treated as mobile', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');

@@ -198,6 +198,31 @@ ok(matrix.filter((r) => r.empty).every((r) => (r.holes || r.baseMm === 0) && /^(
   ok(JSON.stringify(s0) === JSON.stringify(h0) && s0.shells === 1, 'base 0 cuts the 0 areas whether or not holes is on');
 }
 
+// Simplify mesh (HM-E item 3): the same matrix with the top merged stays exactly as watertight as the full mesh, with
+// the same floor contacts, the same pieces and the same volume within the tolerance x footprint; flat reliefs shrink.
+{
+  const bad = [];
+  let fewer = 0;
+  for (const tolMm of [0.02, 0.5]) {
+    for (const r of matrix) {
+      const p = patterns[r.name];
+      const res = heightmapToMesh(p.raw, p.w, p.h, { widthMm: 40, depthMm: 6, baseMm: r.baseMm, holes: r.holes, sink: r.sink, cutoff: p.cutoff, smooth: 0, maxSide: Math.max(p.w, p.h), simplifyMm: tolMm });
+      const m = meshMetrics(res.tris);
+      const faults = m.degenerateTris + m.directedEdgesWithoutReverse + m.directedEdgeDuplicates + m.edgesWithMoreThan2Faces + m.nonManifoldVertices + m.topFacesOnFloor + m.pointContactsOffFloor;
+      const sameContacts = m.pointContacts === r.m.pointContacts && m.floorContactEdges === r.m.floorContactEdges && m.floorContactVertices === r.m.floorContactVertices;
+      const volTol = tolMm * 40 * 40 * (p.h / p.w) + 1e-3;
+      if (faults || !sameContacts || m.shells !== r.m.shells || Math.abs(m.signedVolume - r.m.signedVolume) > volTol || m.tris > r.m.tris) bad.push(`${tolMm} ${r.label} ${JSON.stringify(m)}`);
+      if (m.tris < r.m.tris) fewer++;
+    }
+  }
+  for (const b of bad) console.log('SIMPLIFIED NOT LIKE FULL', b);
+  ok(bad.length === 0, `Simplify mesh keeps every one of the ${2 * matrix.length} matrix meshes watertight, with the full mesh's floor contacts, pieces and volume (${fewer} got fewer triangles)`);
+  const flat = heightmapToMesh(patterns.ramp.raw, 24, 18, { widthMm: 40, depthMm: 6, baseMm: 2, smooth: 0, maxSide: 24, simplifyMm: 0.02 });
+  const flatTop = flat.tris.length / 9 - (matrix.find((r) => r.label === 'solid base=2 sink=0 ramp').m.tris - 2 * 23 * 17);
+  const border = 2 * (24 + 18) - 4; // the walls keep every border vertex: a polygon of n vertices needs n - 2 triangles
+  ok(flatTop === border - 2, `a planar ramp's top becomes the fewest triangles its ${border} border vertices allow (${flatTop}, full ${2 * 23 * 17})`);
+}
+
 // Base 0: the top above 0 is exactly today's grid triangles that have a corner above 0; nothing else faces up.
 {
   const res = heightmapToMesh(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 0, cutoff: 0.2, smooth: 1 });

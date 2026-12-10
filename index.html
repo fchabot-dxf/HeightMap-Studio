@@ -58,6 +58,7 @@
     .card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); }
     .sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    label.fld[hidden] { display: none; }
     label.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
     .lbl-top { display: flex; justify-content: space-between; }
     .rot-top { align-items: center; gap: 8px; }
@@ -334,6 +335,8 @@
                   <option value="surface">Surface only</option>
                 </select>
               </label>
+              <label class="chk"><input type="checkbox" id="in-simplify"><span>Simplify mesh (smaller STL)</span></label>
+              <label class="fld" id="simplify-tol-row" hidden><span>Tolerance (mm): merges flat and gently curved areas, never moves the surface more than this</span><input type="number" id="in-simplify-tol" min="0.001" max="1" step="0.01" value="0.02"></label>
               <button type="button" class="primary" id="btn-stl">Download STL</button>
               <div class="row2">
                 <button type="button" id="btn-step">STEP</button>

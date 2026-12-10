@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "test": "node tests/heightmap.test.js && node tests/depth-fill.test.js && node tests/depth-tiles.test.js && node tests/app.browser.test.js"
+    "test": "node tests/heightmap.test.js && node tests/depth-fill.test.js && node tests/depth-tiles.test.js && node tests/mesh-simplify.test.js && node tests/app.browser.test.js"
   }
 }

@@ -1,4 +1,5 @@
 // src/heightmap.js — Pure heightmap processing (cutoff, smooth, invert, alpha mask), px/mm sizing, watertight mesh & binary STL writer.
+import { simplifyHeightTriangles } from './mesh-simplify.js';
 
 const MIN_GRID_SIDE = 96;
 const MAX_GRID_SIDE = 320;
@@ -225,9 +226,12 @@ function keptTriangles(data, W, H, { zeroEmpty, holes, joinCorners }) {
  * triangles on each side meet the back there separately, so the pieces share that floor point or edge (zero thickness).
  * A relief that is 0 everywhere with 0 cut out gives an empty mesh (`tris.length === 0`).
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
+ * `simplifyMm` > 0 (Simplify mesh): the top's triangles are merged wherever the surface stays within `simplifyMm` mm
+ * (vertically) of the full top (see mesh-simplify.js); its border and outline vertices stay, so walls and back are
+ * unchanged. 0 (default): the full grid top.
  */
 export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
-  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, maxSide = MAX_GRID_SIDE } = opts;
+  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, maxSide = MAX_GRID_SIDE, simplifyMm = 0 } = opts;
   const { W, H, data, top } = processDepthGrid(raw, srcW, srcH, { ...opts, maxSide }); // every relief option, as reliefOptions gave it
   const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
   const isSolid = solid !== false;
@@ -317,6 +321,26 @@ export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
     }
   }
 
+  // Simplify mesh (simplifyMm > 0): the top is the full top merged within simplifyMm (mesh-simplify.js). Its border and
+  // every outline vertex stay, so the walls and the back below are the same and still meet it edge for edge.
+  let topIdx = null;
+  if (Number(simplifyMm) > 0 && keptCount) {
+    const full = [], uses = new Uint8Array(W * H), z = new Float64Array(W * H);
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) z[j * W + i] = pz(i, j);
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i < cw; i++) {
+        const v00 = j * W + i, v01 = v00 + W, v11 = v01 + 1, v10 = v00 + 1;
+        if (k(i, j, 0)) full.push(v00, v01, v11);
+        if (k(i, j, 1)) full.push(v00, v11, v10);
+      }
+    }
+    for (const v of full) uses[v]++;
+    const fixed = new Uint8Array(W * H);
+    for (let v = 0; v < W * H; v++) fixed[v] = uses[v] < 6 || (outline && outline[v]) ? 1 : 0; // 6 triangles = an inner vertex
+    topIdx = simplifyHeightTriangles(full, W, H, z, fixed, Number(simplifyMm), { onFloor: isSolid && bMm === 0 });
+    keptCount = topIdx.length / 3;
+  }
+
   const tris = new Float32Array((keptCount + wallTris + backTris) * 9);
   let ptr = 0;
   const push = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
@@ -324,7 +348,12 @@ export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
     tris[ptr++] = bx; tris[ptr++] = by; tris[ptr++] = bz;
     tris[ptr++] = cx; tris[ptr++] = cy; tris[ptr++] = cz;
   };
-  for (let j = 0; j < ch; j++) {
+  const gi = (v) => v % W, gj = (v) => (v - (v % W)) / W; // grid vertex index -> (i, j)
+  for (let n = 0; topIdx && n < topIdx.length; n += 3) {
+    const a = topIdx[n], b = topIdx[n + 1], c = topIdx[n + 2];
+    push(px(gi(a)), py(gj(a)), pz(gi(a), gj(a)), px(gi(b)), py(gj(b)), pz(gi(b), gj(b)), px(gi(c)), py(gj(c)), pz(gi(c), gj(c)));
+  }
+  for (let j = 0; j < ch && !topIdx; j++) {
     const y0 = py(j), y1 = py(j + 1);
     for (let i = 0; i < cw; i++) {
       const t0 = k(i, j, 0), t1 = k(i, j, 1);

@@ -1050,9 +1050,14 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Simplify mesh: an STL-only option (the views and the other exports always use the full surface).
+const simplifyEl = $('in-simplify'), simplifyTolEl = $('in-simplify-tol');
+simplifyEl.addEventListener('change', () => { $('simplify-tol-row').hidden = !simplifyEl.checked; });
+
 $('btn-stl').addEventListener('click', () => {
   if (!raw) return;
-  const { tris } = heightmapToMesh(raw, srcW, srcH, reliefOptions(exportGridSide()));
+  const simplifyMm = simplifyEl.checked ? Number(simplifyTolEl.value) || 0 : 0;
+  const { tris } = heightmapToMesh(raw, srcW, srcH, { ...reliefOptions(exportGridSide()), simplifyMm });
   if (!tris.length) {
     setStatus('Nothing to export: the relief is 0 everywhere, and 0 areas are cut out (base 0 or Cut out 0). Raise the relief, or set a base above 0 with Cut out 0 off.');
     return;
