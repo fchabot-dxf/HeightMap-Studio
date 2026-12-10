@@ -463,6 +463,34 @@ async function main() {
     eq(await ev(`__t.shown('edit-group')`), false, 'a late result of the cancelled job is ignored');
   });
 
+  // HM-E item 2: the 3D view's light is a disc you drag, plus Low light and Reset; kept per device, not in the project.
+  await test('E2 3D light: drag, Low light, Reset, kept on this device after a reload', async () => {
+    await loadPhoto(120, 80, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '3d').click()`);
+    await waitFor(`__t.shown('light-disc')`, 'light control in the 3D view');
+    const dot = () => ev(`document.getElementById('light-dot').style.transform`);
+    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'default light (the old fixed light, from the front right, 60 deg high)');
+    const [cx, cy] = await ev(`(() => { const r = document.getElementById('light-disc').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', buttons: 1, clickCount: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + 40, y: cy + 3, button: 'left', buttons: 1 }); // outside the disc: captured, on its edge
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy - 16, button: 'left', buttons: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy - 16, button: 'left', buttons: 0, clickCount: 1 });
+    eq(await ev(`localStorage.getItem('hm-light')`), '90.00,45.00', 'dragged half way up the disc: from the top, 45 deg high');
+    await ev(`__t.click('btn-light-low')`);
+    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], ['180.00,12.00', 'translate(-27.7px, 0px)'], 'Low light: raking from the left');
+    await sleep(1300); // the autosave (1 s after the height map arrived)
+    await S('Page.navigate', { url: `${base}/index.html` }); // same storage
+    await waitFor(`document.readyState === 'complete' && !!document.getElementById('light-dot')`, 'reload');
+    eq(await dot(), 'translate(-27.7px, 0px)', 'kept after a reload');
+    const rec = await ev(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const st = r.result.transaction('projects').objectStore('projects').get('__autosave__'); st.onsuccess = () => res(st.result ? JSON.stringify(st.result.settings) : null); }; })`);
+    if (!rec || /light/i.test(rec)) throw new Error(`the autosaved project must exist and not carry the light: ${rec}`);
+    await ev(`__t.click('btn-light-reset')`);
+    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'Reset: the default light, nothing stored');
+  });
+
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
   await test('11 iPadOS is treated as mobile', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');

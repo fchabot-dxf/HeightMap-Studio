@@ -414,6 +414,54 @@ function render2dPreview() {
   ctx.putImageData(img, 0, 0);
 }
 
+// 3D view light: its direction is kept per device (localStorage), not in the project; exports never see it.
+// Azimuth in degrees counter-clockwise from +X (the relief's right) seen from above, elevation above the relief.
+const LIGHT_KEY = 'hm-light';
+const LIGHT_POS = [80, -100, 220]; // the light as it always was: the default
+const LIGHT_DIST = Math.hypot(...LIGHT_POS);
+const LIGHT_DEFAULT = { az: Math.atan2(LIGHT_POS[1], LIGHT_POS[0]) * 180 / Math.PI, el: Math.atan2(LIGHT_POS[2], Math.hypot(LIGHT_POS[0], LIGHT_POS[1])) * 180 / Math.PI };
+const LIGHT_LOW = { az: 180, el: 12 }; // raking light from the left: shows the relief's detail
+const LIGHT_MIN_EL = 2;
+const lightDisc = $('light-disc'), lightDot = $('light-dot');
+let light = (() => {
+  const [az, el] = String(localStorage.getItem(LIGHT_KEY) || '').split(',').map(Number);
+  return Number.isFinite(az) && Number.isFinite(el) ? { az, el } : { ...LIGHT_DEFAULT };
+})();
+/** Show the light on the disc (centre = overhead, edge = on the horizon) and aim the 3D view's light. */
+function syncLight() {
+  const r = ((90 - light.el) / 90) * 32, a = (light.az * Math.PI) / 180;
+  lightDot.style.transform = `translate(${(r * Math.cos(a)).toFixed(1)}px, ${(-r * Math.sin(a)).toFixed(1)}px)`;
+  lightDisc.setAttribute('aria-valuetext', `from ${Math.round(light.az)}°, ${Math.round(light.el)}° high`);
+  if (!threeState) return;
+  const az = (light.az * Math.PI) / 180, el = (light.el * Math.PI) / 180;
+  threeState.light.position.set(LIGHT_DIST * Math.cos(el) * Math.cos(az), LIGHT_DIST * Math.cos(el) * Math.sin(az), LIGHT_DIST * Math.sin(el));
+}
+function setLight(next) {
+  light = { az: next.az, el: Math.max(LIGHT_MIN_EL, Math.min(90, next.el)) };
+  localStorage.setItem(LIGHT_KEY, `${light.az.toFixed(2)},${light.el.toFixed(2)}`);
+  syncLight();
+}
+const lightFromPointer = (ev) => {
+  const b = lightDisc.getBoundingClientRect();
+  const dx = ev.clientX - (b.left + b.width / 2), dy = (b.top + b.height / 2) - ev.clientY;
+  setLight({ az: (Math.atan2(dy, dx) * 180) / Math.PI, el: 90 * (1 - Math.min(1, Math.hypot(dx, dy) / (b.width / 2))) });
+};
+let lightDrag = false;
+lightDisc.addEventListener('pointerdown', (ev) => {
+  lightDrag = true;
+  lightDisc.setPointerCapture(ev.pointerId);
+  lightFromPointer(ev);
+});
+lightDisc.addEventListener('pointermove', (ev) => { if (lightDrag) lightFromPointer(ev); });
+for (const t of ['pointerup', 'pointercancel']) lightDisc.addEventListener(t, () => { lightDrag = false; });
+$('btn-light-low').addEventListener('click', () => setLight(LIGHT_LOW));
+$('btn-light-reset').addEventListener('click', () => {
+  localStorage.removeItem(LIGHT_KEY);
+  light = { ...LIGHT_DEFAULT };
+  syncLight();
+});
+syncLight();
+
 async function buildThree() {
   const [THREE, { OrbitControls }] = await Promise.all([
     import('three'),
@@ -433,7 +481,7 @@ async function buildThree() {
   controls.enableDamping = true;
   scene.add(new THREE.AmbientLight(0xffffff, 0.55));
   const dl = new THREE.DirectionalLight(0xffffff, 0.95);
-  dl.position.set(80, -100, 220);
+  dl.position.set(...LIGHT_POS);
   scene.add(dl);
   const fill = new THREE.DirectionalLight(0x93c5fd, 0.25);
   fill.position.set(-100, 120, 80);
@@ -457,7 +505,8 @@ async function buildThree() {
     requestAnimationFrame(tick);
   };
   tick();
-  threeState = { THREE, mesh, camera, controls };
+  threeState = { THREE, mesh, camera, controls, light: dl };
+  syncLight();
   return threeState;
 }
 
