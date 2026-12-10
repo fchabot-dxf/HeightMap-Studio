@@ -1,6 +1,8 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
 import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, photometricStereoDepth, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
+import { reliefSizeMm } from './heightmap.js';
+import { bitReach, unreachable } from './bit-reach.js';
 
 const $ = (id) => document.getElementById(id);
 // Phone or tablet: decided here only; the worker gets it in each job message.
@@ -52,6 +54,16 @@ $('brush-slot').appendChild(brushGroup);
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
 if (isMobile) modelEl.querySelector('option[value="large"]').remove();
+// High detail (tiled AI depth) needs several times the memory: PC only, and only for the AI depth models.
+const hiDetailEl = $('in-hi-detail');
+function syncHiDetail() {
+  const ai = !['texture', 'photometric'].includes(modelEl.value);
+  $('hi-detail-row').hidden = isMobile || !ai;
+  $('hi-detail-note').hidden = isMobile || !ai || !hiDetailEl.checked;
+}
+modelEl.addEventListener('change', syncHiDetail);
+hiDetailEl.addEventListener('change', syncHiDetail);
+syncHiDetail();
 
 /** One plain status line for errors and notices (no popups). Empty text hides it. */
 function setStatus(text) {
@@ -448,6 +460,61 @@ function currentProcessed(maxSide = exportGridSide()) {
   return processDepthGrid(raw, srcW, srcH, reliefOptions(maxSide));
 }
 
+// Bit preview (Export tab, display only): where a bit of this shape can't get down to, tinted in the 2D and 3D views.
+// Worked out on the 3D view's grid (BIT_PREVIEW_SIDE), the 2D view reads it at its own pixels. At most once per animation
+// frame (a second redraw in the same frame shows the last tint and asks for the next frame), and not while a Size or Tune
+// slider is being dragged: it comes back when the slider is let go.
+const BIT_PREVIEW_SIDE = 360;
+const BIT_MISS_MM = 0.05;
+const BIT_TINT = [255, 90, 40];
+const bitShapeEl = $('in-bit-shape'), bitDiaEl = $('in-bit-dia'), bitAngleEl = $('in-bit-angle'), bitShowEl = $('in-bit-show');
+let bitUnit = 'mm'; // the unit bitDiaEl's number is in
+let bitMissMemo = null; // this redraw's { W, H, miss }
+let bitMissLast = null; // the last one worked out
+let bitFrameUsed = false; // one was worked out in this animation frame
+let sliderDrag = false; // a Size or Tune slider is being dragged
+editGroup.addEventListener('pointerdown', (ev) => {
+  if (ev.target.matches('#edit-pane-size input[type="range"], #edit-pane-tune input[type="range"]')) sliderDrag = true;
+});
+for (const t of ['pointerup', 'pointercancel']) {
+  window.addEventListener(t, () => {
+    if (!sliderDrag) return;
+    sliderDrag = false;
+    if (bitShowEl.checked) requestRender();
+  });
+}
+/** The diameter field follows the document's unit (also when a project brings another unit). */
+function syncBitUnit() {
+  if (bitUnit === unitEl.value) return;
+  const mm = (Number(bitDiaEl.value) || 0) * (bitUnit === 'in' ? 25.4 : 1);
+  bitUnit = unitEl.value;
+  bitDiaEl.value = String(Number((mm / per()).toFixed(bitUnit === 'in' ? 4 : 3)));
+  $('bit-unit').textContent = bitUnit;
+}
+function bitMiss() {
+  if (!bitShowEl.checked || !raw || sliderDrag) return null;
+  if (bitMissMemo) return bitMissMemo;
+  if (bitFrameUsed) {
+    requestRender();
+    return bitMissLast;
+  }
+  bitFrameUsed = true;
+  requestAnimationFrame(() => { bitFrameUsed = false; });
+  const opts = reliefOptions(BIT_PREVIEW_SIDE);
+  const { W, H, data, mask: m } = processDepthGrid(raw, srcW, srcH, opts);
+  const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, opts);
+  const h = data.map((v) => v * zMm);
+  const material = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) material[i] = (!m || m[i]) && !(opts.holes && data[i] <= 0) ? 1 : 0; // cut-out 0 is not material
+  const bit = { shape: bitShapeEl.value, diameterMm: Math.max(0.1, (Number(bitDiaEl.value) || 0) * per()), angleDeg: Number(bitAngleEl.value) || 60 };
+  const reach = bitReach(h, W, H, wMm / (W - 1), hMm / (H - 1), bit);
+  bitMissMemo = { W, H, miss: unreachable(h, reach, { minMm: BIT_MISS_MM, mask: material }) };
+  bitMissLast = bitMissMemo;
+  return bitMissMemo;
+}
+bitShapeEl.addEventListener('change', () => { $('bit-angle-row').hidden = bitShapeEl.value !== 'v'; renderAll(); });
+for (const el of [bitDiaEl, bitAngleEl, bitShowEl]) el.addEventListener('change', renderAll);
+
 function render2dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
   const { W, H, data, mask: outMask, top } = currentProcessed(640);
@@ -466,9 +533,68 @@ function render2dPreview() {
       img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = 255;
     }
   }
+  const bm = bitMiss();
+  for (let y = 0; bm && y < H; y++) {
+    const by = Math.round((y * (bm.H - 1)) / (H - 1));
+    for (let x = 0; x < W; x++) {
+      if (!bm.miss[by * bm.W + Math.round((x * (bm.W - 1)) / (W - 1))]) continue;
+      const p = (y * W + x) * 4;
+      for (let c = 0; c < 3; c++) img.data[p + c] = Math.round(0.35 * img.data[p + c] + 0.65 * BIT_TINT[c]);
+      img.data[p + 3] = 255;
+    }
+  }
   ctx.putImageData(img, 0, 0);
 }
 
+// 3D view light: its direction is kept per device (localStorage), not in the project; exports never see it.
+// Azimuth in degrees counter-clockwise from +X (the relief's right) seen from above, elevation above the relief.
+const LIGHT_KEY = 'hm-light';
+const LIGHT_POS = [80, -100, 220]; // the light as it always was: the default
+const LIGHT_DIST = Math.hypot(...LIGHT_POS);
+const LIGHT_DEFAULT = { az: Math.atan2(LIGHT_POS[1], LIGHT_POS[0]) * 180 / Math.PI, el: Math.atan2(LIGHT_POS[2], Math.hypot(LIGHT_POS[0], LIGHT_POS[1])) * 180 / Math.PI };
+const LIGHT_LOW = { az: 180, el: 12 }; // raking light from the left: shows the relief's detail
+const LIGHT_MIN_EL = 2;
+const lightDisc = $('light-disc'), lightDot = $('light-dot');
+let light = (() => {
+  const [az, el] = String(localStorage.getItem(LIGHT_KEY) || '').split(',').map(Number);
+  return Number.isFinite(az) && Number.isFinite(el) ? { az, el } : { ...LIGHT_DEFAULT };
+})();
+/** Show the light on the disc (centre = overhead, edge = on the horizon) and aim the 3D view's light. */
+function syncLight() {
+  const r = ((90 - light.el) / 90) * 32, a = (light.az * Math.PI) / 180;
+  lightDot.style.transform = `translate(${(r * Math.cos(a)).toFixed(1)}px, ${(-r * Math.sin(a)).toFixed(1)}px)`;
+  lightDisc.setAttribute('aria-valuetext', `from ${Math.round(light.az)}°, ${Math.round(light.el)}° high`);
+  if (!threeState) return;
+  const az = (light.az * Math.PI) / 180, el = (light.el * Math.PI) / 180;
+  threeState.light.position.set(LIGHT_DIST * Math.cos(el) * Math.cos(az), LIGHT_DIST * Math.cos(el) * Math.sin(az), LIGHT_DIST * Math.sin(el));
+}
+function setLight(next) {
+  light = { az: next.az, el: Math.max(LIGHT_MIN_EL, Math.min(90, next.el)) };
+  localStorage.setItem(LIGHT_KEY, `${light.az.toFixed(2)},${light.el.toFixed(2)}`);
+  syncLight();
+}
+const lightFromPointer = (ev) => {
+  const b = lightDisc.getBoundingClientRect();
+  const dx = ev.clientX - (b.left + b.width / 2), dy = (b.top + b.height / 2) - ev.clientY;
+  setLight({ az: (Math.atan2(dy, dx) * 180) / Math.PI, el: 90 * (1 - Math.min(1, Math.hypot(dx, dy) / (b.width / 2))) });
+};
+let lightDrag = false;
+lightDisc.addEventListener('pointerdown', (ev) => {
+  lightDrag = true;
+  lightDisc.setPointerCapture(ev.pointerId);
+  lightFromPointer(ev);
+});
+lightDisc.addEventListener('pointermove', (ev) => { if (lightDrag) lightFromPointer(ev); });
+for (const t of ['pointerup', 'pointercancel']) lightDisc.addEventListener(t, () => { lightDrag = false; });
+$('btn-light-low').addEventListener('click', () => setLight(LIGHT_LOW));
+$('btn-light-reset').addEventListener('click', () => {
+  localStorage.removeItem(LIGHT_KEY);
+  light = { ...LIGHT_DEFAULT };
+  syncLight();
+});
+syncLight();
+
+const RELIEF_COLOR = 0xd8c3a5;
 async function buildThree() {
   const [THREE, { OrbitControls }] = await Promise.all([
     import('three'),
@@ -488,14 +614,14 @@ async function buildThree() {
   controls.enableDamping = true;
   scene.add(new THREE.AmbientLight(0xffffff, 0.55));
   const dl = new THREE.DirectionalLight(0xffffff, 0.95);
-  dl.position.set(80, -100, 220);
+  dl.position.set(...LIGHT_POS);
   scene.add(dl);
   const fill = new THREE.DirectionalLight(0x93c5fd, 0.25);
   fill.position.set(-100, 120, 80);
   scene.add(fill);
   const mesh = new THREE.Mesh(
     new THREE.BufferGeometry(),
-    new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
+    new THREE.MeshStandardMaterial({ color: RELIEF_COLOR, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
   );
   scene.add(mesh);
   const tick = () => {
@@ -512,7 +638,8 @@ async function buildThree() {
     requestAnimationFrame(tick);
   };
   tick();
-  threeState = { THREE, mesh, camera, controls };
+  threeState = { THREE, mesh, camera, controls, light: dl };
+  syncLight();
   return threeState;
 }
 
@@ -523,7 +650,7 @@ async function render3dPreview() {
     if (!threePromise) threePromise = buildThree().catch((err) => { threePromise = null; throw err; });
     await threePromise;
   }
-  const { tris, widthMm: w, heightMm: h, totalDepthMm: d } = heightmapToMesh(raw, srcW, srcH, reliefOptions(360));
+  const { tris, widthMm: w, heightMm: h, totalDepthMm: d, W: gw, H: gh, data: gz, baseMm: gb, depthMm: gd } = heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE));
   const geom = new threeState.THREE.BufferGeometry();
   // Center geometry around origin
   const centered = new Float32Array(tris.length);
@@ -534,6 +661,24 @@ async function render3dPreview() {
   }
   geom.setAttribute('position', new threeState.THREE.BufferAttribute(centered, 3));
   geom.computeVertexNormals();
+  // Bit preview: top vertices on a grid point the bit can't reach take the tint (vertex colours), the rest the relief colour.
+  const last = bitMiss(), bm = last && last.W === gw && last.H === gh ? last : null; // the last tint may be for another grid
+  if (bm) {
+    const { THREE } = threeState, base = new THREE.Color(RELIEF_COLOR), tint = new THREE.Color().setRGB(...BIT_TINT.map((c) => c / 255), THREE.SRGBColorSpace);
+    const col = new Float32Array(tris.length);
+    for (let i = 0; i < tris.length; i += 3) {
+      const gi = Math.round((tris[i] / w) * (gw - 1)), gj = Math.round(((h - tris[i + 1]) / h) * (gh - 1)), g = gj * gw + gi;
+      const c = bm.miss[g] && Math.abs(tris[i + 2] - (gb + gz[g] * gd)) < 1e-3 ? tint : base;
+      col[i] = c.r; col[i + 1] = c.g; col[i + 2] = c.b;
+    }
+    geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  const mat = threeState.mesh.material;
+  if (mat.vertexColors !== !!bm) {
+    mat.vertexColors = !!bm;
+    mat.color.set(bm ? 0xffffff : RELIEF_COLOR);
+    mat.needsUpdate = true;
+  }
   threeState.mesh.geometry.dispose();
   threeState.mesh.geometry = geom;
 }
@@ -557,6 +702,8 @@ function syncExportOptions() {
 }
 
 function renderAll() {
+  bitMissMemo = null; // the relief or the bit may have changed since the last redraw
+  syncBitUnit();
   if (raw) {
     const side = exportGridSide();
     const scale = Math.min(1, side / Math.max(srcW, srcH));
@@ -733,6 +880,7 @@ function onWorkerCrash(ev) {
   else setStatus(text);
 }
 $('btn-cancel-job').addEventListener('click', () => {
+  if (meshJob) { endMeshJob(); return; } // Cancel stops the STL build, not the stage
   abandonJob();
   setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
 });
@@ -760,6 +908,9 @@ function showProgress(m) {
       : (Number.isFinite(m.progress) ? `${m.progress}%` : '');
     progMsg.textContent = `Loading ${m.modelLabel || ''} model (${m.backend})… ${amount}`;
     if (Number.isFinite(m.progress)) progBar.style.width = `${m.progress}%`;
+  } else if (m.phase === 'infer' && m.tiles) {
+    progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})… ${m.tile ? `tile ${m.tile} of ${m.tiles}` : 'whole image'}`;
+    progBar.style.width = `${Math.round((100 * m.tile) / m.tiles)}%`;
   } else if (m.phase === 'infer') {
     progMsg.textContent = `Running ${m.modelLabel || 'AI'} (${m.backend})…`;
     progBar.style.width = '100%';
@@ -849,7 +1000,8 @@ async function runImageOp(op) {
     return;
   }
   if (!job || job.id !== id) { cropped.close(); return; }
-  getWorker().postMessage({ id, op, bitmap: cropped, model, mobile: isMobile }, [cropped]);
+  const tiled = op === 'depth' && !isMobile && hiDetailEl.checked;
+  getWorker().postMessage({ id, op, bitmap: cropped, model, mobile: isMobile, tiled }, [cropped]);
 }
 
 $('btn-rmbg').addEventListener('click', () => runImageOp('remove-bg'));
@@ -1053,11 +1205,55 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Simplify mesh: an STL-only option (the views and the other exports always use the full surface). It is built in
+// mesh-worker.js (the same heightmapToMesh + trisToBinaryStl) so the page stays responsive; the progress box shows the
+// simplifier's pass and Cancel stops it.
+const simplifyEl = $('in-simplify'), simplifyTolEl = $('in-simplify-tol');
+simplifyEl.addEventListener('change', () => { $('simplify-tol-row').hidden = !simplifyEl.checked; });
+const NOTHING_TO_EXPORT = 'Nothing to export: the relief is 0 everywhere, and 0 areas are cut out (base 0 or Cut out 0). Raise the relief, or set a base above 0 with Cut out 0 off.';
+let meshJob = null; // { worker, name } while a simplified STL is being built
+function endMeshJob() {
+  if (!meshJob) return;
+  meshJob.worker.terminate();
+  meshJob = null;
+  progBox.hidden = stageMode !== 'loading';
+}
+
 $('btn-stl').addEventListener('click', () => {
   if (!raw) return;
-  const { tris } = heightmapToMesh(raw, srcW, srcH, reliefOptions(exportGridSide()));
+  const simplifyMm = simplifyEl.checked ? Number(simplifyTolEl.value) || 0 : 0;
+  const opts = { ...reliefOptions(exportGridSide()), simplifyMm };
+  if (simplifyMm > 0) {
+    endMeshJob();
+    const job = { worker: new Worker(new URL('./mesh-worker.js', import.meta.url), { type: 'module' }), name: fileName };
+    meshJob = job;
+    progMsg.textContent = 'Simplifying…';
+    progBar.style.width = '0%';
+    progBox.hidden = false;
+    job.worker.addEventListener('message', (ev) => {
+      if (meshJob !== job) return;
+      const m = ev.data;
+      if (m.type === 'progress') {
+        progMsg.textContent = `Simplifying… pass ${m.pass}, ${m.pct}%`;
+        progBar.style.width = `${m.pct}%`;
+      } else if (m.type === 'done') {
+        endMeshJob();
+        if (!m.stl) setStatus(NOTHING_TO_EXPORT);
+        else downloadBlob(new Blob([m.stl], { type: 'application/octet-stream' }), `${job.name}-relief.stl`);
+      }
+    });
+    job.worker.addEventListener('error', (ev) => {
+      if (meshJob !== job) return;
+      ev.preventDefault();
+      endMeshJob();
+      setStatus(`The STL could not be built (${ev.message || 'the mesh worker stopped: out of memory, or it could not load'}).`);
+    });
+    job.worker.postMessage({ raw, srcW, srcH, opts, label: fileName });
+    return;
+  }
+  const { tris } = heightmapToMesh(raw, srcW, srcH, opts);
   if (!tris.length) {
-    setStatus('Nothing to export: the relief is 0 everywhere, and 0 areas are cut out (base 0 or Cut out 0). Raise the relief, or set a base above 0 with Cut out 0 off.');
+    setStatus(NOTHING_TO_EXPORT);
     return;
   }
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);

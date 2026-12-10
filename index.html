@@ -37,7 +37,11 @@
     .stage { position: relative; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; background: repeating-conic-gradient(#171c28 0% 25%, #111520 0% 50%) 0 0 / 20px 20px; overflow: hidden; }
     .stage.split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: center; justify-items: center; }
     #view-2d, #view-3d { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
-    #view-3d { width: 100%; height: 100%; }
+    #view-3d { width: 100%; height: 100%; position: relative; }
+    .light-ctl { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px; border-radius: 10px; background: rgba(22,27,38,0.88); border: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+    .light-disc { position: relative; width: 64px; height: 64px; border-radius: 50%; background: radial-gradient(circle, #3a4256 0%, #1f2636 70%); border: 1px solid var(--border); touch-action: none; cursor: grab; }
+    .light-dot { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #fde68a; box-shadow: 0 0 8px #fde68a; pointer-events: none; }
+    .light-ctl button { min-height: 26px; padding: 2px 6px; font-size: 11px; width: 100%; }
     #view-2d[hidden], #view-3d[hidden] { display: none; }
     .undo-redo { position: absolute; top: 8px; left: 8px; z-index: 3; display: inline-flex; gap: 6px; }
     .undo-redo[hidden] { display: none; }
@@ -54,6 +58,7 @@
     .card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); }
     .sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    label.fld[hidden] { display: none; }
     label.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
     label.fld[hidden] { display: none; }
     .lbl-top { display: flex; justify-content: space-between; }
@@ -63,6 +68,7 @@
     input[type="number"], select { height: 38px; border-radius: 8px; border: 1px solid var(--border); background: var(--field); color: var(--text); padding: 0 10px; font-size: 14px; width: 100%; }
     input[type="range"] { width: 100%; accent-color: var(--accent); height: 28px; }
     .chk { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+    .chk[hidden] { display: none; }
     .erase-row { display: flex; align-items: center; gap: 8px; }
     .erase-row input[type="range"] { flex: 1; }
     .brush-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -154,7 +160,14 @@
           <button type="button" id="btn-undo" title="Undo" aria-label="Undo" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
           <button type="button" id="btn-redo" title="Redo" aria-label="Redo" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
         </span>
-        <div id="view-3d" hidden></div>
+        <div id="view-3d" hidden>
+          <div class="light-ctl" id="light-ctl" title="3D view light: drag the dot (centre = overhead, edge = low from that side). Kept on this device; exports are not affected.">
+            <span>Light</span>
+            <div class="light-disc" id="light-disc" role="slider" aria-label="Light direction"><div class="light-dot" id="light-dot"></div></div>
+            <button type="button" id="btn-light-low">Low light</button>
+            <button type="button" id="btn-light-reset">Reset</button>
+          </div>
+        </div>
         <div class="progress-box" id="progress-box" hidden>
           <div id="progress-msg">Loading depth model…</div>
           <div class="bar"><div class="bar-fill" id="progress-bar"></div></div>
@@ -210,6 +223,8 @@
                   <option value="photometric">Photometric Stereo (4 Lights)</option>
                 </select>
               </label>
+              <label class="chk" id="hi-detail-row"><input type="checkbox" id="in-hi-detail"><span>High detail (slower)</span></label>
+              <div class="note" id="hi-detail-note" hidden>AI depth in overlapping tiles of a 2x larger crop, plus one whole-image pass: sharper detail, several times slower.</div>
               <div class="note" id="model-licence">Models and licences: Depth Small and Upscale (Swin2SR) are Apache-2.0. Depth Base and Large (CC-BY-NC-4.0) and Remove BG (RMBG-1.4, Bria licence) are for non-commercial use only.</div>
               <div class="row2">
                 <button type="button" id="btn-rotate">Rotate 90°</button>
@@ -337,12 +352,24 @@
                   <option value="surface">Surface only</option>
                 </select>
               </label>
+              <label class="chk"><input type="checkbox" id="in-simplify"><span>Simplify mesh (smaller STL)</span></label>
+              <label class="fld" id="simplify-tol-row" hidden><span>Tolerance (mm): merges flat and gently curved areas, never moves the surface more than this</span><input type="number" id="in-simplify-tol" min="0.001" max="1" step="0.01" value="0.02"></label>
               <button type="button" class="primary" id="btn-stl">Download STL</button>
               <div class="row2">
                 <button type="button" id="btn-step">STEP</button>
                 <button type="button" id="btn-png">Heightmap PNG</button>
               </div>
               <div class="note" id="step-note" hidden></div>
+              <div class="sec-title">Bit preview</div>
+              <div class="row2">
+                <label class="fld"><span>Bit</span>
+                  <select id="in-bit-shape"><option value="flat">Flat</option><option value="ball">Ball</option><option value="v">V</option></select>
+                </label>
+                <label class="fld"><span>Diameter (<span id="bit-unit">mm</span>)</span><input type="number" id="in-bit-dia" min="0.1" step="any" value="3.175"></label>
+              </div>
+              <label class="fld" id="bit-angle-row" hidden><span>V angle (°)</span><input type="number" id="in-bit-angle" min="10" max="150" step="any" value="60"></label>
+              <label class="chk"><input type="checkbox" id="in-bit-show"><span>Show what the bit can't reach</span></label>
+              <div class="note">Tinted: places where this bit leaves more than 0.05 mm of material, whatever way it comes in. Preview only: the exports are unchanged.</div>
             </div>
           </div>
           <div class="card" id="brush-group" hidden>

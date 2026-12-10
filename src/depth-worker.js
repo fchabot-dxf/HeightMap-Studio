@@ -1,5 +1,6 @@
 // src/depth-worker.js — Browser Web Worker for Depth Anything V2, RMBG-1.4 background removal, and Swin2SR 2x upscaling.
 import { fillNonFinite } from './depth-fill.js';
+import { tileLayout, resizeBilinear, stitchDepthTiles } from './depth-tiles.js';
 
 const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
 const HF_HOST = 'https://huggingface.co';
@@ -22,6 +23,10 @@ const MODELS = {
 // transformers.js weight file name per dtype: onnx/model<suffix>.onnx
 const DTYPE_SUFFIX = { fp32: '', fp16: '_fp16', q8: '_quantized' };
 const weightUrl = (key, dtype) => `${HF_HOST}/${MODELS[key].id}/resolve/main/onnx/model${DTYPE_SUFFIX[dtype]}.onnx`;
+
+// High detail: the crop at up to this many times the model's input side, in tiles of the input side overlapping by this much.
+const HIRES_FACTOR = 2;
+const TILE_OVERLAP = 0.3;
 
 const pipes = new Map();
 let transformersPromise = null;
@@ -132,6 +137,36 @@ function bitmapToCanvas(bitmap, maxDim) {
   return { canvas, ctx, w, h };
 }
 
+/** The model's raw depth tensor as { data, W, H }, or null. */
+function depthTensor(res) {
+  const depth = res && res.predicted_depth ? res.predicted_depth : null;
+  if (!depth || !depth.data || !depth.dims) return null;
+  const dims = depth.dims;
+  return { data: depth.data, H: dims[dims.length - 2], W: dims[dims.length - 1] };
+}
+
+/** Depth scaled to 0..1 over the pixels `mask` keeps (outside it: 0), NaN filled from neighbours; null when it is empty or flat. */
+function normalizeDepth(data, W, H, mask) {
+  let mn = Infinity, mx = -Infinity, finite = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (mask && !mask[i]) continue;
+    const v = data[i];
+    if (!Number.isFinite(v)) continue;
+    finite++;
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+  }
+  if (finite === 0 || mx - mn <= 1e-6) return null;
+  const span = mx - mn;
+  const raw = new Float32Array(data.length);
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i];
+    raw[i] = mask && !mask[i] ? 0 : (Number.isFinite(v) ? (v - mn) / span : NaN);
+  }
+  const filled = fillNonFinite(raw, W, H, mask);
+  return { raw, filled };
+}
+
 self.addEventListener('message', (ev) => {
   const d = ev.data || {};
   if (d.type === 'confirm-reply') {
@@ -143,7 +178,7 @@ self.addEventListener('message', (ev) => {
   runJob(d);
 });
 
-async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false }) {
+async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false, tiled = false }) {
   if (!id || !bitmap) return;
   const job = { id, post: (p) => self.postMessage({ id, type: 'progress', ...p }) };
   try {
@@ -205,7 +240,11 @@ async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false
     const cfg = { ...hw, modelLabel: picked.label, maxDim: picked.maxDim, dtype };
     let { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}:${cfg.dtype}`, 'depth-estimation', chosen, cfg, job);
     job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
-    const { ctx, w, h } = bitmapToCanvas(bitmap, used.maxDim || 518);
+    const maxDim = used.maxDim || 518;
+    const { canvas, ctx, w, h } = bitmapToCanvas(bitmap, tiled ? HIRES_FACTOR * maxDim : maxDim);
+    // A crop no larger than one tile is the plain single pass (bitmapToCanvas gave the same canvas for both).
+    const layout = tiled ? tileLayout(w, h, maxDim, TILE_OVERLAP) : [];
+    const tiles = layout.length > 1 ? layout : null;
     const imgData = ctx.getImageData(0, 0, w, h);
     const rgba = new Uint8ClampedArray(imgData.data.buffer);
     const alpha = new Uint8Array(w * h);
@@ -218,13 +257,10 @@ async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false
         rgba[i * 4] = 128; rgba[i * 4 + 1] = 128; rgba[i * 4 + 2] = 128; rgba[i * 4 + 3] = 255;
       }
     }
-    const rawImg = new mod.RawImage(rgba, w, h, 4);
-    let out = await pipe(rawImg);
     const extractDepth = (res) => {
-      const depth = res && res.predicted_depth ? res.predicted_depth : null;
-      if (!depth || !depth.data || !depth.dims) return null;
-      const dims = depth.dims;
-      const H = dims[dims.length - 2], W = dims[dims.length - 1];
+      const t = depthTensor(res);
+      if (!t) return null;
+      const { W, H } = t;
       const mask = hasAlpha ? new Uint8Array(W * H) : null;
       if (mask) {
         for (let y = 0; y < H; y++) {
@@ -235,34 +271,55 @@ async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false
           }
         }
       }
-      let mn = Infinity, mx = -Infinity, finite = 0;
-      for (let i = 0; i < depth.data.length; i++) {
-        if (mask && !mask[i]) continue;
-        const v = depth.data[i];
-        if (!Number.isFinite(v)) continue;
-        finite++;
-        if (v < mn) mn = v;
-        if (v > mx) mx = v;
-      }
-      if (finite === 0 || mx - mn <= 1e-6) return null;
-      const span = mx - mn;
-      const raw = new Float32Array(depth.data.length);
-      for (let i = 0; i < depth.data.length; i++) {
-        const v = depth.data[i];
-        raw[i] = mask && !mask[i] ? 0 : (Number.isFinite(v) ? (v - mn) / span : NaN);
-      }
-      const filled = fillNonFinite(raw, W, H, mask);
-      return { W, H, raw, mask, filled };
+      const norm = normalizeDepth(t.data, W, H, mask);
+      return norm && { W, H, mask, ...norm };
     };
 
-    let parsed = extractDepth(out);
-    if (!parsed && used.device !== 'wasm') {
-      const wasmCfg = { ...cfg, device: 'wasm', dtype: 'q8' };
-      const fb = await getCachedPipeline(`depth:${picked.id}:wasm-q8`, 'depth-estimation', chosen, wasmCfg, job);
-      used = fb.cfg;
-      job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
-      out = await fb.pipe(new fb.mod.RawImage(rgba, w, h, 4));
+    let parsed = null;
+    if (tiles) {
+      // High detail: one whole-image pass at the model's own size, then each tile; tiles are fitted to the whole pass.
+      ctx.putImageData(imgData, 0, 0); // the crop with its transparent pixels greyed, as the model sees it
+      const ws = maxDim / Math.max(w, h), ww = Math.max(16, Math.round(w * ws)), wh = Math.max(16, Math.round(h * ws));
+      const small = new OffscreenCanvas(ww, wh).getContext('2d');
+      small.drawImage(canvas, 0, 0, ww, wh);
+      const wholeRgba = new Uint8ClampedArray(small.getImageData(0, 0, ww, wh).data.buffer);
+      const n = tiles.length;
+      job.post({ phase: 'infer', tile: 0, tiles: n, backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+      let whole = depthTensor(await pipe(new mod.RawImage(wholeRgba, ww, wh, 4)));
+      if (!(whole && normalizeDepth(whole.data, whole.W, whole.H, null)) && used.device !== 'wasm') {
+        const fb = await getCachedPipeline(`depth:${picked.id}:wasm-q8`, 'depth-estimation', chosen, { ...cfg, device: 'wasm', dtype: 'q8' }, job);
+        ({ pipe, cfg: used, mod } = fb);
+        job.post({ phase: 'infer', tile: 0, tiles: n, backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+        whole = depthTensor(await pipe(new mod.RawImage(wholeRgba, ww, wh, 4)));
+      }
+      if (whole && normalizeDepth(whole.data, whole.W, whole.H, null)) {
+        const wholeHi = resizeBilinear(whole.data, whole.W, whole.H, w, h);
+        const done = [];
+        for (let k = 0; k < n; k++) {
+          const t = tiles[k];
+          job.post({ phase: 'infer', tile: k + 1, tiles: n, backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+          const part = new Uint8ClampedArray(ctx.getImageData(t.x, t.y, t.w, t.h).data.buffer);
+          const d = depthTensor(await pipe(new mod.RawImage(part, t.w, t.h, 4)));
+          // A tile without depth has no fit: stitchDepthTiles keeps the whole pass there.
+          done.push({ ...t, data: d ? resizeBilinear(d.data, d.W, d.H, t.w, t.h) : new Float32Array(t.w * t.h).fill(NaN) });
+        }
+        const mask = hasAlpha ? alpha : null;
+        const { data } = stitchDepthTiles(wholeHi, w, h, done, { feather: Math.round(maxDim * TILE_OVERLAP), valid: mask });
+        const norm = normalizeDepth(data, w, h, mask);
+        parsed = norm && { W: w, H: h, mask, ...norm };
+      }
+    } else {
+      const rawImg = new mod.RawImage(rgba, w, h, 4);
+      let out = await pipe(rawImg);
       parsed = extractDepth(out);
+      if (!parsed && used.device !== 'wasm') {
+        const wasmCfg = { ...cfg, device: 'wasm', dtype: 'q8' };
+        const fb = await getCachedPipeline(`depth:${picked.id}:wasm-q8`, 'depth-estimation', chosen, wasmCfg, job);
+        used = fb.cfg;
+        job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
+        out = await fb.pipe(new fb.mod.RawImage(rgba, w, h, 4));
+        parsed = extractDepth(out);
+      }
     }
     if (!parsed) throw new Error(`${picked.label} model produced empty/NaN depth (try Base or Small)`);
     const { W, H, raw, mask, filled } = parsed;

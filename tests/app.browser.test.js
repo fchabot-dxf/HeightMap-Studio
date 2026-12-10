@@ -142,8 +142,14 @@ async function main() {
   // Scripted stand-in for the AI worker: records what the app posts, lets the test send replies.
   await S('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.__fake = { workers: [], posted: [] };
+    // The STL mesh worker (Simplify mesh) is the real one: it runs no model.
+    const RealWorker = window.Worker;
+    window.__meshWorkers = [];
     window.Worker = class FakeWorker extends EventTarget {
-      constructor(url) { super(); this.url = String(url); this.terminated = false; window.__fake.workers.push(this); }
+      constructor(url, opts) {
+        if (/mesh-worker[.]js/.test(String(url))) { const w = new RealWorker(url, opts); window.__meshWorkers.push(w); return w; }
+        super(); this.url = String(url); this.terminated = false; window.__fake.workers.push(this);
+      }
       postMessage(m) { const c = { ...m }; delete c.bitmap; c.worker = window.__fake.workers.indexOf(this); window.__fake.posted.push(c); }
       terminate() { this.terminated = true; }
       emit(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
@@ -431,6 +437,186 @@ async function main() {
     if (!((await ev('__count.toBlob')) - c0 >= 2)) throw new Error('changed photo was not re-encoded');
   });
 
+  // HM-E item 1: High detail (tiled AI depth) is a PC option, off by default; progress names the tile; Cancel stops it.
+  await test('E1 high detail: off by default, tiled job, tile k of n, Cancel between tiles', async () => {
+    await loadPhoto(120, 80, '#808080');
+    eq([await ev(`__t.shown('in-hi-detail')`), await ev(`document.getElementById('in-hi-detail').checked`)], [true, false], 'shown on PC, off');
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'texture'; m.dispatchEvent(new Event('change')); })()`);
+    eq(await ev(`__t.shown('in-hi-detail')`), false, 'hidden for Texture Relief');
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`);
+    await ev(`__t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    eq((await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).tiled, false, 'default job is not tiled');
+    await ev(`__t.click('btn-cancel-job')`);
+    await waitFor(`__t.shown('crop-group')`, 'back to the photo');
+    await ev(`__t.click('in-hi-detail')`);
+    eq(await ev(`__t.shown('hi-detail-note')`), true, 'the note says what High detail does');
+    await ev(`__t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'tiled job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    eq([job.tiled, job.mobile], [true, false], 'tiled job message');
+    const w = `__fake.workers[${job.worker}]`;
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 0, tiles: 6, backend: 'webgpu', modelLabel: 'Small' })`);
+    eq(await ev(`document.getElementById('progress-msg').textContent`), 'Running Small (webgpu)… whole image', 'whole pass');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 3, tiles: 6, backend: 'webgpu', modelLabel: 'Small' })`);
+    eq([await ev(`document.getElementById('progress-msg').textContent`), await ev(`document.getElementById('progress-bar').style.width`)],
+      ['Running Small (webgpu)… tile 3 of 6', '50%'], 'tile 3 of 6');
+    await ev(`__t.click('btn-cancel-job')`);
+    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'Cancel goes back to the photo');
+    eq(await ev(`${w}.terminated`), true, 'Cancel stops the worker between tiles');
+    await ev(`${w}.emit({ id: ${job.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
+    await frame();
+    eq(await ev(`__t.shown('edit-group')`), false, 'a late result of the cancelled job is ignored');
+  });
+
+  // HM-E item 2: the 3D view's light is a disc you drag, plus Low light and Reset; kept per device, not in the project.
+  await test('E2 3D light: drag, Low light, Reset, kept on this device after a reload', async () => {
+    await loadPhoto(120, 80, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '3d').click()`);
+    await waitFor(`__t.shown('light-disc')`, 'light control in the 3D view');
+    const dot = () => ev(`document.getElementById('light-dot').style.transform`);
+    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'default light (the old fixed light, from the front right, 60 deg high)');
+    const [cx, cy] = await ev(`(() => { const r = document.getElementById('light-disc').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', buttons: 1, clickCount: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + 40, y: cy + 3, button: 'left', buttons: 1 }); // outside the disc: captured, on its edge
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy - 16, button: 'left', buttons: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy - 16, button: 'left', buttons: 0, clickCount: 1 });
+    eq(await ev(`localStorage.getItem('hm-light')`), '90.00,45.00', 'dragged half way up the disc: from the top, 45 deg high');
+    await ev(`__t.click('btn-light-low')`);
+    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], ['180.00,12.00', 'translate(-27.7px, 0px)'], 'Low light: raking from the left');
+    await sleep(1300); // the autosave (1 s after the height map arrived)
+    await S('Page.navigate', { url: `${base}/index.html` }); // same storage
+    await waitFor(`document.readyState === 'complete' && !!document.getElementById('light-dot')`, 'reload');
+    eq(await dot(), 'translate(-27.7px, 0px)', 'kept after a reload');
+    const rec = await ev(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const st = r.result.transaction('projects').objectStore('projects').get('__autosave__'); st.onsuccess = () => res(st.result ? JSON.stringify(st.result.settings) : null); }; })`);
+    if (!rec || /light/i.test(rec)) throw new Error(`the autosaved project must exist and not carry the light: ${rec}`);
+    await ev(`__t.click('btn-light-reset')`);
+    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'Reset: the default light, nothing stored');
+  });
+
+  // HM-E item 3: Simplify mesh is an Export option, off by default; on, the STL is smaller (same mesh code as the tests).
+  await test('E3 simplify mesh: off by default, smaller STL when on', async () => {
+    await loadPhoto(160, 120, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`(() => { window.__stl = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__stl.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); })()`);
+    eq([await ev(`document.getElementById('in-simplify').checked`), await ev(`__t.shown('simplify-tol-row')`)], [false, false], 'off, no tolerance shown');
+    const stl = async () => {
+      const n = await ev('window.__stl.length');
+      await ev(`__t.click('btn-stl')`);
+      await waitFor(`window.__stl.length > ${n}`, 'STL download', 20000);
+      return ev(`window.__stl.at(-1).arrayBuffer().then((b) => [b.byteLength, new DataView(b).getUint32(80, true)])`);
+    };
+    const [fullBytes, fullTris] = await stl();
+    await ev(`__t.click('in-simplify')`);
+    eq([await ev(`__t.shown('simplify-tol-row')`), await ev(`document.getElementById('in-simplify-tol').value`)], [true, '0.02'], 'tolerance 0.02 mm shown');
+    const [simpBytes, simpTris] = await stl();
+    if (!(simpTris < fullTris / 2 && simpBytes === 84 + 50 * simpTris)) throw new Error(`simplified STL ${simpTris} tris / ${simpBytes} bytes vs full ${fullTris} / ${fullBytes}`);
+    await ev(`__t.click('in-simplify')`);
+    eq(await stl(), [fullBytes, fullTris], 'off again: the full STL');
+  });
+
+  // HM-E item 4: Bit preview tints what the bit can't reach in the 2D view; display only (STL and PNG unchanged).
+  await test('E4 bit preview: off by default, tints the 2D view, exports unchanged, diameter follows the unit', async () => {
+    await loadPhoto(160, 120, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`__t.setSlider('in-cut', 0)`); await frame();
+    await ev(`(() => { window.__blobs = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); })()`);
+    const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
+    const exportsNow = async () => {
+      await ev(`__t.click('btn-stl')`); await ev(`__t.click('btn-png')`);
+      await waitFor(`window.__blobs.length % 2 === 0 && window.__blobs.length > 0`, 'STL + PNG');
+      return ev(`Promise.all(window.__blobs.slice(-2).map((b) => b.arrayBuffer().then((a) => Array.from(new Uint8Array(a)).reduce((h, v) => (h * 31 + v) >>> 0, 7) + ':' + a.byteLength)))`);
+    };
+    eq([await ev(`document.getElementById('in-bit-show').checked`), await ev(`document.getElementById('in-bit-shape').value`), await ev(`document.getElementById('in-bit-dia').value`), await tinted()], [false, 'flat', '3.175', 0], 'off by default: flat 3.175 mm, nothing tinted');
+    const before = await exportsNow();
+    await ev(`(() => { const s = document.getElementById('in-bit-shape'); s.value = 'v'; s.dispatchEvent(new Event('change')); })()`);
+    eq(await ev(`__t.shown('bit-angle-row')`), true, 'V shows its angle');
+    await ev(`__t.click('in-bit-show')`); await frame();
+    const n = await tinted();
+    if (!(n > 0)) throw new Error('nothing tinted for a 60 deg V on a 4-level step relief');
+    eq(await exportsNow(), before, 'STL and PNG bytes with the preview on = off');
+    await ev(`(() => { const u = document.getElementById('in-unit'); u.value = 'in'; u.dispatchEvent(new Event('change')); })()`);
+    eq([await ev(`document.getElementById('in-bit-dia').value`), await ev(`document.getElementById('bit-unit').textContent`)], ['0.125', 'in'], 'diameter in inches');
+    eq(await tinted(), n, 'same bit, same tint after the unit change');
+    await ev(`__t.click('in-bit-show')`); await frame();
+    eq(await tinted(), 0, 'off: no tint');
+  });
+
+  // HM-E follow-up 1: a 640 x 480 Simplify mesh runs in mesh-worker.js: progress with Cancel, the page's longest task < 100 ms.
+  await test('E5 simplify in a worker: progress, Cancel, no long task on the page (640 x 480)', async () => {
+    await loadPhoto(160, 120, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    const dome = `Float32Array.from({ length: 640 * 480 }, (_, k) => { const x = k % 640, y = Math.floor(k / 640), r2 = ((x - 320) / 260) ** 2 + ((y - 240) / 200) ** 2; return r2 < 1 ? Math.sqrt(1 - r2) : 0; })`;
+    await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 640, H: 480, data: ${dome}, mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`(() => { for (const [id, v] of [['in-width', '128'], ['in-res', '5'], ['in-base', '2']]) { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); } })()`);
+    await frame();
+    eq(await ev(`document.getElementById('val-res').textContent`), '5.0 px/mm · 640×480', 'export grid 640 x 480');
+    await ev(`(() => { window.__stl = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__stl.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); __t.click('in-simplify');
+      window.__lt = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push([e.startTime, e.duration]); }).observe({ type: 'longtask' }); })()`);
+    // The observer does see a long task on this page (a 120 ms busy loop), so an empty list below means none.
+    await ev(`new Promise((res) => setTimeout(() => { const t = performance.now(); while (performance.now() - t < 120); setTimeout(res, 300); }, 0))`);
+    const probe = await ev(`Math.max(0, ...window.__lt.map(([, d]) => d))`);
+    if (!(probe >= 100)) throw new Error(`the long-task observer did not see a 120 ms task (${probe})`);
+    // Cancel while it runs: the worker stops, nothing is downloaded.
+    await ev(`__t.click('btn-stl')`);
+    await waitFor(`/Simplifying… pass 1, [0-9]+%/.test(document.getElementById('progress-msg').textContent) && __t.shown('progress-box')`, 'progress', 10000);
+    const shownMsg = await ev(`document.getElementById('progress-msg').textContent`);
+    await ev(`__t.click('btn-cancel-job')`);
+    eq([await ev(`__t.shown('progress-box')`), await ev(`__t.shown('edit-group')`)], [false, true], 'Cancel hides the progress and keeps the height map');
+    await sleep(3000);
+    eq(await ev('window.__stl.length'), 0, `no STL after Cancel (progress was "${shownMsg}")`);
+    // A full run: measure the page's longest task from the click to the download.
+    const t0 = await ev('performance.now()');
+    await ev(`__t.click('btn-stl')`);
+    await waitFor(`window.__stl.length === 1`, 'simplified STL', 30000);
+    const t1 = await ev('performance.now()');
+    const tasks = await ev(`window.__lt.filter(([s]) => s >= ${t0}).map(([, d]) => Math.round(d))`);
+    const tris = await ev(`window.__stl[0].arrayBuffer().then((b) => new DataView(b).getUint32(80, true))`);
+    const longest = Math.max(0, ...tasks);
+    console.log(`     640 x 480 simplify: ${Math.round(t1 - t0)} ms in the worker, ${tris} triangles; page long tasks: [${tasks.join(', ')}] ms (longest ${longest})`);
+    if (!(longest < 100)) throw new Error(`a page task took ${longest} ms during the simplify`);
+    if (!(tris > 0 && tris < 100000)) throw new Error(`simplified triangle count ${tris}`);
+    eq(await ev(`__t.shown('progress-box')`), false, 'progress hidden after the download');
+  });
+
+  // HM-E follow-up 2: the bit tint is skipped while a Size / Tune slider is dragged and comes back when it is let go.
+  await test('E6 bit preview: no tint work while dragging a slider, back on release (12.7 mm V)', async () => {
+    await loadPhoto(800, 600, 'quad'); // Texture Relief 640 x 480: the tint's grid is the full 360 x 270
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`(() => { document.querySelector('#edit-tabs [data-pane="export"]').click();
+      const s = document.getElementById('in-bit-shape'); s.value = 'v'; s.dispatchEvent(new Event('change'));
+      const d = document.getElementById('in-bit-dia'); d.value = '12.7'; d.dispatchEvent(new Event('change'));
+      __t.click('in-bit-show'); document.querySelector('#edit-tabs [data-pane="size"]').click(); })()`);
+    await frame();
+    const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
+    const before = await tinted();
+    if (!(before > 0)) throw new Error('no tint before the drag');
+    // Time one redraw: a frame callback before the app's redraw and one after it, in the same frame.
+    const timed = (act) => ev(`new Promise((res) => requestAnimationFrame(() => { let a = 0; requestAnimationFrame(() => { a = performance.now(); }); ${act}; requestAnimationFrame(() => res(performance.now() - a)); }))`);
+    await ev(`document.getElementById('in-depth').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+    const drag = [];
+    for (const v of [10, 9, 8, 7, 6, 5]) drag.push(await timed(`(() => { const e = document.getElementById('in-depth'); e.value = '${v}'; e.dispatchEvent(new Event('input', { bubbles: true })); })()`));
+    const during = await tinted();
+    const release = await timed(`document.getElementById('in-depth').dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))`);
+    await frame();
+    const after = await tinted();
+    console.log(`     12.7 mm V: redraw while dragging Depth Z ${drag.map((t) => t.toFixed(1)).join(', ')} ms; on release (tint worked out) ${release.toFixed(1)} ms`);
+    eq([during, after > 0], [0, true], 'no tint while dragging, tint back on release');
+    if (!(Math.max(...drag) < release)) throw new Error('dragging should not pay for the tint');
+  });
+
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
   await test('11 iPadOS is treated as mobile', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');
@@ -444,7 +630,8 @@ async function main() {
     await ev(`__t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    eq([job.model, job.mobile], ['auto', true], 'job message model/mobile');
+    eq([job.model, job.mobile, job.tiled], ['auto', true, false], 'job message model/mobile/tiled');
+    eq(await ev(`__t.shown('in-hi-detail')`), false, 'High detail is not offered on a phone or tablet');
   });
 
   // HM-B2: base 0 = zero is nothing. Holes shows on and greyed with a hint, STEP says why it can't, an all-0 relief
