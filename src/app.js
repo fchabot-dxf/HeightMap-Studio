@@ -884,6 +884,20 @@ function dropWorker() {
   worker.terminate();
   worker = null;
 }
+// The AI worker keeps every model it loaded (depth, Remove BG, Upscale) in memory. Once no job has run for this long it
+// is terminated, which frees them; the model files stay in the browser's cache, so the next job reloads them from there
+// (no download question). Phones throttle timers in the background, so the check also runs when the page is shown.
+const AI_IDLE_FREE_MS = 10 * 60 * 1000;
+let lastJobEnd = 0, idleTimer = 0;
+function freeIdleWorker() {
+  if (job || !worker || Date.now() - lastJobEnd < AI_IDLE_FREE_MS) return;
+  dropWorker();
+}
+function jobEnded() {
+  lastJobEnd = Date.now();
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(freeIdleWorker, AI_IDLE_FREE_MS);
+}
 function hideDownloadAsk() {
   dlAsk.hidden = true;
   dlYes.onclick = null; dlNo.onclick = null;
@@ -904,6 +918,7 @@ function abandonJob() {
 /** The job ended without a result: back to the photo with a plain message. */
 function endJob(text) {
   clearJob();
+  jobEnded();
   if (text) setStatus(text);
   awayTitle('Stopped');
   setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
@@ -948,6 +963,7 @@ document.addEventListener('visibilitychange', () => {
   }
   awayTitle(null);
   if (job && job.restartOnReturn) restartJob();
+  freeIdleWorker();
 });
 
 function onWorkerCrash(ev) {
@@ -1022,12 +1038,14 @@ function onWorkerMessage(ev) {
     askDownload(m, ev.target);
   } else if (m.type === 'image-done') {
     clearJob();
+    jobEnded();
     awayTitle('✓ Photo ready');
     setPhotoPixels(m.rgba, m.w, m.h);
     crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
     setStage('crop');
   } else if (m.type === 'done') {
     clearJob();
+    jobEnded();
     awayTitle('✓ Height map ready');
     raw = m.data; origRaw = new Float32Array(m.data);
     mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
@@ -1074,6 +1092,7 @@ async function runImageOp(op) {
   }
 
   abandonJob();
+  clearTimeout(idleTimer);
   const id = ++jobSeq;
   const detail = op === 'depth' ? hiDetailLevel() : 0;
   job = { id, op, args: { model, mobile: isMobile, detail }, title: op === 'depth' ? 'Analyzing…' : 'Working…', input: null, away: false, restarted: false, restartOnReturn: false };

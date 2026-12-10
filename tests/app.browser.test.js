@@ -163,6 +163,30 @@ async function main() {
       emit(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
       fail(message) { this.dispatchEvent(new ErrorEvent('error', { message, cancelable: true })); }
     };
+    // A clock the test can move: Date.now() runs \`offset\` ms ahead; advance(ms) moves it and fires the timers that fall due
+    // (as a long wait would); skip(ms) moves it without firing them (as a phone that froze the page's timers).
+    window.__clock = (() => {
+      const realNow = Date.now.bind(Date), realSet = window.setTimeout.bind(window), realClear = window.clearTimeout.bind(window);
+      const timers = new Map();
+      let offset = 0;
+      Date.now = () => realNow() + offset;
+      window.setTimeout = (fn, ms, ...args) => {
+        const id = realSet(() => { timers.delete(id); fn(...args); }, ms);
+        timers.set(id, { fn, args, due: Date.now() + (Number(ms) || 0) });
+        return id;
+      };
+      window.clearTimeout = (id) => { timers.delete(id); realClear(id); };
+      return {
+        skip(ms) { offset += ms; },
+        advance(ms) {
+          offset += ms;
+          for (const [id, t] of [...timers].sort((a, b) => a[1].due - b[1].due)) {
+            if (t.due > Date.now() || !timers.has(id)) continue;
+            timers.delete(id); realClear(id); t.fn(...t.args);
+          }
+        },
+      };
+    })();
     // Counters: redraws of the 2D view, PNG/JPEG encodes, camera requests (the fake camera comes from browser flags).
     window.__count = { draw2d: 0, toBlob: 0 };
     const drawImage = CanvasRenderingContext2D.prototype.drawImage;
@@ -990,6 +1014,54 @@ async function main() {
     const small = await note();
     if (!small.includes('This crop is too small for 3× to add detail: it has 640 px, 3× needs 1554 (it gives the same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
     eq(await ev(`__t.shown('hi-detail-note')`), true, 'note shown');
+  });
+
+  // The AI worker (and every model it holds) is freed after 10 minutes without a job; time moves by the page clock above.
+  await test('I1 AI models freed after 10 min idle, not before; a job at minute 9 keeps them; Analyze works after', async () => {
+    const MIN = 60 * 1000;
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'`);
+    const analyze = async (n) => {
+      await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); __t.click('btn-analyze')`);
+      await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === ${n}`, `job ${n} posted`);
+      return ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    };
+    const finish = (j) => ev(`__fake.workers[${j.worker}].emit({ id: ${j.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
+    const dead = (j) => ev(`__fake.workers[${j.worker}].terminated`);
+    const a = await analyze(1);
+    await finish(a);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`__clock.advance(${9.9 * MIN})`);
+    eq(await dead(a), false, 'kept at 9.9 min');
+    await ev(`__clock.advance(${0.2 * MIN})`);
+    eq(await dead(a), true, 'freed at 10.1 min');
+    eq(await ev(`__t.shown('status-line')`), false, 'no message when it frees');
+    // After the free, Analyze starts a new worker.
+    const b = await analyze(2);
+    if (b.worker === a.worker) throw new Error('Analyze after the free must start a new worker');
+    await finish(b);
+    await waitFor(`__t.shown('edit-group')`, 'height map 2');
+    // A job started at minute 9 keeps the worker past minute 10, and the 10 minutes count again from its end.
+    await ev(`__clock.advance(${9 * MIN})`);
+    const c = await analyze(3);
+    eq(c.worker, b.worker, 'the job at minute 9 reuses the loaded worker');
+    await ev(`__clock.advance(${2 * MIN})`);
+    eq(await dead(b), false, 'kept while a job runs (minute 11)');
+    await finish(c);
+    await waitFor(`__t.shown('edit-group')`, 'height map 3');
+    await ev(`__clock.advance(${9.9 * MIN})`);
+    eq(await dead(b), false, 'kept 9.9 min after the last job');
+    await ev(`__clock.advance(${0.2 * MIN})`);
+    eq(await dead(b), true, 'freed 10.1 min after the last job');
+    // A phone froze the timers while away: the check runs when the page is shown again. Not a "died while away" case.
+    const d = await analyze(4);
+    await finish(d);
+    await waitFor(`__t.shown('edit-group')`, 'height map 4');
+    await setHidden(true);
+    await ev(`__clock.skip(${11 * MIN})`);
+    eq(await dead(d), false, 'timers frozen: still loaded while hidden');
+    await setHidden(false);
+    eq([await dead(d), await ev(`__fake.posted.filter((m) => m.op === 'depth').length`), await ev(`__t.shown('status-line')`)], [true, 4, false], 'freed on return, nothing restarted, no message');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;
