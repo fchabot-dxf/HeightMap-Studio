@@ -1,6 +1,6 @@
 // src/depth-worker.js — Browser Web Worker for Depth Anything V2, RMBG-1.4 background removal, and Swin2SR 2x upscaling.
 import { fillNonFinite } from './depth-fill.js';
-import { tileLayout, resizeBilinear, stitchDepthTiles } from './depth-tiles.js';
+import { resizeBilinear, stitchDepthTiles, fitSize, hiDetailSide, hiDetailTiles, MODEL_SIDE, TILE_OVERLAP } from './depth-tiles.js';
 
 const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
 const HF_HOST = 'https://huggingface.co';
@@ -9,11 +9,11 @@ const HF_HOST = 'https://huggingface.co';
 // Sizes are from Hugging Face's public file listing (https://huggingface.co/api/models/<id>/tree/main/onnx), read
 // 2026-12-09; config/preprocessor files add a few kB. Licences are the `license:` field of each model card.
 const MODELS = {
-  small: { id: 'onnx-community/depth-anything-v2-small', label: 'Small', licence: 'Apache-2.0', maxDim: 518,
+  small: { id: 'onnx-community/depth-anything-v2-small', label: 'Small', licence: 'Apache-2.0', maxDim: MODEL_SIDE.small,
     bytes: { fp32: 99060839, fp16: 49642442, q8: 27258801 } },
-  base: { id: 'onnx-community/depth-anything-v2-base', label: 'Base', licence: 'CC-BY-NC-4.0', maxDim: 700,
+  base: { id: 'onnx-community/depth-anything-v2-base', label: 'Base', licence: 'CC-BY-NC-4.0', maxDim: MODEL_SIDE.base,
     bytes: { fp32: 388917010, fp16: 194570657, q8: 102391398 } },
-  large: { id: 'onnx-community/depth-anything-v2-large', label: 'Large', licence: 'CC-BY-NC-4.0', maxDim: 518,
+  large: { id: 'onnx-community/depth-anything-v2-large', label: 'Large', licence: 'CC-BY-NC-4.0', maxDim: MODEL_SIDE.large,
     bytes: { fp32: 1336922232, fp16: 668656405, q8: 347424978 } },
   rmbg: { id: 'briaai/RMBG-1.4', label: 'RMBG-1.4', licence: 'bria-rmbg-1.4 (non-commercial)',
     bytes: { fp32: 176153355, fp16: 88217533, q8: 44403226 } },
@@ -24,9 +24,8 @@ const MODELS = {
 const DTYPE_SUFFIX = { fp32: '', fp16: '_fp16', q8: '_quantized' };
 const weightUrl = (key, dtype) => `${HF_HOST}/${MODELS[key].id}/resolve/main/onnx/model${DTYPE_SUFFIX[dtype]}.onnx`;
 
-// High detail: the crop at up to this many times the model's input side, in tiles of the input side overlapping by this much.
-const HIRES_FACTOR = 2;
-const TILE_OVERLAP = 0.3;
+// High detail (job `detail`: 0 = Off, 2 / 3 / 4): the crop at up to that many times the model's input side, in tiles of
+// the input side; depth-tiles.js plans it (hiDetailSide, hiDetailTiles).
 
 const pipes = new Map();
 let transformersPromise = null;
@@ -127,9 +126,7 @@ async function getCachedPipeline(cacheKey, task, key, cfg, job) {
 }
 
 function bitmapToCanvas(bitmap, maxDim) {
-  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-  const w = Math.max(16, Math.round(bitmap.width * scale));
-  const h = Math.max(16, Math.round(bitmap.height * scale));
+  const { w, h } = fitSize(bitmap.width, bitmap.height, maxDim);
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext('2d');
   ctx.drawImage(bitmap, 0, 0, w, h);
@@ -178,7 +175,7 @@ self.addEventListener('message', (ev) => {
   runJob(d);
 });
 
-async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false, tiled = false }) {
+async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false, detail = 0 }) {
   if (!id || !bitmap) return;
   const job = { id, post: (p) => self.postMessage({ id, type: 'progress', ...p }) };
   try {
@@ -241,10 +238,9 @@ async function runJob({ id, op = 'depth', bitmap, model = 'auto', mobile = false
     let { pipe, cfg: used, mod } = await getCachedPipeline(`depth:${picked.id}:${cfg.dtype}`, 'depth-estimation', chosen, cfg, job);
     job.post({ phase: 'infer', backend: used.device, modelLabel: used.modelLabel, deviceLabel: used.deviceLabel });
     const maxDim = used.maxDim || 518;
-    const { canvas, ctx, w, h } = bitmapToCanvas(bitmap, tiled ? HIRES_FACTOR * maxDim : maxDim);
+    const { canvas, ctx, w, h } = bitmapToCanvas(bitmap, hiDetailSide(maxDim, detail));
     // A crop no larger than one tile is the plain single pass (bitmapToCanvas gave the same canvas for both).
-    const layout = tiled ? tileLayout(w, h, maxDim, TILE_OVERLAP) : [];
-    const tiles = layout.length > 1 ? layout : null;
+    const tiles = hiDetailTiles(w, h, maxDim, detail);
     const imgData = ctx.getImageData(0, 0, w, h);
     const rgba = new Uint8ClampedArray(imgData.data.buffer);
     const alpha = new Uint8Array(w * h);

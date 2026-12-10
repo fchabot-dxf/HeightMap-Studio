@@ -446,23 +446,23 @@ async function main() {
   });
 
   // HM-E item 1: High detail (tiled AI depth) is a PC option, off by default; progress names the tile; Cancel stops it.
-  await test('E1 high detail: off by default, tiled job, tile k of n, Cancel between tiles', async () => {
+  await test('E1 high detail: Off by default, level in the job, tile k of n, Cancel between tiles', async () => {
     await loadPhoto(120, 80, '#808080');
-    eq([await ev(`__t.shown('in-hi-detail')`), await ev(`document.getElementById('in-hi-detail').checked`)], [true, false], 'shown on PC, off');
+    eq([await ev(`__t.shown('in-hi-detail')`), await ev(`document.getElementById('in-hi-detail').value`), await ev(`document.getElementById('val-hi-detail').textContent`)], [true, '0', 'Off'], 'shown on PC, Off');
     await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'texture'; m.dispatchEvent(new Event('change')); })()`);
     eq(await ev(`__t.shown('in-hi-detail')`), false, 'hidden for Texture Relief');
     await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`);
     await ev(`__t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
-    eq((await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).tiled, false, 'default job is not tiled');
+    eq((await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).detail, 0, 'default job: High detail Off');
     await ev(`__t.click('btn-cancel-job')`);
     await waitFor(`__t.shown('crop-group')`, 'back to the photo');
-    await ev(`__t.click('in-hi-detail')`);
+    await ev(`__t.setSlider('in-hi-detail', 1)`);
     eq(await ev(`__t.shown('hi-detail-note')`), true, 'the note says what High detail does');
     await ev(`__t.click('btn-analyze')`);
     await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'tiled job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    eq([job.tiled, job.mobile], [true, false], 'tiled job message');
+    eq([job.detail, job.mobile], [2, false], 'job message: 2x');
     const w = `__fake.workers[${job.worker}]`;
     await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 0, tiles: 6, backend: 'webgpu', modelLabel: 'Small' })`);
     eq(await ev(`document.getElementById('progress-msg').textContent`), 'Running Small (webgpu)… whole image', 'whole pass');
@@ -651,7 +651,7 @@ async function main() {
     await ev(`__t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    eq([job.model, job.mobile, job.tiled], ['auto', true, false], 'job message model/mobile/tiled');
+    eq([job.model, job.mobile, job.detail], ['auto', true, 0], 'job message model/mobile/detail');
     eq(await ev(`__t.shown('in-hi-detail')`), false, 'High detail is not offered on a phone or tablet');
   }
 
@@ -925,17 +925,17 @@ async function main() {
   await test('B2 worker stopped while away: starts again once on return, same photo / crop / model / High detail', async () => {
     await loadPhoto(400, 300, 'quad');
     await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to the white quarter
-    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })(); const h = document.getElementById('in-hi-detail'); if (!h.checked) h.click(); __t.click('btn-analyze')`);
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })(); __t.setSlider('in-hi-detail', 3); __t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const first = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    eq([first.model, first.tiled, first.bitmapPx], ['small', true, [255, 255, 255]], 'first job: small, tiled, the white quarter');
+    eq([first.model, first.detail, first.bitmapPx], ['small', 4, [255, 255, 255]], 'first job: small, 4x, the white quarter');
     await setHidden(true);
     await ev(`__fake.workers[${first.worker}].fail('killed in the background')`);
     eq([await ev(`__t.shown('progress-box')`), await ev(`__t.shown('status-line')`), await ev('__fake.posted.filter((m) => m.op === "depth").length')], [true, false, 1], 'still hidden: nothing restarted yet, no message');
     await setHidden(false);
     await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'job sent again on return');
     const again = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    eq([again.model, again.tiled, again.mobile, again.bitmapSize, again.bitmapPx], [first.model, first.tiled, first.mobile, first.bitmapSize, first.bitmapPx], 'same inputs');
+    eq([again.model, again.detail, again.mobile, again.bitmapSize, again.bitmapPx], [first.model, first.detail, first.mobile, first.bitmapSize, first.bitmapPx], 'same inputs');
     if (!(again.id > first.id && again.worker !== first.worker)) throw new Error(`restart must be a new job on a new worker: ${JSON.stringify([first, again])}`);
     eq(await ev(`document.getElementById('status-msg').textContent`), 'The browser stopped the analysis while you were away; it started again.', 'status line');
     // Only once: stopped again while away -> the plain crash message, back on the photo.
@@ -948,6 +948,33 @@ async function main() {
     // A late reply of the first (stopped) worker is ignored.
     await ev(`__fake.workers[${first.worker}].emit({ id: ${first.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
     eq(await ev(`__t.shown('edit-group')`), false, 'late reply of the stopped job ignored');
+  });
+
+  // High detail slider: Off / 2x / 3x / 4x sends that level; the note counts the passes for this crop and says when the
+  // crop is too small for the level (the level itself is kept).
+  await test('D1 high detail slider: each step sends its level; the note counts passes and flags a crop too small', async () => {
+    await loadPhoto(1600, 1200, 'quad');
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`);
+    const note = () => ev(`document.getElementById('hi-detail-note').textContent`);
+    for (const [step, level, label] of [[0, 0, 'Off'], [1, 2, '2×'], [2, 3, '3×'], [3, 4, '4×']]) {
+      await ev(`__t.setSlider('in-hi-detail', ${step}); __t.click('btn-analyze')`);
+      await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === ${step + 1}`, `job ${label}`);
+      eq([(await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).detail, await ev(`document.getElementById('val-hi-detail').textContent`)], [level, label], `slider ${label}`);
+      await ev(`__t.click('btn-cancel-job')`);
+      await waitFor(`__t.shown('crop-group')`, 'back on the photo');
+    }
+    // 1600 x 1200 with Small (518 px): 2x 1036 x 777 -> 6 tiles, 3x 1554 x 1166 -> 12, 4x the crop's own 1600 px -> 12.
+    const n4 = await note();
+    if (!n4.includes('AI passes for this crop (1600 px): 2×: 6 + 1, 3×: 12 + 1, 4×: 12 + 1.')) throw new Error(`pass counts: ${n4}`);
+    if (!n4.includes('This crop is too small for the full 4×: it has 1600 px, 4× needs 2072, so it runs at 1600 px.')) throw new Error(`4x on a 1600 px crop: ${n4}`);
+    await ev(`__t.setSlider('in-hi-detail', 2)`);
+    const n3 = await note();
+    if (/too small|runs at/.test(n3)) throw new Error(`3x fits a 1600 px crop, no warning expected: ${n3}`);
+    eq(await ev(`document.getElementById('in-hi-detail').value`), '2', 'the level is kept');
+    await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to 640 x 480
+    const small = await note();
+    if (!small.includes('This crop is too small for 3× to add detail: it has 640 px, 3× needs 1554 (it gives the same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
+    eq(await ev(`__t.shown('hi-detail-note')`), true, 'note shown');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

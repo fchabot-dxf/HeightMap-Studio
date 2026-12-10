@@ -255,8 +255,11 @@
                   <option value="photometric">Photometric Stereo (4 Lights)</option>
                 </select>
               </label>
-              <label class="chk" id="hi-detail-row"><input type="checkbox" id="in-hi-detail"><span>High detail (slower)</span></label>
-              <div class="note" id="hi-detail-note" hidden>AI depth in overlapping tiles of a 2x larger crop, plus one whole-image pass: sharper detail, several times slower.</div>
+              <label class="fld" id="hi-detail-row">
+                <span class="lbl-top"><span>High detail (slower)</span><span id="val-hi-detail">Off</span></span>
+                <input type="range" id="in-hi-detail" min="0" max="3" step="1" value="0" aria-label="High detail: Off, 2x, 3x, 4x">
+              </label>
+              <div class="note" id="hi-detail-note" hidden></div>
               <div class="note" id="model-licence">Models and licences: Depth Small and Upscale (Swin2SR) are Apache-2.0. Depth Base and Large (CC-BY-NC-4.0) and Remove BG (RMBG-1.4, Bria licence) are for non-commercial use only.</div>
               <div class="row2">
                 <button type="button" id="btn-rotate">Rotate 90°</button>

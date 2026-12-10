@@ -1,6 +1,31 @@
 // src/depth-tiles.js — Pure helpers for "High detail" AI depth: overlapping tiles of a high-resolution crop, each run
 // through the depth model, stitched onto one whole-image pass. No DOM, no model: the worker feeds it, Node tests it.
 
+/** High detail levels in slider order: Off, then the crop at 2, 3 or 4 times the model's input side. */
+export const HI_DETAIL_LEVELS = [0, 2, 3, 4];
+/** Neighbouring High detail tiles overlap by this share of the tile side. */
+export const TILE_OVERLAP = 0.3;
+/** Each depth model's input side in px: its single-pass size, and the tile side of High detail. */
+export const MODEL_SIDE = { small: 518, base: 700, large: 518 };
+
+/** A W x H image fitted into `maxSide` (never enlarged, at least 16 px a side). */
+export function fitSize(W, H, maxSide) {
+  const s = Math.min(1, maxSide / Math.max(W, H));
+  return { w: Math.max(16, Math.round(W * s)), h: Math.max(16, Math.round(H * s)) };
+}
+/** The long side a crop is drawn at for a High detail `level` (0 = Off: the model's own `side`). */
+export const hiDetailSide = (side, level) => (level > 1 ? level * side : side);
+/** The tiles over a w x h work image at `level`; null when the job is one pass (Off, or the image fits in one tile). */
+export function hiDetailTiles(w, h, side, level) {
+  const layout = level > 1 ? tileLayout(w, h, side, TILE_OVERLAP) : [];
+  return layout.length > 1 ? layout : null;
+}
+/** High detail for a cropW x cropH crop: its work size and tiles (the worker draws the crop at the same size). */
+export function hiDetailPlan(cropW, cropH, side, level) {
+  const { w, h } = fitSize(cropW, cropH, hiDetailSide(side, level));
+  return { w, h, tiles: hiDetailTiles(w, h, side, level) };
+}
+
 /**
  * Tiles of at most `tileSide` px covering a W x H image, neighbours overlapping by at least `overlap` x `tileSide`.
  * Along an axis no longer than `tileSide` there is one tile. Returns [{ x, y, w, h }] row by row.

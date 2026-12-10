@@ -2,7 +2,7 @@
 // model. No AI model is run: the fake returns a known surface, each tile in its own unknown scale + offset and at the
 // model's own output size, the whole pass at a low resolution that loses the fine detail.
 import assert from 'node:assert/strict';
-import { tileLayout, resizeBilinear, fitTile, stitchDepthTiles } from '../src/depth-tiles.js';
+import { tileLayout, resizeBilinear, fitTile, stitchDepthTiles, hiDetailPlan, hiDetailSide, HI_DETAIL_LEVELS, MODEL_SIDE, TILE_OVERLAP } from '../src/depth-tiles.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; console.log(`ok - ${m}`); };
@@ -107,6 +107,54 @@ ok(eStitch < 0.15 * eWhole && eStitch / range < 0.01,
   for (let j = 0; j < 30; j++) for (let i = 0; i < 30; i++) { spoiled.data[j * t.w + i] = 99; valid[(t.y + j) * W + t.x + i] = 0; }
   const a = fitTile(t, whole, W, valid), b = fitTile(spoiled, whole, W, valid);
   ok(Math.abs(a.scale - b.scale) < 1e-9 && Math.abs(a.offset - b.offset) < 1e-9, 'pixels outside `valid` do not change the fit');
+}
+
+// High detail levels 2 / 3 / 4: the plan draws the crop at level x the model side (never enlarged), covers it with tiles
+// overlapping by >= 30 %, and a level that cannot add detail on a small crop gives the same plan as the level below.
+{
+  ok(JSON.stringify(HI_DETAIL_LEVELS) === '[0,2,3,4]' && TILE_OVERLAP === 0.3, 'levels Off / 2 / 3 / 4, overlap 0.3');
+  const covers = (p) => {
+    const hit = new Uint8Array(p.w * p.h);
+    for (const t of p.tiles) for (let j = 0; j < t.h; j++) hit.fill(1, (t.y + j) * p.w + t.x, (t.y + j) * p.w + t.x + t.w);
+    return hit.every((v) => v === 1);
+  };
+  const overlapOf = (p, side) => {
+    const xs = [...new Set(p.tiles.map((t) => t.x))], ys = [...new Set(p.tiles.map((t) => t.y))];
+    return Math.min(Infinity, ...xs.slice(1).map((x, k) => xs[k] + side - x), ...ys.slice(1).map((y, k) => ys[k] + side - y));
+  };
+  const counts = [];
+  for (const [cw, ch] of [[2048, 1536], [2048, 2048], [1536, 2048]]) {
+    for (const [model, side] of Object.entries(MODEL_SIDE)) {
+      if (model === 'large') continue; // the same side as Small
+      const row = [];
+      for (const level of [2, 3, 4]) {
+        const p = hiDetailPlan(cw, ch, side, level);
+        const long = Math.min(Math.max(cw, ch), hiDetailSide(side, level));
+        ok(Math.max(p.w, p.h) === long && p.tiles && p.tiles.every((t) => t.w <= side && t.h <= side) && covers(p) && overlapOf(p, side) >= TILE_OVERLAP * side,
+          `${cw} x ${ch}, ${model} (${side} px), ${level}x: ${p.w} x ${p.h}, ${p.tiles.length} tiles, all covered, overlap ${overlapOf(p, side)} px`);
+        row.push(`${level}x ${p.tiles.length}`);
+      }
+      counts.push(`${cw}x${ch} ${model}: ${row.join(', ')}`);
+    }
+  }
+  console.log(`  tile counts (+1 whole-image pass each): ${counts.join(' | ')}`);
+  ok(hiDetailPlan(400, 300, 518, 2).tiles === null && hiDetailPlan(400, 300, 518, 0).tiles === null, 'Off, or a crop within one tile: one pass');
+  const p2 = hiDetailPlan(900, 600, 518, 2), p3 = hiDetailPlan(900, 600, 518, 3);
+  ok(JSON.stringify(p2) === JSON.stringify(p3), 'a 900 px crop: 3x is the same plan as 2x (both at the crop own size)');
+}
+
+// The stitch stays exact at every level: the known surface as a level x side work image, tiles from the plan.
+for (const level of [2, 3, 4]) {
+  const side = Math.ceil(W / level);
+  const plan = hiDetailPlan(W, H, side, level);
+  const lt = plan.tiles.map((t, k) => {
+    const s = [0.7, 1.9, 1.2, 0.45, 2.6, 1.05][k % 6], o = [0.3, -2, 5, 0.9, -0.4, 1.7][k % 6], os = Math.round(side * 0.77);
+    return { ...t, data: resizeBilinear(fakeModel(t.x, t.y, t.w, t.h, os, os, s, o), os, os, t.w, t.h) };
+  });
+  const res = stitchDepthTiles(whole, W, H, lt, { feather: Math.round(side * TILE_OVERLAP) });
+  const e = errOf(res.data, 2);
+  ok(plan.w === W && plan.h === H && res.fits.every((f) => f && f.scale > 0) && e / range < 0.01,
+    `${level}x (${side} px tiles, ${plan.tiles.length} tiles): stitched max error ${(100 * e / range).toFixed(3)} % of the range`);
 }
 
 console.log(`depth-tiles.test: ${checks} checks passed`);

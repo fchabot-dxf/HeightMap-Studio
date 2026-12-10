@@ -3,6 +3,7 @@ import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, h
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 import { reliefSizeMm } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
+import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
 
 const $ = (id) => document.getElementById(id);
 // Phone or tablet: decided here only; the worker gets it in each job message.
@@ -54,16 +55,6 @@ $('brush-slot').appendChild(brushGroup);
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
 if (isMobile) modelEl.querySelector('option[value="large"]').remove();
-// High detail (tiled AI depth) needs several times the memory: PC only, and only for the AI depth models.
-const hiDetailEl = $('in-hi-detail');
-function syncHiDetail() {
-  const ai = !['texture', 'photometric'].includes(modelEl.value);
-  $('hi-detail-row').hidden = isMobile || !ai;
-  $('hi-detail-note').hidden = isMobile || !ai || !hiDetailEl.checked;
-}
-modelEl.addEventListener('change', syncHiDetail);
-hiDetailEl.addEventListener('change', syncHiDetail);
-syncHiDetail();
 
 /** One plain status line for errors and notices (no popups). Empty text hides it. */
 function setStatus(text) {
@@ -88,6 +79,44 @@ let threeState = null;
 let threePromise = null;
 
 const photoChanged = () => { photoGen++; };
+
+/** The crop in photo pixels: what an AI job is sent. */
+function cropPx() {
+  const sx = Math.round(crop.x0 * photoW), sy = Math.round(crop.y0 * photoH);
+  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW)), sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
+  return { sx, sy, sw, sh };
+}
+
+// High detail (tiled AI depth, planned by depth-tiles.js): Off / 2x / 3x / 4x. It needs several times the memory: PC
+// only, and only for the AI depth models. The note says what the level costs for this crop, and when the crop is too
+// small for it (the level is never changed behind the user's back).
+const hiDetailEl = $('in-hi-detail');
+const hiDetailLevel = () => HI_DETAIL_LEVELS[Number(hiDetailEl.value)] || 0;
+function syncHiDetail() {
+  const ai = !['texture', 'photometric'].includes(modelEl.value);
+  const level = hiDetailLevel();
+  $('val-hi-detail').textContent = level ? `${level}×` : 'Off';
+  $('hi-detail-row').hidden = isMobile || !ai;
+  const note = $('hi-detail-note');
+  note.hidden = isMobile || !ai || !level;
+  if (note.hidden) return;
+  // The model the worker will use: Auto is Base on a PC with WebGPU, else Small (depth-worker.js).
+  const model = modelEl.value === 'auto' ? (!isMobile && navigator.gpu ? 'base' : 'small') : modelEl.value;
+  const side = MODEL_SIDE[model], name = model[0].toUpperCase() + model.slice(1);
+  const lines = [`AI depth in overlapping tiles (the ${name} model's ${side} px) of the crop at up to ${level}× that size, plus one whole-image pass: sharper detail, slower and more memory with each step.`];
+  if (photoRgba) {
+    const { sw, sh } = cropPx(), long = Math.max(sw, sh);
+    const passes = (l) => { const t = hiDetailPlan(sw, sh, side, l).tiles; return t ? `${t.length} + 1` : '1'; };
+    lines.push(`AI passes for this crop (${long} px): 2×: ${passes(2)}, 3×: ${passes(3)}, 4×: ${passes(4)}.`);
+    const below = level === 2 ? 'Off' : `${level - 1}×`;
+    if (long <= (level - 1) * side) lines.push(`This crop is too small for ${level}× to add detail: it has ${long} px, ${level}× needs ${level * side} (it gives the same as ${below}).`);
+    else if (long < level * side) lines.push(`This crop is too small for the full ${level}×: it has ${long} px, ${level}× needs ${level * side}, so it runs at ${long} px.`);
+  }
+  note.textContent = lines.join(' ');
+}
+modelEl.addEventListener('change', syncHiDetail);
+hiDetailEl.addEventListener('input', syncHiDetail);
+syncHiDetail();
 
 // Redraw at most once per animation frame; `job` (e.g. a tone pass) runs just before that redraw.
 const frameJobs = new Set();
@@ -235,8 +264,7 @@ let depthKind = 'ai';
  */
 let depthGuide = null;
 function photoLumaAtDepth() {
-  const sx = Math.round(crop.x0 * photoW), sy = Math.round(crop.y0 * photoH);
-  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW)), sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
+  const { sx, sy, sw, sh } = cropPx();
   const c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
   const ctx = c.getContext('2d');
   ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, srcW, srcH);
@@ -432,6 +460,7 @@ function setStage(next) {
 
 function renderCrop() {
   if (!photoRgba || stageMode !== 'crop') return;
+  syncHiDetail(); // its note counts the passes for the crop drawn here
   const scale = Math.min(1, 700 / Math.max(photoW, photoH));
   const W = Math.max(40, Math.round(photoW * scale));
   const H = Math.max(40, Math.round(photoH * scale));
@@ -835,7 +864,7 @@ wireSideTabs('crop-tabs', 'crop-pane');
 wireSideTabs('edit-tabs', 'edit-pane');
 
 // AI worker jobs. Only ONE job is current; a message for any other job id is ignored.
-// job: { id, op, args: { model, mobile, tiled }, title, input, away, restarted, restartOnReturn }. For depth, `input` is
+// job: { id, op, args: { model, mobile, detail }, title, input, away, restarted, restartOnReturn }. For depth, `input` is
 // the cropped photo as it was when Analyze was pressed (one copy, closed when the job ends), so the job can start again.
 let worker = null, jobSeq = 0, job = null;
 function getWorker() {
@@ -1015,10 +1044,7 @@ function onWorkerMessage(ev) {
 async function runImageOp(op) {
   if (!photoRgba) return;
   const model = modelEl.value;
-  const sx = Math.round(crop.x0 * photoW);
-  const sy = Math.round(crop.y0 * photoH);
-  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW));
-  const sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
+  const { sx, sy, sw, sh } = cropPx();
 
   if (op === 'depth' && model === 'photometric') {
     renderPsSlots();
@@ -1046,8 +1072,8 @@ async function runImageOp(op) {
 
   abandonJob();
   const id = ++jobSeq;
-  const tiled = op === 'depth' && !isMobile && hiDetailEl.checked;
-  job = { id, op, args: { model, mobile: isMobile, tiled }, title: op === 'depth' ? 'Analyzing…' : 'Working…', input: null, away: false, restarted: false, restartOnReturn: false };
+  const detail = op === 'depth' && !isMobile ? hiDetailLevel() : 0;
+  job = { id, op, args: { model, mobile: isMobile, detail }, title: op === 'depth' ? 'Analyzing…' : 'Working…', input: null, away: false, restarted: false, restartOnReturn: false };
   setStatus('');
   progMsg.textContent = 'Starting…';
   progBar.style.width = '0%';
