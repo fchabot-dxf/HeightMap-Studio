@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -27,7 +27,31 @@ const sunk = processDepthGrid(raw, W, H, { cutoff: 0, sink: 0.3, smooth: 0 });
 ok(sunk.data[0] === 0 && Math.abs(sunk.data[Math.floor(H / 2) * W + Math.floor(W / 2)] - 0.7) < 0.02, 'sink cuts from bottom without rescaling peak back to 1');
 
 const boosted = processDepthGrid(raw, W, H, { cutoff: 0.1, contrast: 2.0, smooth: 0 });
-ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data[0] === 0, 'contrast=2.0 boosts midtones while keeping 0 floor');
+ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data[0] === 0, 'contrast=2.0 keeps the 0 floor and the top');
+
+// Height curve (HM-D 2): Midtones (gamma) and Contrast (S-curve) keep both ends, are strictly increasing, never plateau.
+{
+  let worst = '';
+  for (const midtones of [-100, -50, -5, 0, 5, 50, 100]) for (const contrast of [0.5, 1, 1.05, 2, 3]) {
+    const f = heightCurveFn({ midtones, contrast });
+    if (f(0) !== 0 || f(1) !== 1) worst += ` ends(${midtones},${contrast})`;
+    let prev = -1, minStep = Infinity;
+    for (let k = 0; k <= 4000; k++) { const v = f(k / 4000); minStep = Math.min(minStep, v - prev); prev = v; }
+    if (!(minStep > 0)) worst += ` flat(${midtones},${contrast}: step ${minStep})`;
+  }
+  ok(worst === '', `height curve at 35 settings: ends fixed, strictly increasing on 4001 samples (no plateau)${worst}`);
+  const id = heightCurveFn();
+  ok([0, 0.1, 0.37, 0.5, 0.999, 1].every((t) => id(t) === t), 'Midtones 0, Contrast 100%: the curve is t itself');
+  const lift = heightCurveFn({ midtones: 50 }), s2 = heightCurveFn({ contrast: 2 });
+  ok(lift(0.5) > 0.6 && heightCurveFn({ midtones: -50 })(0.5) < 0.4 && s2(0.25) < 0.25 && s2(0.75) > 0.75 && Math.abs(s2(0.5) - 0.5) < 1e-12,
+    `Midtones +50 lifts the middle (0.5 -> ${lift(0.5).toFixed(3)}); Contrast 200% is an S about 0.5 (0.25 -> ${s2(0.25).toFixed(3)}, 0.75 -> ${s2(0.75).toFixed(3)})`);
+  ok(midtonesForOldContrast(1) === 0 && midtonesForOldContrast(1.5) === 50 && midtonesForOldContrast(2) === 80 && midtonesForOldContrast(3) === 100,
+    'old linear Contrast maps to the nearest Midtones: 100% -> 0, 150% -> +50, 200% -> +80, 300% -> +100');
+  const peaks = processDepthGrid(raw, W, H, { cutoff: 0, smooth: 0, contrast: 3, midtones: 100 });
+  let ones = 0;
+  for (const v of peaks.data) if (v === 1) ones++;
+  ok(ones === 1, `strongest Contrast and Midtones still leave one top point, no flattened peak (${ones} pixel at 1)`);
+}
 
 // Photo tone & rotate/flip helpers
 const tSrc = new Uint8ClampedArray([100, 150, 200, 255, 50, 100, 150, 128]);

@@ -20,12 +20,13 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
 
 /**
  * Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales),
- * contrast [1..3], sink [0..0.95] (cuts from bottom without rescaling), and separable box blur `smooth` (0..4).
+ * the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
+ * box blur `smooth` (0..4).
  * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
  * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
  * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
  */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
@@ -78,13 +79,13 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, si
   }
   const span = mx - mn > 1e-6 ? mx - mn : 1;
   const cut = Math.max(0, Math.min(0.95, Number(cutoff) || 0));
-  const cGain = Math.max(0.5, Math.min(3.0, Number(contrast) || 1));
+  const curve = heightCurveFn({ midtones, contrast });
   const sk = Math.max(0, Math.min(0.95, Number(sink) || 0));
   const denom = 1 - cut;
   for (let i = 0; i < grid.length; i++) {
     if (outMask && !outMask[i]) { grid[i] = 0; continue; }
     const n = (grid[i] - mn) / span;
-    const afterCut = n <= cut ? 0 : Math.min(1, ((n - cut) / denom) * cGain);
+    const afterCut = n <= cut ? 0 : curve((n - cut) / denom);
     grid[i] = afterCut <= sk ? 0 : afterCut - sk;
   }
   let overhang = false;
@@ -156,6 +157,60 @@ function turnProfiles(z, ok, profiles, n, len, deg, pivotZ, at) {
     }
   }
   return { z: out, ok: outOk, overhang };
+}
+
+/**
+ * The height curve, applied to a relief value t in 0..1 after the background cutoff. It keeps 0 at 0 and 1 at 1 and is strictly
+ * increasing, so it never flattens the peaks (or anything else) into a plateau.
+ * - `midtones` -100..100: gamma t^(3^(-midtones / 100)); + lifts the middle heights (to t^(1/3) at 100), - lowers them.
+ * - `contrast` 0.5..3: an S-curve about the middle whose slope is `contrast` at the middle and still well above 0 at both ends
+ *   (0.26 at 3), so the top heights are never squeezed flat: on u = 2t - 1 its slope is e + (a - e)(1 - u^2)^10, with e set so
+ *   the curve ends at 1. 1 is none.
+ * At midtones 0 and contrast 1 it returns t itself.
+ */
+export function heightCurveFn({ midtones = 0, contrast = 1 } = {}) {
+  const gamma = Math.pow(3, -Math.max(-100, Math.min(100, Number(midtones) || 0)) / 100);
+  const a = Math.max(0.5, Math.min(3, Number(contrast) || 1));
+  const e = (1 - a * BUMP_AREA) / (1 - BUMP_AREA); // end slope: e + (a - e) * BUMP_AREA = 1 keeps the ends at 0 and 1
+  return (t) => {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const g = gamma === 1 ? t : Math.pow(t, gamma);
+    if (a === 1) return g;
+    const u = 2 * g - 1;
+    return 0.5 + 0.5 * (e * u + (a - e) * bumpIntegral(u));
+  };
+}
+
+/** Integral from 0 to u of (1 - s^2)^10, as its polynomial (odd in u); BUMP_AREA is its value at u = 1. */
+const BUMP_TERMS = Array.from({ length: 11 }, (_, k) => {
+  let binom = 1;
+  for (let i = 0; i < k; i++) binom = (binom * (10 - i)) / (i + 1);
+  return ((k % 2 ? -1 : 1) * binom) / (2 * k + 1);
+});
+function bumpIntegral(u) {
+  const u2 = u * u;
+  let sum = 0, pw = u;
+  for (let k = 0; k <= 10; k++) { sum += BUMP_TERMS[k] * pw; pw *= u2; }
+  return sum;
+}
+const BUMP_AREA = bumpIntegral(1);
+
+/**
+ * Midtones setting (a multiple of 5) whose curve is nearest, by least squares over 0..1, to the old linear Contrast gain
+ * min(1, gain * t) that projects saved before the height curve used. Old projects load with this Midtones and Contrast 100%.
+ */
+export function midtonesForOldContrast(gain) {
+  const c = Number(gain) || 1;
+  if (c <= 1) return 0;
+  let best = 0, bestErr = Infinity;
+  for (let m = -100; m <= 100; m += 5) {
+    const curve = heightCurveFn({ midtones: m });
+    let err = 0;
+    for (let k = 0; k <= 200; k++) { const t = k / 200; err += (curve(t) - Math.min(1, c * t)) ** 2; }
+    if (err < bestErr) { bestErr = err; best = m; }
+  }
+  return best;
 }
 
 /**

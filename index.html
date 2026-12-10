@@ -293,7 +293,11 @@
               </label>
               <label class="fld">
                 <span class="lbl-top"><span>Contrast</span><span id="val-contrast">100%</span></span>
-                <input type="range" id="in-contrast" min="100" max="300" step="5" value="100">
+                <input type="range" id="in-contrast" min="100" max="300" step="5" value="100" title="S-curve: steeper middle heights, ends kept">
+              </label>
+              <label class="fld">
+                <span class="lbl-top"><span>Midtones</span><span id="val-mid">0</span></span>
+                <input type="range" id="in-mid" min="-100" max="100" step="5" value="0" title="+ lifts the middle heights, - lowers them; 0 and the top stay">
               </label>
               <label class="fld">
                 <span class="lbl-top"><span>Sink into floor</span><span id="val-sink">0%</span></span>

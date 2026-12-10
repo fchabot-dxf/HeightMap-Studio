@@ -559,6 +559,21 @@ async function main() {
     }
   });
 
+  // HM-D item 2: a project saved before the height curve (linear Contrast, no Midtones) loads at the nearest Midtones.
+  await test('15 old project: Contrast 200% loads as Midtones +80, Contrast 100%', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`document.getElementById('in-cut').dispatchEvent(new Event('change', { bubbles: true }))`);
+    await waitFor(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!g.result); r.result.close(); }; }; })`, 'autosave', 5000);
+    await ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error); r.onsuccess = () => {
+      const st = r.result.transaction('projects', 'readwrite').objectStore('projects'), g = st.get('__autosave__');
+      g.onsuccess = () => { const rec = g.result; rec.settings.contrast = '200'; delete rec.settings.midtones; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
+    await S('Page.navigate', { url: `${base}/index.html` });
+    await waitFor(`document.readyState === 'complete' && __t.shown('edit-group')`, 'restored project', 8000);
+    eq(await ev(`[document.getElementById('in-mid').value, document.getElementById('in-contrast').value]`), ['80', '100'], 'old Contrast 200% -> Midtones +80, Contrast 100%');
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);
