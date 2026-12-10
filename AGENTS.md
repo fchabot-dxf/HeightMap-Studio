@@ -11,6 +11,7 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / PNG** applic
   - Upscale 2x: `Xenova/swin2SR-classical-sr-x2-64`.
 - `src/depth-tiles.js`: Pure tile layout + stitching for "High detail" AI depth (tiles fitted to a whole-image pass by least-squares scale + offset, feather-blended).
 - `src/mesh-simplify.js`: Pure top-surface simplifier for the STL's "Simplify mesh" option (half-edge collapses within a vertical tolerance; border and outline vertices fixed, so the solid stays watertight).
+- `src/mesh-worker.js`: Module Web Worker that builds the STL when Simplify mesh is on (the same `heightmapToMesh` + `trisToBinaryStl`), with progress; Cancel terminates it.
 - `src/bit-reach.js`: Pure bit preview: the lowest a flat / ball / V bit can cut (opening of the air above the surface by the bit's shape); display only.
 - `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `heightmapToMesh`, `trisToBinaryStl`, `applyBrushDab`, `applyPhotoBrushDab`). Keep this file free of DOM/browser globals so Node tests run directly.
 - `tests/heightmap.test.js`: Node ESM unit tests for mesh generation, STL output, `px/mm` scaling, and brush engines.
@@ -25,6 +26,7 @@ node --check src/depth-fill.js
 node --check src/depth-tiles.js
 node --check src/mesh-simplify.js
 node --check src/bit-reach.js
+node --check src/mesh-worker.js
 node tests/heightmap.test.js
 node tests/depth-fill.test.js
 node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake depth model

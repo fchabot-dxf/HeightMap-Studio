@@ -396,13 +396,28 @@ function currentProcessed(maxSide = exportGridSide()) {
 }
 
 // Bit preview (Export tab, display only): where a bit of this shape can't get down to, tinted in the 2D and 3D views.
-// Worked out once per redraw on the 3D view's grid (BIT_PREVIEW_SIDE), the 2D view reads it at its own pixels.
+// Worked out on the 3D view's grid (BIT_PREVIEW_SIDE), the 2D view reads it at its own pixels. At most once per animation
+// frame (a second redraw in the same frame shows the last tint and asks for the next frame), and not while a Size or Tune
+// slider is being dragged: it comes back when the slider is let go.
 const BIT_PREVIEW_SIDE = 360;
 const BIT_MISS_MM = 0.05;
 const BIT_TINT = [255, 90, 40];
 const bitShapeEl = $('in-bit-shape'), bitDiaEl = $('in-bit-dia'), bitAngleEl = $('in-bit-angle'), bitShowEl = $('in-bit-show');
 let bitUnit = 'mm'; // the unit bitDiaEl's number is in
 let bitMissMemo = null; // this redraw's { W, H, miss }
+let bitMissLast = null; // the last one worked out
+let bitFrameUsed = false; // one was worked out in this animation frame
+let sliderDrag = false; // a Size or Tune slider is being dragged
+editGroup.addEventListener('pointerdown', (ev) => {
+  if (ev.target.matches('#edit-pane-size input[type="range"], #edit-pane-tune input[type="range"]')) sliderDrag = true;
+});
+for (const t of ['pointerup', 'pointercancel']) {
+  window.addEventListener(t, () => {
+    if (!sliderDrag) return;
+    sliderDrag = false;
+    if (bitShowEl.checked) requestRender();
+  });
+}
 /** The diameter field follows the document's unit (also when a project brings another unit). */
 function syncBitUnit() {
   if (bitUnit === unitEl.value) return;
@@ -412,8 +427,14 @@ function syncBitUnit() {
   $('bit-unit').textContent = bitUnit;
 }
 function bitMiss() {
-  if (!bitShowEl.checked || !raw) return null;
+  if (!bitShowEl.checked || !raw || sliderDrag) return null;
   if (bitMissMemo) return bitMissMemo;
+  if (bitFrameUsed) {
+    requestRender();
+    return bitMissLast;
+  }
+  bitFrameUsed = true;
+  requestAnimationFrame(() => { bitFrameUsed = false; });
   const opts = reliefOptions(BIT_PREVIEW_SIDE);
   const { W, H, data, mask: m } = processDepthGrid(raw, srcW, srcH, opts);
   const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, opts);
@@ -423,6 +444,7 @@ function bitMiss() {
   const bit = { shape: bitShapeEl.value, diameterMm: Math.max(0.1, (Number(bitDiaEl.value) || 0) * per()), angleDeg: Number(bitAngleEl.value) || 60 };
   const reach = bitReach(h, W, H, wMm / (W - 1), hMm / (H - 1), bit);
   bitMissMemo = { W, H, miss: unreachable(h, reach, { minMm: BIT_MISS_MM, mask: material }) };
+  bitMissLast = bitMissMemo;
   return bitMissMemo;
 }
 bitShapeEl.addEventListener('change', () => { $('bit-angle-row').hidden = bitShapeEl.value !== 'v'; renderAll(); });
@@ -575,7 +597,7 @@ async function render3dPreview() {
   geom.setAttribute('position', new threeState.THREE.BufferAttribute(centered, 3));
   geom.computeVertexNormals();
   // Bit preview: top vertices on a grid point the bit can't reach take the tint (vertex colours), the rest the relief colour.
-  const bm = bitMiss();
+  const last = bitMiss(), bm = last && last.W === gw && last.H === gh ? last : null; // the last tint may be for another grid
   if (bm) {
     const { THREE } = threeState, base = new THREE.Color(RELIEF_COLOR), tint = new THREE.Color().setRGB(...BIT_TINT.map((c) => c / 255), THREE.SRGBColorSpace);
     const col = new Float32Array(tris.length);
@@ -792,6 +814,7 @@ function onWorkerCrash(ev) {
   else setStatus(text);
 }
 $('btn-cancel-job').addEventListener('click', () => {
+  if (meshJob) { endMeshJob(); return; } // Cancel stops the STL build, not the stage
   abandonJob();
   setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
 });
@@ -1116,16 +1139,55 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// Simplify mesh: an STL-only option (the views and the other exports always use the full surface).
+// Simplify mesh: an STL-only option (the views and the other exports always use the full surface). It is built in
+// mesh-worker.js (the same heightmapToMesh + trisToBinaryStl) so the page stays responsive; the progress box shows the
+// simplifier's pass and Cancel stops it.
 const simplifyEl = $('in-simplify'), simplifyTolEl = $('in-simplify-tol');
 simplifyEl.addEventListener('change', () => { $('simplify-tol-row').hidden = !simplifyEl.checked; });
+const NOTHING_TO_EXPORT = 'Nothing to export: the relief is 0 everywhere, and 0 areas are cut out (base 0 or Cut out 0). Raise the relief, or set a base above 0 with Cut out 0 off.';
+let meshJob = null; // { worker, name } while a simplified STL is being built
+function endMeshJob() {
+  if (!meshJob) return;
+  meshJob.worker.terminate();
+  meshJob = null;
+  progBox.hidden = stageMode !== 'loading';
+}
 
 $('btn-stl').addEventListener('click', () => {
   if (!raw) return;
   const simplifyMm = simplifyEl.checked ? Number(simplifyTolEl.value) || 0 : 0;
-  const { tris } = heightmapToMesh(raw, srcW, srcH, { ...reliefOptions(exportGridSide()), simplifyMm });
+  const opts = { ...reliefOptions(exportGridSide()), simplifyMm };
+  if (simplifyMm > 0) {
+    endMeshJob();
+    const job = { worker: new Worker(new URL('./mesh-worker.js', import.meta.url), { type: 'module' }), name: fileName };
+    meshJob = job;
+    progMsg.textContent = 'Simplifying…';
+    progBar.style.width = '0%';
+    progBox.hidden = false;
+    job.worker.addEventListener('message', (ev) => {
+      if (meshJob !== job) return;
+      const m = ev.data;
+      if (m.type === 'progress') {
+        progMsg.textContent = `Simplifying… pass ${m.pass}, ${m.pct}%`;
+        progBar.style.width = `${m.pct}%`;
+      } else if (m.type === 'done') {
+        endMeshJob();
+        if (!m.stl) setStatus(NOTHING_TO_EXPORT);
+        else downloadBlob(new Blob([m.stl], { type: 'application/octet-stream' }), `${job.name}-relief.stl`);
+      }
+    });
+    job.worker.addEventListener('error', (ev) => {
+      if (meshJob !== job) return;
+      ev.preventDefault();
+      endMeshJob();
+      setStatus(`The STL could not be built (${ev.message || 'the mesh worker stopped: out of memory, or it could not load'}).`);
+    });
+    job.worker.postMessage({ raw, srcW, srcH, opts, label: fileName });
+    return;
+  }
+  const { tris } = heightmapToMesh(raw, srcW, srcH, opts);
   if (!tris.length) {
-    setStatus('Nothing to export: the relief is 0 everywhere, and 0 areas are cut out (base 0 or Cut out 0). Raise the relief, or set a base above 0 with Cut out 0 off.');
+    setStatus(NOTHING_TO_EXPORT);
     return;
   }
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);

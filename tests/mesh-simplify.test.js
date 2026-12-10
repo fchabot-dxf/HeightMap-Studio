@@ -64,4 +64,11 @@ for (const [name, raw] of Object.entries(reliefs)) {
   const none = trisToBinaryStl(heightmapToMesh(reliefs.dome, W, H, opts).tris);
   ok(Buffer.from(off).equals(Buffer.from(none)), 'simplifyMm 0 is the full mesh, byte for byte');
 }
+{
+  const seen = [];
+  heightmapToMesh(reliefs.dome, W, H, { widthMm: 60, depthMm: 6, baseMm: 2, maxSide: W, smooth: 0, cutoff: 0, simplifyMm: tol, onSimplifyProgress: (pass, f) => seen.push([pass, f]) });
+  const passes = Math.max(...seen.map(([p]) => p));
+  const inOrder = seen.every(([p, f], k) => f >= 0 && f < 1 && (k === 0 || p > seen[k - 1][0] || f > seen[k - 1][1]));
+  ok(seen[0][0] === 1 && seen[0][1] === 0 && passes > 1 && inOrder, `progress: ${seen.length} reports over ${passes} passes, each pass counting up from 0`);
+}
 console.log(`mesh-simplify.test: ${checks} checks passed`);

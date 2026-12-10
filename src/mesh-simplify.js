@@ -18,8 +18,9 @@
  * Sweeps over all vertices repeat until a sweep makes no collapse.
  * `onFloor` (a solid at base 0, where z = 0 is the back): the top meets the back only where the full top does, so no
  * collapse may add an edge between two vertices at z = 0 or a triangle whose corners are all at z = 0.
+ * `onProgress(pass, fraction)`, if given, hears how far the current sweep (pass 1, 2, ...) has got, every 4096 vertices.
  */
-export function simplifyHeightTriangles(tris, W, H, z, fixed, tolMm, { onFloor = false } = {}) {
+export function simplifyHeightTriangles(tris, W, H, z, fixed, tolMm, { onFloor = false, onProgress = null } = {}) {
   const T = tris.length / 3;
   const tv = Int32Array.from(tris);
   const alive = new Uint8Array(T).fill(1);
@@ -141,9 +142,10 @@ export function simplifyHeightTriangles(tris, W, H, z, fixed, tolMm, { onFloor =
   };
 
   const nbrs = [];
-  for (let changed = true; changed;) {
+  for (let changed = true, pass = 1; changed; pass++) {
     changed = false;
     for (let v = 0; v < W * H; v++) {
+      if (onProgress && (v & 4095) === 0) onProgress(pass, v / (W * H));
       if (fixed[v] || !inc[v].length) continue;
       nbrs.length = 0;
       for (const t of inc[v]) for (let k = 0; k < 3; k++) { const w = tv[3 * t + k]; if (w !== v && !nbrs.includes(w)) nbrs.push(w); }

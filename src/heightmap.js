@@ -228,10 +228,10 @@ function keptTriangles(data, W, H, { zeroEmpty, holes, joinCorners }) {
  * When `solid` is false, emits only the open top relief surface (`z` in `[0..depthMm]`).
  * `simplifyMm` > 0 (Simplify mesh): the top's triangles are merged wherever the surface stays within `simplifyMm` mm
  * (vertically) of the full top (see mesh-simplify.js); its border and outline vertices stay, so walls and back are
- * unchanged. 0 (default): the full grid top.
+ * unchanged. 0 (default): the full grid top. `onSimplifyProgress(pass, fraction)` hears the simplifier's progress.
  */
 export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
-  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, maxSide = MAX_GRID_SIDE, simplifyMm = 0 } = opts;
+  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, maxSide = MAX_GRID_SIDE, simplifyMm = 0, onSimplifyProgress = null } = opts;
   const { W, H, data, top } = processDepthGrid(raw, srcW, srcH, { ...opts, maxSide }); // every relief option, as reliefOptions gave it
   const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
   const isSolid = solid !== false;
@@ -337,7 +337,7 @@ export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
     for (const v of full) uses[v]++;
     const fixed = new Uint8Array(W * H);
     for (let v = 0; v < W * H; v++) fixed[v] = uses[v] < 6 || (outline && outline[v]) ? 1 : 0; // 6 triangles = an inner vertex
-    topIdx = simplifyHeightTriangles(full, W, H, z, fixed, Number(simplifyMm), { onFloor: isSolid && bMm === 0 });
+    topIdx = simplifyHeightTriangles(full, W, H, z, fixed, Number(simplifyMm), { onFloor: isSolid && bMm === 0, onProgress: onSimplifyProgress });
     keptCount = topIdx.length / 3;
   }
 
