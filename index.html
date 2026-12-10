@@ -61,6 +61,7 @@
     .brush-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .brush-tools button { min-height: 34px; padding: 4px 6px; font-size: 12px; }
     .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
+    .view-switch[hidden] { display: none; }
     .view-switch button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 10px; }
     .side-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--field); flex-shrink: 0; }
     .side-tabs button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; background: transparent; }
@@ -101,6 +102,7 @@
       header { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
       header h1 { font-size: 14px; }
       header button { padding: 6px 10px; min-height: 34px; font-size: 13px; }
+      .hdr-actions { flex-wrap: wrap; justify-content: flex-end; }
       .badge { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
       .desktop-only { display: none; }
     }
