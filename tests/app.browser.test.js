@@ -509,6 +509,35 @@ async function main() {
     eq(await stl(), [fullBytes, fullTris], 'off again: the full STL');
   });
 
+  // HM-E item 4: Bit preview tints what the bit can't reach in the 2D view; display only (STL and PNG unchanged).
+  await test('E4 bit preview: off by default, tints the 2D view, exports unchanged, diameter follows the unit', async () => {
+    await loadPhoto(160, 120, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`__t.setSlider('in-cut', 0)`); await frame();
+    await ev(`(() => { window.__blobs = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); })()`);
+    const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
+    const exportsNow = async () => {
+      await ev(`__t.click('btn-stl')`); await ev(`__t.click('btn-png')`);
+      await waitFor(`window.__blobs.length % 2 === 0 && window.__blobs.length > 0`, 'STL + PNG');
+      return ev(`Promise.all(window.__blobs.slice(-2).map((b) => b.arrayBuffer().then((a) => Array.from(new Uint8Array(a)).reduce((h, v) => (h * 31 + v) >>> 0, 7) + ':' + a.byteLength)))`);
+    };
+    eq([await ev(`document.getElementById('in-bit-show').checked`), await ev(`document.getElementById('in-bit-shape').value`), await ev(`document.getElementById('in-bit-dia').value`), await tinted()], [false, 'flat', '3.175', 0], 'off by default: flat 3.175 mm, nothing tinted');
+    const before = await exportsNow();
+    await ev(`(() => { const s = document.getElementById('in-bit-shape'); s.value = 'v'; s.dispatchEvent(new Event('change')); })()`);
+    eq(await ev(`__t.shown('bit-angle-row')`), true, 'V shows its angle');
+    await ev(`__t.click('in-bit-show')`); await frame();
+    const n = await tinted();
+    if (!(n > 0)) throw new Error('nothing tinted for a 60 deg V on a 4-level step relief');
+    eq(await exportsNow(), before, 'STL and PNG bytes with the preview on = off');
+    await ev(`(() => { const u = document.getElementById('in-unit'); u.value = 'in'; u.dispatchEvent(new Event('change')); })()`);
+    eq([await ev(`document.getElementById('in-bit-dia').value`), await ev(`document.getElementById('bit-unit').textContent`)], ['0.125', 'in'], 'diameter in inches');
+    eq(await tinted(), n, 'same bit, same tint after the unit change');
+    await ev(`__t.click('in-bit-show')`); await frame();
+    eq(await tinted(), 0, 'off: no tint');
+  });
+
   // Item 11: iPadOS (Mac user agent + touch) counts as mobile: no Large, the worker is told mobile.
   await test('11 iPadOS is treated as mobile', async () => {
     eq(await ev(`!!document.querySelector('#in-model option[value="large"]')`), true, 'desktop offers Large');

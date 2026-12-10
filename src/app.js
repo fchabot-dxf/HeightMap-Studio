@@ -1,6 +1,8 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
 import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
+import { reliefSizeMm } from './heightmap.js';
+import { bitReach, unreachable } from './bit-reach.js';
 
 const $ = (id) => document.getElementById(id);
 // Phone or tablet: decided here only; the worker gets it in each job message.
@@ -393,6 +395,39 @@ function currentProcessed(maxSide = exportGridSide()) {
   return processDepthGrid(raw, srcW, srcH, reliefOptions(maxSide));
 }
 
+// Bit preview (Export tab, display only): where a bit of this shape can't get down to, tinted in the 2D and 3D views.
+// Worked out once per redraw on the 3D view's grid (BIT_PREVIEW_SIDE), the 2D view reads it at its own pixels.
+const BIT_PREVIEW_SIDE = 360;
+const BIT_MISS_MM = 0.05;
+const BIT_TINT = [255, 90, 40];
+const bitShapeEl = $('in-bit-shape'), bitDiaEl = $('in-bit-dia'), bitAngleEl = $('in-bit-angle'), bitShowEl = $('in-bit-show');
+let bitUnit = 'mm'; // the unit bitDiaEl's number is in
+let bitMissMemo = null; // this redraw's { W, H, miss }
+/** The diameter field follows the document's unit (also when a project brings another unit). */
+function syncBitUnit() {
+  if (bitUnit === unitEl.value) return;
+  const mm = (Number(bitDiaEl.value) || 0) * (bitUnit === 'in' ? 25.4 : 1);
+  bitUnit = unitEl.value;
+  bitDiaEl.value = String(Number((mm / per()).toFixed(bitUnit === 'in' ? 4 : 3)));
+  $('bit-unit').textContent = bitUnit;
+}
+function bitMiss() {
+  if (!bitShowEl.checked || !raw) return null;
+  if (bitMissMemo) return bitMissMemo;
+  const opts = reliefOptions(BIT_PREVIEW_SIDE);
+  const { W, H, data, mask: m } = processDepthGrid(raw, srcW, srcH, opts);
+  const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, opts);
+  const h = data.map((v) => v * zMm);
+  const material = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) material[i] = (!m || m[i]) && !(opts.holes && data[i] <= 0) ? 1 : 0; // cut-out 0 is not material
+  const bit = { shape: bitShapeEl.value, diameterMm: Math.max(0.1, (Number(bitDiaEl.value) || 0) * per()), angleDeg: Number(bitAngleEl.value) || 60 };
+  const reach = bitReach(h, W, H, wMm / (W - 1), hMm / (H - 1), bit);
+  bitMissMemo = { W, H, miss: unreachable(h, reach, { minMm: BIT_MISS_MM, mask: material }) };
+  return bitMissMemo;
+}
+bitShapeEl.addEventListener('change', () => { $('bit-angle-row').hidden = bitShapeEl.value !== 'v'; renderAll(); });
+for (const el of [bitDiaEl, bitAngleEl, bitShowEl]) el.addEventListener('change', renderAll);
+
 function render2dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
   const { W, H, data, mask: outMask, top } = currentProcessed(640);
@@ -409,6 +444,16 @@ function render2dPreview() {
     } else {
       const g = Math.round(35 + v * gain);
       img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = 255;
+    }
+  }
+  const bm = bitMiss();
+  for (let y = 0; bm && y < H; y++) {
+    const by = Math.round((y * (bm.H - 1)) / (H - 1));
+    for (let x = 0; x < W; x++) {
+      if (!bm.miss[by * bm.W + Math.round((x * (bm.W - 1)) / (W - 1))]) continue;
+      const p = (y * W + x) * 4;
+      for (let c = 0; c < 3; c++) img.data[p + c] = Math.round(0.35 * img.data[p + c] + 0.65 * BIT_TINT[c]);
+      img.data[p + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
@@ -462,6 +507,7 @@ $('btn-light-reset').addEventListener('click', () => {
 });
 syncLight();
 
+const RELIEF_COLOR = 0xd8c3a5;
 async function buildThree() {
   const [THREE, { OrbitControls }] = await Promise.all([
     import('three'),
@@ -488,7 +534,7 @@ async function buildThree() {
   scene.add(fill);
   const mesh = new THREE.Mesh(
     new THREE.BufferGeometry(),
-    new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
+    new THREE.MeshStandardMaterial({ color: RELIEF_COLOR, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
   );
   scene.add(mesh);
   const tick = () => {
@@ -517,7 +563,7 @@ async function render3dPreview() {
     if (!threePromise) threePromise = buildThree().catch((err) => { threePromise = null; throw err; });
     await threePromise;
   }
-  const { tris, widthMm: w, heightMm: h, totalDepthMm: d } = heightmapToMesh(raw, srcW, srcH, reliefOptions(360));
+  const { tris, widthMm: w, heightMm: h, totalDepthMm: d, W: gw, H: gh, data: gz, baseMm: gb, depthMm: gd } = heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE));
   const geom = new threeState.THREE.BufferGeometry();
   // Center geometry around origin
   const centered = new Float32Array(tris.length);
@@ -528,6 +574,24 @@ async function render3dPreview() {
   }
   geom.setAttribute('position', new threeState.THREE.BufferAttribute(centered, 3));
   geom.computeVertexNormals();
+  // Bit preview: top vertices on a grid point the bit can't reach take the tint (vertex colours), the rest the relief colour.
+  const bm = bitMiss();
+  if (bm) {
+    const { THREE } = threeState, base = new THREE.Color(RELIEF_COLOR), tint = new THREE.Color().setRGB(...BIT_TINT.map((c) => c / 255), THREE.SRGBColorSpace);
+    const col = new Float32Array(tris.length);
+    for (let i = 0; i < tris.length; i += 3) {
+      const gi = Math.round((tris[i] / w) * (gw - 1)), gj = Math.round(((h - tris[i + 1]) / h) * (gh - 1)), g = gj * gw + gi;
+      const c = bm.miss[g] && Math.abs(tris[i + 2] - (gb + gz[g] * gd)) < 1e-3 ? tint : base;
+      col[i] = c.r; col[i + 1] = c.g; col[i + 2] = c.b;
+    }
+    geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  const mat = threeState.mesh.material;
+  if (mat.vertexColors !== !!bm) {
+    mat.vertexColors = !!bm;
+    mat.color.set(bm ? 0xffffff : RELIEF_COLOR);
+    mat.needsUpdate = true;
+  }
   threeState.mesh.geometry.dispose();
   threeState.mesh.geometry = geom;
 }
@@ -551,6 +615,8 @@ function syncExportOptions() {
 }
 
 function renderAll() {
+  bitMissMemo = null; // the relief or the bit may have changed since the last redraw
+  syncBitUnit();
   if (raw) {
     const side = exportGridSide();
     const scale = Math.min(1, side / Math.max(srcW, srcH));

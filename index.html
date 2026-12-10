@@ -343,6 +343,16 @@
                 <button type="button" id="btn-png">Heightmap PNG</button>
               </div>
               <div class="note" id="step-note" hidden></div>
+              <div class="sec-title">Bit preview</div>
+              <div class="row2">
+                <label class="fld"><span>Bit</span>
+                  <select id="in-bit-shape"><option value="flat">Flat</option><option value="ball">Ball</option><option value="v">V</option></select>
+                </label>
+                <label class="fld"><span>Diameter (<span id="bit-unit">mm</span>)</span><input type="number" id="in-bit-dia" min="0.1" step="any" value="3.175"></label>
+              </div>
+              <label class="fld" id="bit-angle-row" hidden><span>V angle (°)</span><input type="number" id="in-bit-angle" min="10" max="150" step="any" value="60"></label>
+              <label class="chk"><input type="checkbox" id="in-bit-show"><span>Show what the bit can't reach</span></label>
+              <div class="note">Tinted: places where this bit leaves more than 0.05 mm of material, whatever way it comes in. Preview only: the exports are unchanged.</div>
             </div>
           </div>
           <div class="card" id="brush-group" hidden>
