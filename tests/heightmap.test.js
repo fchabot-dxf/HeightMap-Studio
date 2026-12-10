@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -51,6 +51,26 @@ ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data
   let ones = 0;
   for (const v of peaks.data) if (v === 1) ones++;
   ok(ones === 1, `strongest Contrast and Midtones still leave one top point, no flattened peak (${ones} pixel at 1)`);
+}
+
+// Depth realism (HM-D 3): from the AI's nearness toward heights that follow the real distance; ends fixed, increasing, finite.
+{
+  let bad = '';
+  for (const amount of [0.05, 0.25, 0.5, 1]) {
+    const f = depthRealismFn(amount);
+    if (Math.abs(f(0)) > 1e-12 || Math.abs(f(1) - 1) > 1e-12) bad += ` ends(${amount}: ${f(0)}, ${f(1)})`;
+    let prev = -Infinity;
+    for (let k = 0; k <= 4000; k++) { const v = f(k / 4000); if (!Number.isFinite(v)) bad += ` nonfinite(${amount}@${k})`; if (!(v > prev)) bad += ` notIncreasing(${amount}@${k})`; prev = v; }
+  }
+  ok(bad === '' && depthRealismFn(0) === null, `Depth realism 5..100%: ends fixed, strictly increasing and finite on 4001 samples; 0% does nothing${bad}`);
+  const full = depthRealismFn(1), half = depthRealismFn(0.5), d = (n) => 1 / (n + REALISM_GUARD);
+  ok(Math.abs(full(0.5) - (d(0) - d(0.5)) / (d(0) - d(1))) < 1e-12 && Math.abs(half(0.3) - (0.3 + full(0.3)) / 2) < 1e-12,
+    `100% follows the distance 1 / (nearness + ${REALISM_GUARD}) (nearness 0.5 -> ${full(0.5).toFixed(3)}), 50% is half way`);
+  const RW = 101, ramp = Float32Array.from({ length: RW * 2 }, (_, k) => (k % RW) / (RW - 1));
+  const asIs = processDepthGrid(ramp, RW, 2, { smooth: 0, maxSide: 200 }), real = processDepthGrid(ramp, RW, 2, { smooth: 0, maxSide: 200, realism: 1 });
+  const inv = processDepthGrid(ramp, RW, 2, { smooth: 0, maxSide: 200, realism: 1, invert: true });
+  ok(asIs.data[25] === 0.25 && Math.abs(real.data[25] - full(0.25)) < 1e-6 && Math.abs(inv.data[25] - (1 - full(0.25))) < 1e-6,
+    `on a nearness ramp: 0.25 stays 0.25 at 0%, becomes ${real.data[25].toFixed(3)} at 100%; with Invert it is 1 minus that (${inv.data[25].toFixed(3)}): the nearness is made real first`);
 }
 
 // Photo tone & rotate/flip helpers

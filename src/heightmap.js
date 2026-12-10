@@ -20,13 +20,13 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
 
 /**
  * Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales),
- * the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
+ * `realism` (0..1, AI nearness only: depthRealismFn), the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
  * box blur `smooth` (0..4).
  * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
  * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
  * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
  */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
@@ -80,11 +80,13 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
   const span = mx - mn > 1e-6 ? mx - mn : 1;
   const cut = Math.max(0, Math.min(0.95, Number(cutoff) || 0));
   const curve = heightCurveFn({ midtones, contrast });
+  const real = depthRealismFn(realism);
   const sk = Math.max(0, Math.min(0.95, Number(sink) || 0));
   const denom = 1 - cut;
   for (let i = 0; i < grid.length; i++) {
     if (outMask && !outMask[i]) { grid[i] = 0; continue; }
-    const n = (grid[i] - mn) / span;
+    let n = (grid[i] - mn) / span;
+    if (real) n = invert ? 1 - real(1 - n) : real(n); // on the nearness itself, before Invert
     const afterCut = n <= cut ? 0 : curve((n - cut) / denom);
     grid[i] = afterCut <= sk ? 0 : afterCut - sk;
   }
@@ -195,6 +197,21 @@ function bumpIntegral(u) {
   return sum;
 }
 const BUMP_AREA = bumpIntegral(1);
+
+/**
+ * Depth realism. The AI gives relative nearness n (0 = farthest point, 1 = nearest), and nearness is 1 / distance, so a
+ * relief whose height follows the real distance is (D(0) - D(n)) / (D(0) - D(1)) with D(n) = 1 / (n + REALISM_GUARD). The guard
+ * keeps it finite: the farthest point is taken as at most 1 + 1 / REALISM_GUARD (11) times as far as the nearest. Both ends stay
+ * (0 -> 0, 1 -> 1) and it is strictly increasing. `amount` 0..1 blends from n (as the AI gives it) to that; 0 returns null
+ * (nothing to do).
+ */
+export const REALISM_GUARD = 0.1;
+export function depthRealismFn(amount = 0) {
+  const r = Math.max(0, Math.min(1, Number(amount) || 0));
+  if (!r) return null;
+  const d0 = 1 / REALISM_GUARD, d1 = 1 / (1 + REALISM_GUARD);
+  return (n) => (1 - r) * n + (r * (d0 - 1 / (n + REALISM_GUARD))) / (d0 - d1);
+}
 
 /**
  * Midtones setting (a multiple of 5) whose curve is nearest, by least squares over 0..1, to the old linear Contrast gain

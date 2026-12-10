@@ -574,6 +574,31 @@ async function main() {
     eq(await ev(`[document.getElementById('in-mid').value, document.getElementById('in-contrast').value]`), ['80', '100'], 'old Contrast 200% -> Midtones +80, Contrast 100%');
   });
 
+  // HM-D item 3: Depth realism shows and works for AI depth, and is hidden and has no effect for Texture Relief.
+  await test('16 depth realism: AI depth only', async () => {
+    await loadPhoto(120, 80, '#808080');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: Float32Array.from({ length: 2400 }, (_, k) => (k % 60) / 59), mask: null })`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0)`); await frame();
+    const look = () => ev(`(() => { const v = []; for (let x = 1; x < 60; x += 4) v.push(__t.px(x, 20)[0]); return v.join(','); })()`);
+    eq(await ev(`!document.getElementById('realism-fld').hidden`), true, 'shown for AI depth');
+    const before = await look();
+    await ev(`__t.setSlider('in-realism', 100)`); await frame();
+    const real = await look();
+    if (real === before) throw new Error('Depth realism 100% changed nothing on AI depth');
+    const mid = await ev(`__t.px(15, 20)[0]`), mid0 = Number(before.split(',')[4]);
+    if (!(mid > mid0)) throw new Error(`a quarter of the way up the nearness ramp should rise with realism (${mid0} -> ${mid})`);
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    eq(await ev(`[document.getElementById('realism-fld').hidden, document.getElementById('in-realism').value]`), [true, '100'], 'hidden for Texture Relief (value kept)');
+    const tex100 = await look();
+    await ev(`document.getElementById('in-realism').value = '0'; document.getElementById('in-realism').dispatchEvent(new Event('input'))`); await frame();
+    eq(await look(), tex100, 'no effect on Texture Relief');
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);

@@ -55,6 +55,7 @@
     .sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     label.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    label.fld[hidden] { display: none; }
     .lbl-top { display: flex; justify-content: space-between; }
     .rot-top { align-items: center; gap: 8px; }
     .deg { display: inline-flex; align-items: center; gap: 2px; }
@@ -287,6 +288,10 @@
                 <input type="range" id="in-rot-y" min="-45" max="45" step="0.5" value="0" title="+ raises the top edge">
               </label>
               <div class="note" id="rot-note" hidden>The rotated surface hangs over itself in places; a height map keeps only the top-most surface there.</div>
+              <label class="fld" id="realism-fld">
+                <span class="lbl-top"><span>Depth realism</span><span id="val-realism">0%</span></span>
+                <input type="range" id="in-realism" min="0" max="100" step="5" value="0" title="0%: the AI's nearness as it is; 100%: heights follow the real distance (far parts spread out, near parts closer together)">
+              </label>
               <label class="fld">
                 <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
                 <input type="range" id="in-cut" min="0" max="95" value="15">
