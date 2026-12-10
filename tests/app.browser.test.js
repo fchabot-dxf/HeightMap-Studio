@@ -450,11 +450,11 @@ async function main() {
     eq(await ended(3), true, 'stream that arrived after Close is stopped');
   });
 
-  // Item 7: the loaded photo is downscaled once to 2048 px; undo memory is capped by bytes.
+  // Item 7: the loaded photo is downscaled once to 2800 px (High detail 4x of the Base model's 700 px); undo memory is capped by bytes.
   await test('7 photo downscaled on load; undo capped by bytes', async () => {
     await loadPhoto(3000, 1500, '#808080', 'big.png');
     const origin = await ev(`document.getElementById('src-origin').textContent`);
-    if (!origin.includes('2048×1024 (from 3000×1500)')) throw new Error(`source label: ${origin}`);
+    if (!origin.includes('2800×1400 (from 3000×1500)')) throw new Error(`source label: ${origin}`);
     eq(await ev('__t.size()'), [700, 350], 'crop canvas size');
     await loadPhoto(2048, 2048, '#808080', 'square.png');
     for (let i = 0; i < 15; i++) await ev(`__t.click('btn-flip')`);
@@ -1025,6 +1025,13 @@ async function main() {
     await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to 640 x 480
     const small = await note();
     if (!small.endsWith('This crop is too small for 3× to add detail (same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
+    // A whole large photo (3000 x 2250, kept at 2800 x 2100) gets the full 4x with both models: no "small" note.
+    await loadPhoto(3000, 2250, 'quad', 'big.png');
+    for (const model of ['small', 'base']) {
+      await ev(`(() => { const m = document.getElementById('in-model'); m.value = '${model}'; m.dispatchEvent(new Event('change')); })(); __t.setSlider('in-hi-detail', 3)`);
+      const n = await note();
+      if (/small for/.test(n)) throw new Error(`a 2800 px photo should get the full 4x with ${model}: ${n}`);
+    }
     eq(await ev(`__t.shown('hi-detail-note')`), true, 'note shown');
   });
 

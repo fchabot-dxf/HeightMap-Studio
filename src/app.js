@@ -14,10 +14,12 @@ const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || 
 // the grid size it gives).
 const maxPxPerMm = 5.0;
 const maxCap = 800;
-// A loaded photo is downscaled once to this long side. The largest consumer of photo pixels is the Remove BG model
-// input (1024 px on PC, 768 on phones, depth-worker.js); depth takes 518-700, Texture Relief 640, the export grid is
-// built from the depth map (<= 800). 2048 = 2x that largest input, so a crop down to half the frame still feeds it in full.
-const PHOTO_MAX_SIDE = 2048;
+// A loaded photo is downscaled once to this long side. The largest consumer of photo pixels is High detail at its top
+// level: 4x the largest depth model input (Base, 700 px) = 2800 px (depth-tiles.js). Everything else takes less: Remove BG
+// 1024 px on PC / 768 on phones, Upscale 480 / 320 (depth-worker.js), a plain depth pass 518-700, Texture Relief 640, the
+// export grid is built from the depth map (<= 800). So a whole photo feeds every level in full; a crop smaller than a
+// level's size gets the "a little small" / "too small" note under High detail.
+const PHOTO_MAX_SIDE = Math.max(...HI_DETAIL_LEVELS) * Math.max(...Object.values(MODEL_SIDE));
 // Undo memory: at most this many steps, and at most this many bytes per undo or redo stack (shared buffers counted once).
 const UNDO_MAX_STEPS = 15;
 const UNDO_MAX_BYTES = (isMobile ? 96 : 384) * 2 ** 20;
