@@ -447,6 +447,36 @@ async function main() {
     eq([job.model, job.mobile], ['auto', true], 'job message model/mobile');
   });
 
+  // HM-B2: base 0 = zero is nothing. Holes shows on and greyed with a hint, STEP says why it can't, an all-0 relief
+  // gives a message instead of an empty STL; a base above 0 gives the user's own Holes choice back.
+  await test('12 base 0: holes implied, STEP refused in words, no empty STL', async () => {
+    await loadPhoto(120, 80, '#808080'); // flat photo -> texture relief that is 0 everywhere
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`(() => { window.__dl = 0; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { window.__dl++; return; } return click.call(this); }; })()`);
+    const state = () => ev(`(() => { const h = document.getElementById('in-holes'), s = document.getElementById('btn-step'), n = document.getElementById('step-note'), t = document.getElementById('holes-hint');
+      return { holes: h.checked, holesDisabled: h.disabled, hint: t.hidden ? '' : t.textContent, step: s.disabled, stepNote: n.hidden ? '' : n.textContent }; })()`);
+    const setBase = async (v) => { await ev(`(() => { const b = document.getElementById('in-base'); b.value = '${v}'; b.dispatchEvent(new Event('input')); b.dispatchEvent(new Event('change')); })()`); await frame(); };
+    eq(await ev(`document.getElementById('in-base').value`), '0', 'default base');
+    let st = await state();
+    eq([st.holes, st.holesDisabled, st.hint, st.step], [true, true, 'Base 0: nothing is left where the relief is 0', true], 'base 0: holes on + greyed, hint, STEP disabled');
+    if (!/STEP needs a base above 0/.test(st.stepNote)) throw new Error(`STEP note: ${JSON.stringify(st.stepNote)}`);
+    await ev(`__t.click('btn-stl')`); await frame();
+    eq(await ev('window.__dl'), 0, 'downloads for an all-0 relief at base 0');
+    const msg = await ev(`__t.shown('status-line') ? document.getElementById('status-msg').textContent : ''`);
+    if (!/Nothing to export/.test(msg)) throw new Error(`no message for an empty STL (status: ${JSON.stringify(msg)})`);
+    await setBase(2);
+    st = await state();
+    eq([st.holes, st.holesDisabled, st.hint, st.step, st.stepNote], [false, false, '', false, ''], 'base 2: the own Holes choice (off) is back, STEP enabled');
+    await ev(`__t.click('btn-stl')`); await frame();
+    eq(await ev('window.__dl'), 1, 'downloads at base 2 (a 2 mm slab)');
+    await ev(`__t.click('in-holes')`); await frame(); // user turns Holes on at base 2
+    await setBase(0);
+    eq((await state()).holes, true, 'base 0 with Holes chosen');
+    await setBase(1);
+    eq([(await state()).holes, (await state()).holesDisabled], [true, false], 'base 1: the own Holes choice (on) is kept');
+  });
+
   const failed = results.filter(([, r]) => r === 'FAIL').length;
   if (consoleErrors.length) console.log(`page exceptions:\n  ${consoleErrors.join('\n  ')}`);
   console.log(`app.browser.test: ${results.length - failed}/${results.length} passed (root ${ROOT})`);

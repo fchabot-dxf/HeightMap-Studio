@@ -283,6 +283,7 @@
               </label>
               <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
               <label class="chk"><input type="checkbox" id="in-holes"><span>Cut out 0 (Holes)</span></label>
+              <div class="note" id="holes-hint" hidden>Base 0: nothing is left where the relief is 0</div>
             </div>
           </div>
           <div class="side-pane group" id="edit-pane-sculpt" hidden>
@@ -302,6 +303,7 @@
                 <button type="button" id="btn-step">STEP</button>
                 <button type="button" id="btn-png">Heightmap PNG</button>
               </div>
+              <div class="note" id="step-note" hidden></div>
             </div>
           </div>
           <div class="card" id="brush-group" hidden>

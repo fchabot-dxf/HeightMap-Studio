@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -247,6 +247,16 @@ ok(step.includes('CARTESIAN_POINT(\'\',(80.,60.,'), 'STEP includes exact physica
 
 const stepSurf = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, solid: false, maxSide: 16 });
 ok(stepSurf.includes('OPEN_SHELL(') && (stepSurf.match(/ADVANCED_FACE\(/g) || []).length === 1, 'surface-only STEP uses OPEN_SHELL with 1 NURBS face');
+// STEP has no hidden base: base 0.2 stays 0.2 (it used to become 0.5); a solid at base 0 is refused in plain words.
+{
+  const thin = heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 0.2, solid: true, maxSide: 16, cutoff: 0.5 });
+  const zs = [...thin.matchAll(/CARTESIAN_POINT\('',\([^,]+,[^,]+,([^)]+)\)\)/g)].map((m) => Number(m[1]));
+  ok(Math.abs(Math.min(...zs.filter((z) => z > 0)) - 0.2) < 1e-9, `STEP base 0.2 mm keeps its 0.2 mm (lowest top point ${Math.min(...zs.filter((z) => z > 0))})`);
+  let msg = '';
+  try { heightmapToStep(raw, W, H, { widthMm: 80, depthMm: 10, baseMm: 0, solid: true, maxSide: 16 }); } catch (err) { msg = err.message; }
+  ok(msg === stepBlockReason({ solid: true, baseMm: 0 }) && /base above 0/.test(msg) && stepBlockReason({ solid: true, baseMm: 1 }) === '' && stepBlockReason({ solid: false, baseMm: 0 }) === '',
+    'STEP refuses a solid at base 0 with the plain reason, and only that');
+}
 
 // Brush tools: paint, burn, blur, erase, restore
 const bRaw = new Float32Array(20 * 20).fill(0.5);

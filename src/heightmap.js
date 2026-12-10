@@ -496,9 +496,21 @@ export function trisToBinaryStl(tris, label = 'HeightMap Studio') {
 }
 
 /**
+ * Why STEP cannot export these settings, in plain words for the STEP button ('' = it can). The STEP model is ONE smooth
+ * surface over the whole picture with 4 side walls; it cannot leave out the 0 areas, so a solid at base 0 ("zero is
+ * nothing") has no STEP form.
+ */
+export function stepBlockReason(opts = {}) {
+  return zeroIsEmpty(opts)
+    ? 'STEP needs a base above 0. At base 0 nothing is left where the relief is 0, and the STEP model cannot leave those areas out. Use STL, or set a base above 0.'
+    : '';
+}
+
+/**
  * Encode processed heightmap grid as an ISO-10303-21 (STEP AP214) smooth NURBS model.
  * - `solid = true`: `MANIFOLD_SOLID_BREP` (`CLOSED_SHELL`) with NURBS top, flat `PLANE` back at `z = 0`, and 4 ruled B-spline sidewalls.
  * - `solid = false`: `MANIFOLD_SURFACE_SHAPE_REPRESENTATION` (`OPEN_SHELL`) with the NURBS top surface only.
+ * Throws with stepBlockReason() for settings STEP cannot represent (a solid at base 0).
  */
 export function heightmapToStep(raw, srcW, srcH, {
   widthMm = 120,
@@ -514,13 +526,14 @@ export function heightmapToStep(raw, srcW, srcH, {
   maxSide = 64,
   label = 'HeightMapRelief',
 } = {}) {
+  const blocked = stepBlockReason({ solid, baseMm });
+  if (blocked) throw new Error(blocked);
   const { W, H, data } = processDepthGrid(raw, srcW, srcH, { cutoff, contrast, sink, smooth, invert, mask, maxSide: Math.max(4, Math.min(96, maxSide)) });
   const wMm = Math.max(1, Number(widthMm) || 120);
   const hMm = wMm * (srcH / srcW);
   const zMm = Math.max(0.5, Number(depthMm) || 12);
   const isSolid = solid !== false;
-  // Closed B-Rep requires non-zero sidewall height so top edges never touch the bottom plane.
-  const bMm = isSolid ? Math.max(0.5, Number(baseMm) || 0) : 0;
+  const bMm = isSolid ? Math.max(0, Number(baseMm) || 0) : 0; // > 0 for a solid (checked above): walls never have zero height
   const uDeg = Math.min(3, W - 1);
   const vDeg = Math.min(3, H - 1);
 

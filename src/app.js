@@ -1,5 +1,5 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, listProjects, deleteProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
@@ -182,14 +182,19 @@ const baseMm = () => Math.max(0, (Number(baseEl.value) || 0) * per());
 const pxPerMm = () => Number(resEl.value) || DEFAULT_PX_PER_MM;
 const exportGridSide = () => gridSideForWidth(widthMm(), srcW, srcH, pxPerMm(), maxCap);
 
+// The user's own "Cut out 0 (Holes)" choice. At base 0 the toggle shows the implied "on" instead (see syncHolesToggle).
+let holesChoice = holesEl.checked;
+holesEl.addEventListener('change', () => { holesChoice = holesEl.checked; });
+
 /** Relief options from the UI: the ONE source for the 2D preview, 3D mesh, STL, STEP and PNG. */
 function reliefOptions(maxSide) {
+  const base = baseMm(), solid = stlModeEl.value === 'solid';
   return {
     widthMm: widthMm(),
     depthMm: depthMm(),
-    baseMm: baseMm(),
-    solid: stlModeEl.value === 'solid',
-    holes: holesEl.checked,
+    baseMm: base,
+    solid,
+    holes: holesChoice || zeroIsEmpty({ solid, baseMm: base }), // base 0: zero is nothing, so 0 is always cut out
     cutoff: Number(cutEl.value) / 100,
     contrast: Number(contrastEl.value) / 100,
     sink: Number(sinkEl.value) / 100,
@@ -443,6 +448,19 @@ function syncUndoButtons() {
   redoBtn.disabled = stageMode === 'crop' ? photoRedoStack.length === 0 : redoStack.length === 0;
 }
 
+/** Holes toggle and STEP button follow reliefOptions: at base 0 Holes shows on and greyed, STEP says why it can't. */
+function syncExportOptions() {
+  const opts = reliefOptions();
+  const implied = zeroIsEmpty(opts);
+  holesEl.checked = opts.holes;
+  holesEl.disabled = implied;
+  $('holes-hint').hidden = !implied;
+  const why = stepBlockReason(opts);
+  $('btn-step').disabled = !!why;
+  $('step-note').textContent = why;
+  $('step-note').hidden = !why;
+}
+
 function renderAll() {
   if (raw) {
     const side = exportGridSide();
@@ -464,6 +482,7 @@ function renderAll() {
   $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
   valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
   baseEl.disabled = stlModeEl.value !== 'solid';
+  syncExportOptions();
   syncUndoButtons();
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
@@ -951,6 +970,10 @@ function downloadBlob(blob, name) {
 $('btn-stl').addEventListener('click', () => {
   if (!raw) return;
   const { tris } = heightmapToMesh(raw, srcW, srcH, reliefOptions(exportGridSide()));
+  if (!tris.length) {
+    setStatus('Nothing to export: the relief is 0 everywhere, and 0 areas are cut out (base 0 or Cut out 0). Raise the relief, or set a base above 0 with Cut out 0 off.');
+    return;
+  }
   downloadBlob(new Blob([trisToBinaryStl(tris, fileName)], { type: 'application/octet-stream' }), `${fileName}-relief.stl`);
 });
 
@@ -1207,7 +1230,7 @@ async function serializeProject(id, name) {
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
       res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
-      stlMode: stlModeEl.value, holes: holesEl.checked, model: modelEl.value,
+      stlMode: stlModeEl.value, holes: holesChoice, model: modelEl.value,
     },
   };
 }
@@ -1250,7 +1273,8 @@ async function restoreProject(rec) {
   if (s.smooth != null) smoothEl.value = s.smooth;
   invertEl.checked = !!s.invert;
   if (s.stlMode) stlModeEl.value = s.stlMode;
-  holesEl.checked = !!s.holes;
+  holesChoice = !!s.holes;
+  holesEl.checked = holesChoice;
   // A model this device does not offer (Large on a phone) falls back to Auto.
   modelEl.value = s.model && modelEl.querySelector(`option[value="${s.model}"]`) ? s.model : 'auto';
   setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));
