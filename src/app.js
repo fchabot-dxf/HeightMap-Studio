@@ -39,7 +39,7 @@ const dlAsk = $('dl-ask'), dlAskMsg = $('dl-ask-msg'), dlYes = $('btn-dl-yes'), 
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
 const rotXEl = $('in-rot-x'), rotYEl = $('in-rot-y'), rotXNum = $('num-rot-x'), rotYNum = $('num-rot-y');
-const midEl = $('in-mid'), realismEl = $('in-realism');
+const midEl = $('in-mid'), realismEl = $('in-realism'), edgeEl = $('in-edge');
 const cutEl = $('in-cut'), contrastEl = $('in-contrast'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
 const stlModeEl = $('in-stl-mode'), baseEl = $('in-base'), holesEl = $('in-holes');
 const valRes = $('val-res'), valCut = $('val-cut'), valContrast = $('val-contrast'), valSink = $('val-sink'), valSmooth = $('val-smooth');
@@ -201,6 +201,8 @@ function reliefOptions(maxSide) {
     contrast: Number(contrastEl.value) / 100,
     midtones: Number(midEl.value),
     realism: depthKind === 'ai' ? Number(realismEl.value) / 100 : 0, // nearness only: Texture / Photometric heights are not
+    edgeKeep: Number(edgeEl.value) / 100,
+    guide: depthGuide,
     sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
@@ -213,9 +215,25 @@ function reliefOptions(maxSide) {
 
 /** Where the current depth map came from: 'ai' (relative nearness from the AI), 'texture' or 'photometric'. */
 let depthKind = 'ai';
+/**
+ * The photo's luminance (0..255) at the depth map's size, taken when the map arrives so it stays lined up with it; the guide
+ * for Edge keep. null for Photometric (made from 4 other shots) and for projects saved before it was kept.
+ */
+let depthGuide = null;
+function photoLumaAtDepth() {
+  const sx = Math.round(crop.x0 * photoW), sy = Math.round(crop.y0 * photoH);
+  const sw = Math.max(8, Math.round((crop.x1 - crop.x0) * photoW)), sh = Math.max(8, Math.round((crop.y1 - crop.y0) * photoH));
+  const c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, srcW, srcH);
+  const d = ctx.getImageData(0, 0, srcW, srcH).data, luma = new Uint8Array(srcW * srcH);
+  for (let i = 0; i < luma.length; i++) luma[i] = Math.round(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+  return luma;
+}
 /** Every new depth map comes through here (AI result, Texture Relief, Photometric build). */
 function depthArrived(kind) {
   depthKind = kind;
+  depthGuide = kind !== 'photometric' && photoRgba ? photoLumaAtDepth() : null;
   tuneCommitted = tuneSnapshot(); // the new map starts its undo history from the Tune settings it arrives with
 }
 
@@ -235,12 +253,12 @@ $('btn-rot-reset').addEventListener('click', () => { setRot({ x: 0, y: 0 }); ren
 
 /** Every Tune setting as one value. It is part of the depth state: undo / redo bring the settings back with the map. */
 const tuneSnapshot = () => ({
-  rot: { ...rot }, cut: cutEl.value, contrast: contrastEl.value, mid: midEl.value, realism: realismEl.value, sink: sinkEl.value, smooth: smoothEl.value,
+  rot: { ...rot }, cut: cutEl.value, contrast: contrastEl.value, mid: midEl.value, realism: realismEl.value, edge: edgeEl.value, sink: sinkEl.value, smooth: smoothEl.value,
   invert: invertEl.checked, holes: holesChoice,
 });
 function applyTune(t) {
   setRot(t.rot);
-  cutEl.value = t.cut; contrastEl.value = t.contrast; midEl.value = t.mid; realismEl.value = t.realism; sinkEl.value = t.sink; smoothEl.value = t.smooth;
+  cutEl.value = t.cut; contrastEl.value = t.contrast; midEl.value = t.mid; realismEl.value = t.realism; edgeEl.value = t.edge; sinkEl.value = t.sink; smoothEl.value = t.smooth;
   invertEl.checked = t.invert; holesChoice = t.holes; holesEl.checked = t.holes;
   tuneCommitted = tuneSnapshot();
 }
@@ -260,12 +278,13 @@ function commitTune() {
   tuneCommitted = now;
   scheduleAutosave();
 }
-for (const el of [rotXEl, rotYEl, cutEl, contrastEl, midEl, realismEl, sinkEl, smoothEl, invertEl, holesEl]) el.addEventListener('change', commitTune);
-for (const el of [midEl, realismEl]) el.addEventListener('input', () => requestRender());
+for (const el of [rotXEl, rotYEl, cutEl, contrastEl, midEl, realismEl, sinkEl, smoothEl, edgeEl, invertEl, holesEl]) el.addEventListener('change', commitTune);
+for (const el of [midEl, realismEl, edgeEl]) el.addEventListener('input', () => requestRender());
 /** The Tune labels, and the controls that only apply to some depth sources. */
 function syncTune() {
   $('val-mid').textContent = Number(midEl.value) > 0 ? `+${midEl.value}` : midEl.value;
   $('val-realism').textContent = `${realismEl.value}%`;
+  $('val-edge').textContent = `${edgeEl.value}%`;
   $('realism-fld').hidden = depthKind !== 'ai';
 }
 
@@ -1285,10 +1304,11 @@ async function serializeProject(id, name) {
     origRaw: origRaw ? new Float32Array(origRaw) : null,
     mask: mask ? new Uint8Array(mask) : null,
     origMask: origMask ? new Uint8Array(origMask) : null,
+    guide: depthGuide ? new Uint8Array(depthGuide) : null,
     depthStale,
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
-      res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, midtones: midEl.value, realism: realismEl.value, depthKind, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
+      res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, midtones: midEl.value, realism: realismEl.value, depthKind, edgeKeep: edgeEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
       stlMode: stlModeEl.value, holes: holesChoice, model: modelEl.value, rotX: rot.x, rotY: rot.y,
     },
   };
@@ -1314,6 +1334,7 @@ async function restoreProject(rec) {
   origRaw = rec.origRaw ? new Float32Array(rec.origRaw) : null;
   mask = rec.mask ? new Uint8Array(rec.mask) : null;
   origMask = rec.origMask ? new Uint8Array(rec.origMask) : null;
+  depthGuide = rec.guide ? new Uint8Array(rec.guide) : null;
   depthStale = !!rec.depthStale;
   undoStack.length = 0; redoStack.length = 0;
   const s = rec.settings || {};
@@ -1330,6 +1351,7 @@ async function restoreProject(rec) {
   if (s.contrast != null) contrastEl.value = s.contrast;
   midEl.value = '0';
   realismEl.value = s.realism != null ? s.realism : '0';
+  edgeEl.value = s.edgeKeep != null ? s.edgeKeep : '0'; // saved before Edge keep: the plain Smoothing it had (0%)
   depthKind = s.depthKind || 'ai'; // saved before depth sources were recorded: taken as AI (Realism starts at 0: no change)
   if (s.midtones != null) midEl.value = s.midtones;
   else if (Number(s.contrast) > 100) {

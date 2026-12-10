@@ -536,7 +536,7 @@ async function main() {
     await ev(`document.getElementById('in-base').value = '2'; document.getElementById('in-base').dispatchEvent(new Event('change'))`); await frame(); // Holes can be toggled
     const look = () => ev(`(() => { const v = []; for (let y = 2; y < 40; y += 6) for (let x = 2; x < 60; x += 6) v.push(__t.px(x, y)[0]); return v.join(','); })()`);
     const val = (id) => ev(`(() => { const e = document.getElementById('${id}'); return e.type === 'checkbox' ? String(e.checked) : e.value; })()`);
-    const steps = [['in-cut', '40'], ['in-contrast', '200'], ['in-sink', '20'], ['in-smooth', '3'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['in-invert', null], ['in-holes', null]];
+    const steps = [['in-cut', '40'], ['in-contrast', '200'], ['in-sink', '20'], ['in-smooth', '3'], ['in-edge', '60'], ['in-mid', '40'], ['in-realism', '50'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['in-invert', null], ['in-holes', null]];
     const before = [], looks = [await look()];
     for (const [id, v] of steps) {
       before.push(await val(id));
@@ -545,7 +545,7 @@ async function main() {
       looks.push(await look());
     }
     const after = await Promise.all(steps.map(([id]) => val(id)));
-    eq(after, ['40', '200', '20', '3', '6', '-4', 'true', 'true'], 'all set');
+    eq(after, ['40', '200', '20', '3', '60', '40', '50', '6', '-4', 'true', 'true'], 'all set');
     for (let k = steps.length - 1; k >= 0; k--) {
       await ev(`__t.click('btn-undo')`); await frame();
       eq(await val(steps[k][0]), before[k], `undo ${steps[k][0]}`);
@@ -597,6 +597,31 @@ async function main() {
     const tex100 = await look();
     await ev(`document.getElementById('in-realism').value = '0'; document.getElementById('in-realism').dispatchEvent(new Event('input'))`); await frame();
     eq(await look(), tex100, 'no effect on Texture Relief');
+  });
+
+  // HM-D item 4: Edge keep uses the photo as its guide: a depth step under the photo's edge stays sharp, one where the photo
+  // is flat is smoothed (a filter guided by the depth itself would keep both).
+  await test('17 edge keep follows the photo edge', async () => {
+    await ev(`(async () => { const c = document.createElement('canvas'); c.width = 120; c.height = 80; const x = c.getContext('2d');
+      x.fillStyle = '#303030'; x.fillRect(0, 0, 60, 80); x.fillStyle = '#d0d0d0'; x.fillRect(60, 0, 60, 80);
+      const b = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([b], 'halves.png', { type: 'image/png' }));
+      const i = document.getElementById('file-input'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`__t.shown('crop-group') && document.getElementById('src-origin').textContent.includes('120×80')`, 'crop stage');
+    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
+    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
+    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
+    // 120 x 80 depth: a step at x = 60 under the photo's edge, another at x = 30 where the photo is flat, plus noise.
+    await ev(`(() => { let s = 7; const r = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648) - 0.5;
+      __fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 120, H: 80, data: Float32Array.from({ length: 9600 }, (_, k) => 0.2 + ((k % 120) >= 30 ? 0.25 : 0) + ((k % 120) >= 60 ? 0.25 : 0) + 0.06 * r()), mask: null }); })()`);
+    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 4)`); await frame();
+    // Share of a step that happens between columns x - 1 and x, measured against the plateaus 12 px either side.
+    const share = (x) => ev(`(() => { let j = 0, l = 0, r = 0; for (let y = 10; y < 70; y++) { j += __t.px(${x}, y)[0] - __t.px(${x - 1}, y)[0]; l += __t.px(${x - 12}, y)[0]; r += __t.px(${x + 12}, y)[0]; } return j / (r - l); })()`);
+    const plain = [await share(30), await share(60)];
+    await ev(`__t.setSlider('in-edge', 100)`); await frame();
+    const kept = [await share(30), await share(60)];
+    if (!(kept[1] > 0.8 && kept[0] < 0.5 && plain[1] < 0.5))
+      throw new Error(`share of a step in one pixel at x 30 (photo flat) / x 60 (photo edge): plain ${plain.map((v) => v.toFixed(3))}, Edge keep 100% ${kept.map((v) => v.toFixed(3))}`);
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

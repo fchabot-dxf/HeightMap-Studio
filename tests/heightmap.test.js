@@ -73,6 +73,32 @@ ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data
     `on a nearness ramp: 0.25 stays 0.25 at 0%, becomes ${real.data[25].toFixed(3)} at 100%; with Invert it is 1 minus that (${inv.data[25].toFixed(3)}): the nearness is made real first`);
 }
 
+// Edge keep (HM-D 4): the guided filter keeps a depth step that lines up with a photo edge and smooths noise where the photo is flat.
+{
+  const EW = 120, EH = 60;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) - 0.5;
+  const depth = new Float32Array(EW * EH), photo = new Uint8Array(EW * EH);
+  for (let j = 0; j < EH; j++) for (let i = 0; i < EW; i++) { depth[j * EW + i] = (i >= 60 ? 0.7 : 0.3) + 0.1 * rnd(); photo[j * EW + i] = i >= 60 ? 200 : 50; }
+  const measure = (o) => {
+    const out = processDepthGrid(depth, EW, EH, { cutoff: 0, maxSide: 200, ...o }).data;
+    let l = 0, r = 0, jump = 0, rows = 0;
+    for (let j = 5; j < EH - 5; j++) { rows++; jump += out[j * EW + 60] - out[j * EW + 59]; for (let i = 10; i < 50; i++) l += out[j * EW + i]; for (let i = 70; i < 110; i++) r += out[j * EW + i]; }
+    l /= rows * 40; r /= rows * 40;
+    let v = 0;
+    for (let j = 5; j < EH - 5; j++) for (let i = 10; i < 50; i++) v += (out[j * EW + i] - l) ** 2;
+    return { edge: jump / rows / (r - l), noise: Math.sqrt(v / (rows * 40)) / (r - l) };
+  };
+  const none = measure({ smooth: 0 }), plain = measure({ smooth: 4 }), kept = measure({ smooth: 4, edgeKeep: 1, guide: photo });
+  ok(kept.edge > 0.9 && none.noise / kept.noise > 4 && plain.edge < 0.5,
+    `Edge keep 100% (Smoothing 4): ${(kept.edge * 100).toFixed(1)}% of the step stays in one pixel (plain blur ${(plain.edge * 100).toFixed(1)}%), flat noise down ${(none.noise / kept.noise).toFixed(1)}x (needs 4x)`);
+  ok(processDepthGrid(depth, EW, EH, { smooth: 2, edgeKeep: 0, guide: photo }).data.every((v, i) => v === processDepthGrid(depth, EW, EH, { smooth: 2 }).data[i]),
+    'Edge keep 0% is the plain Smoothing, guide or not');
+  let threw = '';
+  try { processDepthGrid(depth, EW, EH, { smooth: 2, edgeKeep: 1, guide: new Uint8Array(10) }); } catch (err) { threw = err.message; }
+  ok(/guide is 10 pixels/.test(threw), `a guide of the wrong size is refused: "${threw}"`);
+}
+
 // Photo tone & rotate/flip helpers
 const tSrc = new Uint8ClampedArray([100, 150, 200, 255, 50, 100, 150, 128]);
 const tDst = new Uint8ClampedArray(tSrc.length);

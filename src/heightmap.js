@@ -20,18 +20,23 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
 
 /**
  * Process raw normalized depth grid [0..1] with optional `mask` (Uint8Array: 0 = transparent), invert, cutoff [0..0.95] (rescales),
+ * smoothing (`smooth` passes, `edgeKeep` 0..1 toward a guided filter led by `guide`: see smoothDepthGrid),
  * `realism` (0..1, AI nearness only: depthRealismFn), the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
  * box blur `smooth` (0..4).
  * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
  * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
  * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
  */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
   let grid = new Float32Array(W * H);
   let outMask = mask ? new Uint8Array(W * H) : null;
+  const passes = Math.max(0, Math.min(4, Math.round(Number(smooth) || 0)));
+  const keep = passes > 0 ? Math.max(0, Math.min(1, Number(edgeKeep) || 0)) : 0;
+  if (keep && guide && guide.length !== srcW * srcH) throw new Error(`guide is ${guide.length} pixels, the depth ${srcW}x${srcH}`);
+  const guideGrid = keep && guide ? new Float32Array(W * H) : null; // the guide sampled like the depth, 0..1
   for (let y = 0; y < H; y++) {
     const sy = (y * (srcH - 1)) / (H - 1); // multiply first: a grid point on a source pixel samples it exactly
     const y0 = Math.floor(sy), y1 = Math.min(srcH - 1, y0 + 1), ty = sy - y0;
@@ -44,6 +49,10 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
         outMask[idx] = m;
         if (!m) { grid[idx] = 0; continue; }
       }
+      if (guideGrid) {
+        const g00 = guide[y0 * srcW + x0], g10 = guide[y0 * srcW + x1], g01 = guide[y1 * srcW + x0], g11 = guide[y1 * srcW + x1];
+        guideGrid[idx] = ((g00 * (1 - tx) + g10 * tx) * (1 - ty) + (g01 * (1 - tx) + g11 * tx) * ty) / 255;
+      }
       const v00 = raw[y0 * srcW + x0], v10 = raw[y0 * srcW + x1];
       const v01 = raw[y1 * srcW + x0], v11 = raw[y1 * srcW + x1];
       let v = (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
@@ -51,26 +60,7 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
       grid[idx] = v;
     }
   }
-  const passes = Math.max(0, Math.min(4, Math.round(Number(smooth) || 0)));
-  if (passes > 0) {
-    let tmp = new Float32Array(W * H);
-    for (let p = 0; p < passes; p++) {
-      for (let y = 0; y < H; y++) {
-        const row = y * W;
-        for (let x = 0; x < W; x++) {
-          const xm = x > 0 ? x - 1 : 0, xp = x + 1 < W ? x + 1 : W - 1;
-          tmp[row + x] = (grid[row + xm] + 2 * grid[row + x] + grid[row + xp]) * 0.25;
-        }
-      }
-      for (let y = 0; y < H; y++) {
-        const ym = y > 0 ? y - 1 : 0, yp = y + 1 < H ? y + 1 : H - 1;
-        for (let x = 0; x < W; x++) {
-          const idx = y * W + x;
-          grid[idx] = outMask && !outMask[idx] ? 0 : (tmp[ym * W + x] + 2 * tmp[y * W + x] + tmp[yp * W + x]) * 0.25;
-        }
-      }
-    }
-  }
+  if (passes > 0) smoothDepthGrid(grid, W, H, passes, keep, guideGrid, outMask);
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < grid.length; i++) {
     if (outMask && !outMask[i]) continue;
@@ -159,6 +149,56 @@ function turnProfiles(z, ok, profiles, n, len, deg, pivotZ, at) {
     }
   }
   return { z: out, ok: outOk, overhang };
+}
+
+/** One [1 2 1] x [1 2 1] blur pass, `passes` times, in place; masked-out points are 0 (the Smoothing filter of old). */
+function blurPasses(grid, W, H, passes, outMask) {
+  const tmp = new Float32Array(W * H);
+  for (let p = 0; p < passes; p++) {
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const xm = x > 0 ? x - 1 : 0, xp = x + 1 < W ? x + 1 : W - 1;
+        tmp[row + x] = (grid[row + xm] + 2 * grid[row + x] + grid[row + xp]) * 0.25;
+      }
+    }
+    for (let y = 0; y < H; y++) {
+      const ym = y > 0 ? y - 1 : 0, yp = y + 1 < H ? y + 1 : H - 1;
+      for (let x = 0; x < W; x++) {
+        const idx = y * W + x;
+        grid[idx] = outMask && !outMask[idx] ? 0 : (tmp[ym * W + x] + 2 * tmp[y * W + x] + tmp[yp * W + x]) * 0.25;
+      }
+    }
+  }
+  return grid;
+}
+
+/** Guided filter regulariser on the 0..1 guide: guide variation well below 0.04 counts as flat, above it as an edge. */
+export const GUIDE_EPS = 0.04 * 0.04;
+
+/**
+ * Smoothing, in place. `keep` 0 is the plain blur (blurPasses). `keep` 1 is a guided filter (He, Sun, Tang) with the same blur
+ * as its local mean: depth that follows a change in the guide keeps that edge, depth noise where the guide is flat is
+ * smoothed. In between, a blend of the two. `guide` (0..1, the photo's luminance at the grid's size) may be null: the depth
+ * then guides itself.
+ */
+export function smoothDepthGrid(grid, W, H, passes, keep, guide, outMask) {
+  if (!keep) return blurPasses(grid, W, H, passes, outMask);
+  const N = W * H, I = guide || Float32Array.from(grid);
+  const mean = (a) => blurPasses(a, W, H, passes, outMask);
+  const mI = mean(Float32Array.from(I)), mp = mean(Float32Array.from(grid));
+  const mIp = mean(Float32Array.from(I, (v, i) => v * grid[i])), mII = mean(Float32Array.from(I, (v) => v * v));
+  const a = new Float32Array(N), b = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    a[i] = (mIp[i] - mI[i] * mp[i]) / (mII[i] - mI[i] * mI[i] + GUIDE_EPS);
+    b[i] = mp[i] - a[i] * mI[i];
+  }
+  mean(a); mean(b);
+  for (let i = 0; i < N; i++) {
+    const guided = outMask && !outMask[i] ? 0 : a[i] * I[i] + b[i];
+    grid[i] = (1 - keep) * mp[i] + keep * guided;
+  }
+  return grid;
 }
 
 /**
