@@ -44,10 +44,12 @@ node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no
 
 ## Deployment (Cloudflare Pages)
 - Project name: `heightmap-studio` (`https://heightmap-studio.pages.dev`)
-- Deploy from repo root (use `wrangler.cmd` on Windows if PowerShell blocks `.ps1`):
+- Deploy with the script: it stages ONLY `index.html` and `src/` in `.deploy/` (git-ignored) and deploys that, so tests,
+  notes and `.evidence/` are never public. Never `pages deploy .` from the repo root. `--dry` lists the staged files.
 ```powershell
-wrangler.cmd pages deploy . --project-name=heightmap-studio --branch=main
+node tools/deploy.mjs
 ```
+- After deploying, check that `https://heightmap-studio.pages.dev/AGENTS.md` does not serve this file.
 
 ## Conventions
 - Keep changes minimal, pure-JS, and dependency-free outside CDN ESM imports.
