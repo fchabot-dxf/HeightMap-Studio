@@ -119,7 +119,8 @@ export const PROFILE = {
         note('stale-note'),
         choice('in-unit', 'Unit', [{ id: 'mm', label: 'mm' }, { id: 'in', label: 'in' }], { inline: true }),
         { type: 'number', id: 'in-width', label: 'Width', bind: 'v:in-width', inline: true, min: 1,
-          unit: () => $('in-unit').value, step: () => (unitIn() ? 0.1 : 1), big: () => (unitIn() ? 1 : 10), decimals: () => (unitIn() ? 2 : 1) },
+          // whole mm: "120.0 mm" is too wide for the board's number box and drops to its smallest font
+          unit: () => $('in-unit').value, step: () => (unitIn() ? 0.1 : 1), big: () => (unitIn() ? 1 : 10), decimals: () => (unitIn() ? 2 : 0) },
         { type: 'number', id: 'in-base', label: 'Base (back)', bind: 'v:in-base', inline: true, min: 0,
           unit: () => $('in-unit').value, step: () => (unitIn() ? 0.02 : 0.5), big: () => (unitIn() ? 0.1 : 2), decimals: () => (unitIn() ? 2 : 1) },
         slider('in-depth', 'Depth Z', '', { unit: () => $('in-unit').value }),
