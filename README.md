@@ -1,15 +1,20 @@
 # HeightMap Studio
 
-Standalone browser-based Photo → Heightmap → 3D Relief STL generator powered by Depth Anything V2 (`Transformers.js` + WebGPU with automatic `q8` WASM fallback).
+Standalone browser-based Photo → Heightmap → 3D Relief STL / STEP generator powered by Depth Anything V2 (`Transformers.js` + WebGPU with automatic `q8` WASM fallback). No install, no server: everything runs in the browser.
 
 ## Features
-- **Crop before AI analysis** so full model resolution focuses on your subject
+- **Photo prep before analysis:** crop, rotate 90°, flip, brightness / contrast, Remove BG, Upscale 2x, and a Photo Brush (paint, erase, magic erase, blur, burn)
+- **Four ways to get depth:** AI depth (Small / Base / Large; Auto picks Base on PC WebGPU, Small on phones), Texture Relief (stone / wood / grain), Photometric Stereo from 4 photos lit from 4 sides, or the live-camera Photometric 4-Shot
+- **High detail (Off / 2x / 3x / 4x):** the AI runs on overlapping tiles and stitches them onto a whole-image pass
+- **Relief tuning:** background cutoff, contrast, midtones, depth realism, smoothing with edge keep, photo detail, invert, sink into floor
+- **Sculpt Depth** brushes on the finished heightmap, with undo / redo
+- **Geometry:** width in mm or inches, depth Z, base thickness, solid (flat back + walls) or surface only, cut out 0 (holes), Rotate X / Y
+- **Physical `px/mm` resolution control** (1.5–5.0 px/mm, grid up to 800 px)
+- **Bit preview:** tints what a flat, ball or V bit can't reach, in 2D and 3D
+- **2D heightmap + 3D orbit preview** with an adjustable light
+- **Export:** binary STL (optional Simplify mesh, built in a worker), STEP, grayscale heightmap PNG
+- **Projects:** autosave plus named saves in the browser (IndexedDB); an analysis cut off by closing the page restarts on the next visit
 - **PNG transparency masking** (`alpha < 128` stays at `0` height)
-- **Eraser brush** to clean up stray background areas
-- **Device-aware model:** `depth-anything-v2-base` on PC WebGPU, `depth-anything-v2-small` on Mobile / WASM
-- **Physical `px/mm` resolution control** (`1.5–4.5 px/mm` mobile, up to `5.0 px/mm` PC)
-- **2D Heightmap + 3D Orbit Preview**
-- **Binary STL & Grayscale Heightmap PNG export**
 
 ## Models and licences
 The AI models are downloaded from Hugging Face the first time you use them (the app asks first and shows the size).

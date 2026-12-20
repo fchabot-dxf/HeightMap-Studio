@@ -1,20 +1,22 @@
 # HeightMap Studio — Agent Guide
 
-Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / PNG** application. Pure ES modules with no build step or bundler required.
+Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG** application. Pure ES modules with no build step or bundler required.
 
 ## Repository Layout
 - `index.html`: Single-page app shell, styles, responsive layout (desktop `2D | 3D | Split` view, mobile `2D | 3D` view).
-- `src/app.js`: UI controller, stage flow (`empty` -> `crop` -> `loading` -> `preview`), Three.js 3D preview (`OrbitControls`), pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, and STL/PNG exports.
+- `src/app.js`: UI controller, stage flow (`empty` -> `crop` -> `loading` -> `preview`), Three.js 3D preview (`OrbitControls`), pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, undo/redo, Photometric 4-Shot camera capture, bit preview tint, autosave + Projects window, and STL/STEP/PNG exports.
+- `src/projects.js`: IndexedDB project persistence (`saveProject`, `getProject`, `listProjects`, `renameProject`, `deleteProject`).
 - `src/depth-worker.js`: Web Worker using `@huggingface/transformers@3.5.1`:
-  - Depth estimation: `Depth Anything V2` (PC WebGPU Base vs Mobile WASM Small).
+  - Depth estimation: `Depth Anything V2` Small / Base / Large (Auto: PC WebGPU Base vs Mobile WASM Small), with "High detail" tiling.
   - Background removal: `briaai/RMBG-1.4`.
   - Upscale 2x: `Xenova/swin2SR-classical-sr-x2-64`.
+- `src/depth-fill.js`: Pure helper for the depth worker: fills NaN/Inf depth cells from their valid neighbours (`fillNonFinite`).
 - `src/depth-tiles.js`: Pure tile layout + stitching for "High detail" AI depth (tiles fitted to a whole-image pass by least-squares scale + offset, feather-blended).
 - `src/mesh-simplify.js`: Pure top-surface simplifier for the STL's "Simplify mesh" option (half-edge collapses within a vertical tolerance; border and outline vertices fixed, so the solid stays watertight).
 - `src/mesh-worker.js`: Module Web Worker that builds the STL when Simplify mesh is on (the same `heightmapToMesh` + `trisToBinaryStl`), with progress; Cancel terminates it.
 - `src/bit-reach.js`: Pure bit preview: the lowest a flat / ball / V bit can cut (opening of the air above the surface by the bit's shape); display only.
-- `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `heightmapToMesh`, `trisToBinaryStl`, `applyBrushDab`, `applyPhotoBrushDab`). Keep this file free of DOM/browser globals so Node tests run directly.
-- `tests/heightmap.test.js`: Node ESM unit tests for mesh generation, STL output, `px/mm` scaling, and brush engines.
+- `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `rotateHeightField`, `heightmapToMesh`, `trisToBinaryStl`, `heightmapToStep`, `photometricStereoDepth`, `textureShadingDepth`, `photoDetailLayer`, `applyBrushDab`, `applyPhotoBrushDab`, `applyMagicErase`). Keep this file free of DOM/browser globals so Node tests run directly.
+- `tests/`: Node ESM unit tests, one per pure module (`heightmap`, `depth-fill`, `depth-tiles`, `mesh-simplify`, `bit-reach`), plus `app.browser.test.js` (headless browser run of the whole app). `npm test` runs them all.
 
 ## Verification
 Run syntax checks and unit tests before every commit:
@@ -27,6 +29,7 @@ node --check src/depth-tiles.js
 node --check src/mesh-simplify.js
 node --check src/bit-reach.js
 node --check src/mesh-worker.js
+node --check src/projects.js
 node tests/heightmap.test.js
 node tests/depth-fill.test.js
 node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake depth model
