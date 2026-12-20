@@ -1939,3 +1939,7 @@ getProject('__autosave__').then((rec) => {
   if (rec && stageMode === 'empty') return restoreProject(rec);
   return null;
 }).catch((err) => setStatus(`Could not restore your last session: ${errText(err)}`));
+
+// The ESP Panel touch board (src/esp-panel.js): loaded on its own, after the app, so the app never waits for it or fails
+// with it. window.__esp is its handle (link, open, close), for tests and the console.
+import('./esp-panel.js').then((m) => { window.__esp = m.mountEspPanel(); }).catch((err) => console.warn('ESP board: not loaded', err));

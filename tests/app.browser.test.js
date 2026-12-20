@@ -279,8 +279,43 @@ async function main() {
       click(id) { document.getElementById(id).click(); },
     };` });
 
+  // ESP board: the tests never reach the real one. Its address is blocked, and every WebSocket is a fake board (SPEC 4) that
+  // answers hello, records what the app sends, and sends board events: __board.event(id, kind, extra).
+  await S('Network.enable');
+  await S('Network.setBlockedURLs', { urls: ['*esp32-lab.local*'] });
+  await S('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (url, ...a) => (/esp32-lab[.]local/.test(String(url?.url ?? url)) ? Promise.reject(new TypeError('blocked in tests')) : realFetch(url, ...a));
+    window.__board = {
+      sockets: [], rx: [],
+      get socket() { return this.sockets.at(-1); },
+      layouts() { return this.rx.filter((m) => m.t === 'layout'); },
+      layout() { return this.layouts().at(-1); },
+      // the values the board holds now: every set since the last layout
+      values() { const out = {}; let seen = false; for (const m of this.rx) { if (m.t === 'layout') seen = true; if (m.t === 'set' && seen) Object.assign(out, m.values); } return out; },
+      value(id) { const v = this.values()[id]; return v !== null && typeof v === 'object' && !Array.isArray(v) ? v.value : v; },
+      ids(pageId) { const out = []; const walk = (items) => { for (const it of items ?? []) { if (it.id) out.push(it.id); walk(it.items); } }; walk(this.layout()?.pages.find((p) => p.id === pageId)?.items); return out; },
+      event(id, kind, extra = {}) { this.socket.reply({ t: 'event', rev: this.layout().rev, id, kind, ...extra }); },
+    };
+    window.WebSocket = class FakeBoard {
+      constructor(url) { this.url = String(url); this.readyState = 0; window.__board.sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.({}); }, 0); }
+      send(text) {
+        if (typeof text !== 'string') return;
+        for (const line of text.split('\\n')) {
+          if (!line.trim()) continue;
+          const m = JSON.parse(line); m.bytes = line.length; window.__board.rx.push(m);
+          if (m.t === 'hello') this.reply({ t: 'hello', v: 1, role: 'device', device: { name: 'Fake board', kind: 'esp32', board: 'test', fw: 'test' },
+            screen: { w: 240, h: 320, shape: 'rect', touch: true }, inputs: ['touch'], icon: { size: 32, format: 'a4' }, max: 15360 });
+        }
+      }
+      reply(m) { setTimeout(() => { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify(m) }); }, 0); }
+      close() { if (this.readyState === 3) return; this.readyState = 3; setTimeout(() => this.onclose?.({}), 0); }
+    };` });
+
   const results = [];
+  const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null; // ONLY="^(E5|15) " runs just those cases
   const test = async (name, fn) => {
+    if (only && !only.test(name)) return;
     try {
       await reload();
       await fn();
@@ -1308,6 +1343,117 @@ async function main() {
       await frame();
       const pc = await layout();
       eq([pc.page, pc.inView, pc.cols, pc.thumb], [true, true, 4, ['1.3']], 'PC 1280 x 800: 4 columns');
+    } finally {
+      await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+  });
+
+  // ESP board (src/esp-panel.js), driven through the fake board installed above.
+  const espReady = () => waitFor(`!!window.__esp && !!document.querySelector('#esp-connect .esp-connect')`, 'ESP board module');
+  const toHeightmap = async () => {
+    await loadPhoto(120, 80, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await espReady();
+  };
+  const linkBoard = async () => {
+    const n = await ev(`__board.layouts().length`);
+    await ev(`__esp.link.connectWebSocket('ws://fake-board/panel')`);
+    await waitFor(`__esp.link.state === 'linked' && __board.layouts().length > ${n}`, 'linked to the fake board');
+    await frame();
+  };
+  const pages = () => ev(`__board.layout().pages.map((p) => p.id)`);
+  const onScreen = () => ev(`(() => { const a = document.querySelector('aside'); return {
+    aside: getComputedStyle(a).display !== 'none', full: document.querySelector('main').classList.contains('esp-full'),
+    tabs: [...document.querySelectorAll('#edit-tabs button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.dataset.pane),
+    placed: [...document.querySelectorAll('[data-esp-placed="device"]')].map((e) => e.id) }; })()`);
+
+  await test('ESP1 board: header button; linked, nothing moves until a switch is flipped; the board window', async () => {
+    await toHeightmap();
+    await linkBoard();
+    eq(await pages(), [], 'nothing on the board until a switch is flipped');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting still on screen');
+    eq(await ev(`__t.shown('esp-modal')`), true, 'the first link opens the board window (where the switches are)');
+    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['brush', 'export', 'photo', 'size', 'tune'], 'one switch per page');
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+    eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes it');
+    eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
+    await ev(`document.querySelector('#esp-connect .esp-connect-button').click()`);
+    eq(await ev(`__t.shown('esp-modal')`), true, 'the header button opens the board window while linked');
+    await ev(`__t.click('btn-esp-close')`);
+    await ev(`__esp.link.disconnect()`);
+    await linkBoard();
+    eq(await ev(`__t.shown('esp-modal')`), false, 'the window opens by itself on the first link only');
+  });
+
+  await test('ESP2 Tune on the board: leaves the screen; a drag is one undo step; changes made on the screen go back to the board', async () => {
+    await toHeightmap();
+    await ev(`__esp.link.setPlacement('tune', 'device')`);
+    await linkBoard();
+    eq(await pages(), ['tune'], 'Tune is on the board');
+    const ids = await ev(`__board.ids('tune')`);
+    for (const id of ['in-rot-x', 'btn-rot-reset', 'in-cut', 'in-contrast', 'in-mid', 'in-sink', 'in-smooth', 'in-edge', 'in-invert', 'in-holes', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'sculpt', 'export'], placed: ['edit-pane-tune'] }, 'Tune left the screen, its tab too');
+    eq(await ev(`__board.value('in-cut')`), 15, 'the board shows the cutoff');
+    await ev(`__board.event('in-cut', 'value', { value: 30, final: false })`);
+    await waitFor(`document.getElementById('in-cut').value === '30' && document.getElementById('val-cut').textContent === '30%'`, 'dragging from the board moves the slider');
+    await ev(`__board.event('in-cut', 'value', { value: 40, final: true })`);
+    await waitFor(`document.getElementById('in-cut').value === '40'`, 'released on the board');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq(await ev(`document.getElementById('in-cut').value`), '15', 'one undo goes back to before the drag (one step)');
+    await waitFor(`__board.value('in-cut') === 15`, 'the undo shows on the board');
+    await ev(`__t.setSlider('in-contrast', 200)`);
+    await waitFor(`__board.value('in-contrast') === 200`, 'a change on the screen shows on the board');
+    await ev(`__board.event('in-invert', 'value', { value: true, final: true })`);
+    await waitFor(`document.getElementById('in-invert').checked`, 'a board toggle');
+    await ev(`__t.setSlider('in-rot-x', 6)`);
+    await ev(`__board.event('btn-rot-reset', 'tap')`);
+    await waitFor(`document.getElementById('in-rot-x').value === '0'`, 'a board button runs the same button as the screen');
+  });
+
+  await test('ESP3 all to the board: the preview takes the whole window; pages follow the step; disconnect brings everything back', async () => {
+    await toHeightmap();
+    await linkBoard();
+    await ev(`__t.click('btn-esp-close')`);
+    await ev(`__t.click('btn-esp-all-board')`);
+    await waitFor(`document.querySelector('main').classList.contains('esp-full')`, 'whole window');
+    eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages of the Heightmap step');
+    eq((await onScreen()).aside, false, 'no side panel');
+    eq(await ev(`Math.round(document.getElementById('stage').getBoundingClientRect().width) === innerWidth`), true, 'the preview is as wide as the window');
+    eq(await ev(`__board.layouts().every((m) => m.bytes < 15360)`), true, 'each layout fits the board over Wi-Fi too (15360 bytes)');
+    await ev(`__board.event('tool-paint', 'tap')`);
+    await waitFor(`document.querySelector('#brush-tools [data-brush="paint"]').getAttribute('aria-pressed') === 'true'`, 'a brush tool from the board');
+    await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
+    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Sculpt Depth', 'the brush page names the step');
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
+    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
+    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Photo Brush', 'the brush page follows the step');
+    eq((await onScreen()).full, true, 'still the whole window');
+    await ev(`__esp.link.disconnect()`);
+    await waitFor(`!document.querySelector('main').classList.contains('esp-full')`, 'side panel back');
+    eq(await ev(`[document.querySelectorAll('[data-esp-placed="device"]').length, document.querySelectorAll('[data-esp-away]').length, __t.shown('crop-tabs')]`), [0, 0, true], 'every setting back on screen');
+  });
+
+  await test('ESP4 board text is plain ASCII (its font); icon-only header button on a phone, the header still fits', async () => {
+    await toHeightmap();
+    await linkBoard();
+    await ev(`__t.click('btn-esp-close')`);
+    await ev(`__t.click('btn-esp-all-board')`);
+    await waitFor(`__board.layout().pages.length === 4`, 'all pages');
+    await ev(`document.getElementById('in-unit').value = 'in'; document.getElementById('in-unit').dispatchEvent(new Event('change'))`);
+    await waitFor(`__board.values()['in-width']?.unit === 'in'`, 'the width follows the unit, with no new layout');
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
+    await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`); // AI depth: High detail applies
+    await ev(`(() => { const s = document.getElementById('in-hi-detail'); s.value = '2'; s.dispatchEvent(new Event('input')); })()`);
+    await waitFor(`__board.value('hi-detail-note')?.includes('3x =')`, 'the High detail note on the board');
+    const bad = await ev(`(() => { const bad = []; const walk = (v, at) => { if (typeof v === 'string') { if (/[^\\x20-\\x7e]/.test(v)) bad.push(at + ': ' + v); }
+      else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (k !== 'skin') walk(x, at + '.' + k); };
+      __board.rx.filter((m) => m.t === 'layout' || m.t === 'set').forEach((m, i) => walk(m, m.t + i)); return bad; })()`);
+    eq(bad, [], 'no character the board cannot draw');
+    try {
+      await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      await frame();
+      eq(await ev(`[!!document.querySelector('#esp-connect .esp-connect-icon'), document.documentElement.scrollWidth <= document.documentElement.clientWidth]`), [true, true], 'board icon only, no sideways overflow');
     } finally {
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
     }

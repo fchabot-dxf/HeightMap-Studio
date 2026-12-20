@@ -14,6 +14,7 @@ Standalone browser-based Photo → Heightmap → 3D Relief STL / STEP generator 
 - **2D heightmap + 3D orbit preview** with an adjustable light
 - **Export:** binary STL (optional Simplify mesh, built in a worker), STEP, grayscale heightmap PNG
 - **Projects:** autosave plus named saves in the browser (IndexedDB); an analysis cut off by closing the page restarts on the next visit
+- **ESP Panel touch board** (optional): send any settings page (Photo, Size, Tune, Brush, Export) to the board over Bluetooth (Chrome / Edge on Android and PC) so the preview gets the whole screen; nothing moves until you choose it
 - **PNG transparency masking** (`alpha < 128` stays at `0` height)
 
 ## Models and licences

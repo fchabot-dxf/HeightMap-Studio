@@ -5,6 +5,8 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG**
 ## Repository Layout
 - `index.html`: Single-page app shell, styles, responsive layout (desktop `2D | 3D | Split` view, mobile `2D | 3D` view).
 - `src/app.js`: UI controller, stage flow (`empty` -> `crop` -> `loading` -> `preview`), Three.js 3D preview (`OrbitControls`), pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, undo/redo, Photometric 4-Shot camera capture, bit preview tint, autosave + Projects window, and STL/STEP/PNG exports.
+- `src/esp-panel.js`: The ESP Panel touch board (esp32-lab `panel/INTEGRATING.md`): a profile (data: which settings go on which board page, when) and an adapter that reads and drives the app's own controls in `index.html` (board changes fire the same input / change / click events as the screen, so undo, autosave and redraws take the normal path). Nothing moves to the board until the user flips a Board | Screen switch (ESP board window, from the header button once linked). Board text is ASCII only (`ascii()`).
+- `src/vendor/esp-panel/`: the esp32-lab client (`espPanel.js`, `panelProfile.js`), vendored unchanged at the commit its README names; never edit it here (API gaps go to the esp32-lab session).
 - `src/projects.js`: IndexedDB project persistence (`saveProject`, `getProject`, `listProjects`, `renameProject`, `deleteProject`).
 - `src/depth-worker.js`: Web Worker using `@huggingface/transformers@3.5.1`:
   - Depth estimation: `Depth Anything V2` Small / Base / Large (Auto: PC WebGPU Base vs Mobile WASM Small), with "High detail" tiling.
@@ -30,12 +32,14 @@ node --check src/mesh-simplify.js
 node --check src/bit-reach.js
 node --check src/mesh-worker.js
 node --check src/projects.js
+node --check src/esp-panel.js
 node tests/heightmap.test.js
 node tests/depth-fill.test.js
 node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake depth model
 node tests/mesh-simplify.test.js # Simplify mesh: deviation <= tolerance by sampling (watertightness: heightmap.test.js matrix)
 node tests/bit-reach.test.js     # Bit preview: what a flat / ball / V bit can't reach (slot, pocket, valley) + timings
-node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded
+node tests/esp-panel.test.js     # ESP board profile: vendored client hashes, every named control exists in index.html, ASCII words
+node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded; a fake ESP board (never the real one); ONLY="^ESP" runs matching cases
 ```
 
 ## Deployment (Cloudflare Pages)

@@ -1,0 +1,279 @@
+// src/esp-panel.js — HeightMap Studio's settings on the ESP Panel touch board (esp32-lab: panel/INTEGRATING.md).
+//
+// The PROFILE below is data: which settings go on which board page, and when a page or a control shows. The ADAPTER
+// reads and drives the app's own controls in index.html: a board change fires the same input / change / click events a
+// finger on the screen does (input while a slider is dragged, change on release), so redraws, undo (one step per drag),
+// autosave and validation all take the app's normal path. Nothing here knows app.js.
+//
+// The board is overflow: every setting stays on the screen until the user flips its Board | Screen switch (the ESP
+// board window, opened from the header button once linked). A page on the board leaves the screen: its side tab goes,
+// and when none of the current step's settings are left on screen the preview takes the whole window. Disconnecting
+// brings them all back.
+import { mountPanelProfile } from './vendor/esp-panel/panelProfile.js';
+
+const $ = (id) => document.getElementById(id);
+
+// The board's font is ASCII only (anything else prints as garbage or is dropped): every text sent goes through this.
+const ASCII = { '×': 'x', '·': '-', '°': ' deg', '…': '...', '–': '-', '—': '-', '›': '>', '‹': '<', '±': '+/-', '’': "'", '‘': "'", '“': '"', '”': '"' };
+export const ascii = (s) => String(s ?? '').replace(/[^\x20-\x7e]/g, (c) => ASCII[c] ?? ' ').replace(/\s+/g, ' ').trim();
+
+// ---------- reading the page ----------
+// A ref is an element id, or `tool-<mode>` for a brush tool button (they have data-brush, no id).
+const el = (ref) => (ref.startsWith('tool-') ? document.querySelector(`#brush-tools [data-brush="${ref.slice(5)}"]`) : $(ref));
+// Shown inside its own pane: a pane's tab and the board placement do not count (a page on the board shows its controls).
+function shown(ref) {
+  for (let e = el(ref); e; e = e.parentElement) {
+    if (e.matches('.side-pane, #brush-group')) return true; // the pane itself may be behind another tab: it still counts
+    if (e.hidden) return false;
+  }
+  return !!el(ref); // outside the side panel (Analyze, Undo): shown when nothing above it is hidden
+}
+const valueOf = (e) => (e.type === 'checkbox' ? e.checked : e.type === 'range' || e.type === 'number' ? Number(e.value) : e.value);
+const stage = () => (!$('crop-group').hidden ? 'crop' : !$('edit-group').hidden ? 'preview' : 'other');
+const unitIn = () => $('in-unit').value === 'in';
+
+// State keys: `kind:ref`. v = the control's value, sv = the same as a string (a choice), en = not disabled,
+// on = pressed (aria-pressed), show = shown in its pane, txt = its text. Plus a few named ones.
+const NAMED = {
+  stage,
+  grid: () => ascii($('val-res').textContent.split('·')[1] ?? ''),
+};
+function get(key) {
+  if (NAMED[key]) return NAMED[key]();
+  const i = key.indexOf(':'), kind = key.slice(0, i), e = el(key.slice(i + 1));
+  if (!e) return undefined;
+  switch (kind) {
+    case 'v': return valueOf(e);
+    case 'sv': return String(valueOf(e));
+    case 'en': return !e.disabled;
+    case 'on': return e.getAttribute('aria-pressed') === 'true';
+    case 'show': return shown(key.slice(i + 1));
+    case 'txt': return ascii(e.textContent);
+    default: return undefined;
+  }
+}
+
+// A board value, given to the control the way a finger would: input while dragging, change on the final value.
+function drive(e, v, final) {
+  if (!e || e.disabled) return;
+  if (e.type === 'checkbox') { if (e.checked !== !!v) e.click(); return; }
+  if (e.value === String(v) && final === false) return;
+  e.value = String(v);
+  e.dispatchEvent(new Event('input', { bubbles: true }));
+  if (final !== false) e.dispatchEvent(new Event('change', { bubbles: true }));
+}
+const set = (key, v, ev) => { const i = key.indexOf(':'); if (key.slice(0, i) === 'v' || key.slice(0, i) === 'sv') drive(el(key.slice(i + 1)), v, ev?.final); };
+// A board tap = a click on the app's own button.
+const run = (ref, ev) => { if (ev?.kind !== 'tap') return; const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };
+
+// ---------- the profile (data) ----------
+const stepOf = (ref) => { const s = Number(el(ref)?.step); return Number.isFinite(s) && s > 0 ? s : 1; };
+const decimalsOf = (s) => (s >= 1 ? 0 : String(s).split('.')[1]?.length ?? 0);
+const button = (ref, label, extra = {}) => ({ type: 'button', id: ref, label, action: ref, enabled: `en:${ref}`, when: `show:${ref}`, ...extra });
+const slider = (ref, label, unit = '', extra = {}) => ({
+  type: 'slider', id: ref, label, bind: `v:${ref}`, unit, when: `show:${ref}`,
+  min: () => Number(el(ref).min), max: () => Number(el(ref).max), step: () => stepOf(ref), decimals: () => decimalsOf(stepOf(ref)), ...extra,
+});
+const toggle = (ref, label, extra = {}) => ({ type: 'toggle', id: ref, label, bind: `v:${ref}`, enabled: `en:${ref}`, when: `show:${ref}`, ...extra });
+const choice = (ref, label, options, extra = {}) => ({ type: 'select', id: ref, label, bind: `sv:${ref}`, options, when: `show:${ref}`, ...extra });
+const note = (ref) => ({ type: 'text', id: ref, bind: `txt:${ref}`, wrap: true, when: `show:${ref}` });
+// the select's own choices, now (Large is not offered on phones), with short board words
+const optionsOf = (ref, words = {}) => () => [...el(ref).options].map((o) => ({ id: o.value, label: words[o.value] ?? ascii(o.textContent), ...(o.disabled ? { enabled: false } : {}) }));
+// Undo / Redo float over the preview; each page that edits gets them too (ids are unique in a layout).
+const undoRow = (page) => ({ type: 'row', items: [
+  { type: 'button', id: `${page}.undo`, label: 'Undo', action: 'btn-undo', enabled: 'en:btn-undo' },
+  { type: 'button', id: `${page}.redo`, label: 'Redo', action: 'btn-redo', enabled: 'en:btn-redo' },
+] });
+
+const MODEL_WORDS = { auto: 'AI Auto', small: 'AI Small (fast)', base: 'AI Base', large: 'AI Large (detail)', texture: 'Texture relief', photometric: 'Photometric (4 lights)' };
+const BRUSHES = ['off', 'paint', 'burn', 'blur', 'erase', 'magic', 'restore'];
+
+export const PROFILE = {
+  app: { id: 'heightmap-studio', name: 'HeightMap Studio', version: '2026.12' },
+  // The app's look (index.html :root and its buttons) mapped onto the board's skin tokens (SPEC 5.3). Read from real
+  // elements where one paints the colour; --border is a translucent white, so its flat look over the panel is given.
+  skin: {
+    bg: '--bg', panel: '--panel', raised: '--field', header: '--panel', headerInk: '--text',
+    text: '--text', dim: '--muted', accent: '--accent', onAccent: '#ffffff', border: '#2d323c',
+    good: '#22c55e', warn: '#f59e0b', danger: '#dc2626', sectionInk: '--muted', sectionRule: '#2d323c',
+    radius: 8, borderWidth: 1, density: 'normal', labelCase: 'none', labelWeight: 'regular',
+    buttons: 'filled', active: 'fill', tabs: 'pill',
+  },
+  panels: [
+    {
+      id: 'photo', title: 'Photo', element: '#crop-pane-prep', when: { bind: 'stage', eq: 'crop' },
+      items: [
+        { type: 'row', items: [button('btn-analyze', 'Analyze', { tone: 'warn' }), button('btn-rmbg', 'Remove BG'), button('btn-upscale', 'Upscale 2x')] },
+        choice('in-model', 'Depth', optionsOf('in-model', MODEL_WORDS), { picker: true }),
+        choice('in-hi-detail', 'High detail', [{ id: '0', label: 'Off' }, { id: '1', label: '2x' }, { id: '2', label: '3x' }, { id: '3', label: '4x' }], { when: 'show:hi-detail-row' }),
+        note('hi-detail-note'),
+        { type: 'row', items: [button('btn-rotate', 'Rotate 90'), button('btn-flip', 'Flip H')] },
+        slider('in-pbright', 'Brightness'),
+        slider('in-pcont', 'Contrast', '%'),
+        { type: 'row', items: [button('btn-reset-crop', 'Reset crop'), button('btn-ps-open', 'Photometric 4-shot')] },
+      ],
+    },
+    {
+      id: 'size', title: 'Size', element: '#edit-pane-size', when: { bind: 'stage', eq: 'preview' },
+      items: [
+        note('stale-note'),
+        choice('in-unit', 'Unit', [{ id: 'mm', label: 'mm' }, { id: 'in', label: 'in' }], { inline: true }),
+        { type: 'number', id: 'in-width', label: 'Width', bind: 'v:in-width', inline: true, min: 1,
+          unit: () => $('in-unit').value, step: () => (unitIn() ? 0.1 : 1), big: () => (unitIn() ? 1 : 10), decimals: () => (unitIn() ? 2 : 1) },
+        { type: 'number', id: 'in-base', label: 'Base (back)', bind: 'v:in-base', inline: true, min: 0,
+          unit: () => $('in-unit').value, step: () => (unitIn() ? 0.02 : 0.5), big: () => (unitIn() ? 0.1 : 2), decimals: () => (unitIn() ? 2 : 1) },
+        slider('in-depth', 'Depth Z', '', { unit: () => $('in-unit').value }),
+        slider('in-res', 'Resolution', 'px/mm'),
+        { type: 'readout', id: 'grid', label: 'Grid', bind: 'grid', inline: true },
+        undoRow('size'),
+      ],
+    },
+    {
+      id: 'tune', title: 'Tune', element: '#edit-pane-tune', when: { bind: 'stage', eq: 'preview' },
+      items: [
+        { type: 'section', title: 'Rotate', items: [
+          slider('in-rot-x', 'Rotate X', 'deg'),
+          slider('in-rot-y', 'Rotate Y', 'deg'),
+          button('btn-rot-reset', 'Reset rotation'),
+          note('rot-note'),
+        ] },
+        { type: 'section', title: 'Heights', items: [
+          slider('in-realism', 'Depth realism', '%'),
+          slider('in-cut', 'Background cutoff', '%'),
+          slider('in-contrast', 'Contrast', '%'),
+          slider('in-mid', 'Midtones'),
+          slider('in-sink', 'Sink into floor', '%'),
+        ] },
+        { type: 'section', title: 'Surface', items: [
+          slider('in-smooth', 'Smoothing'),
+          slider('in-edge', 'Edge keep', '%'),
+          slider('in-detail', 'Detail', '%'),
+          toggle('in-invert', 'Invert depth'),
+          toggle('in-holes', 'Cut out 0 (holes)'),
+          note('holes-hint'),
+        ] },
+        undoRow('tune'),
+      ],
+    },
+    {
+      id: 'brush', title: 'Brush', element: '#brush-group', when: { bind: 'stage', in: ['crop', 'preview'] },
+      header: (g) => g('txt:brush-title'),
+      items: [
+        { type: 'grid', cols: 4, items: BRUSHES.map((b) => ({
+          type: 'button', id: `tool-${b}`, label: () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
+        })) },
+        slider('in-brush', 'Size', 'px'),
+        slider('in-hard', 'Hardness', '%'),
+        slider('in-op', 'Opacity', '%', { label: () => get('txt:lbl-op') }),
+        button('btn-restore', 'Reset edits', { label: () => get('txt:btn-restore'), tone: 'danger' }),
+        undoRow('brush'),
+      ],
+    },
+    {
+      id: 'export', title: 'Export', element: '#edit-pane-export', when: { bind: 'stage', eq: 'preview' },
+      items: [
+        choice('in-stl-mode', 'Geometry', [{ id: 'solid', label: 'Solid' }, { id: 'surface', label: 'Surface only' }]),
+        toggle('in-simplify', 'Simplify mesh'),
+        { type: 'number', id: 'in-simplify-tol', label: 'Tolerance', bind: 'v:in-simplify-tol', unit: 'mm', inline: true,
+          min: 0.001, max: 1, step: 0.01, big: 0.1, decimals: 3, when: 'show:simplify-tol-row' },
+        button('btn-stl', 'Download STL'),
+        { type: 'row', items: [button('btn-step', 'STEP'), button('btn-png', 'Heightmap PNG')] },
+        note('step-note'),
+        { type: 'section', title: 'Bit preview', items: [
+          choice('in-bit-shape', 'Bit', [{ id: 'flat', label: 'Flat' }, { id: 'ball', label: 'Ball' }, { id: 'v', label: 'V' }]),
+          { type: 'number', id: 'in-bit-dia', label: 'Diameter', bind: 'v:in-bit-dia', inline: true, min: 0.1,
+            unit: () => get('txt:bit-unit'), step: () => (get('txt:bit-unit') === 'in' ? 0.005 : 0.1), big: () => (get('txt:bit-unit') === 'in' ? 0.125 : 1), decimals: 3 },
+          { type: 'number', id: 'in-bit-angle', label: 'V angle', bind: 'v:in-bit-angle', unit: 'deg', inline: true,
+            min: 10, max: 150, step: 5, big: 15, decimals: 0, when: 'show:bit-angle-row' },
+          toggle('in-bit-show', "Show what it can't reach"),
+        ] },
+      ],
+    },
+  ],
+};
+
+// ---------- the screen side: tabs and the side panel follow what is on the board ----------
+const PANE_PANEL = {
+  'crop-pane-prep': 'photo', 'crop-pane-brush': 'brush',
+  'edit-pane-size': 'size', 'edit-pane-tune': 'tune', 'edit-pane-sculpt': 'brush', 'edit-pane-export': 'export',
+};
+let onDevice = new Set();
+function syncScreen() {
+  const away = (pane) => onDevice.has(PANE_PANEL[pane]);
+  for (const [barId, prefix] of [['crop-tabs', 'crop-pane'], ['edit-tabs', 'edit-pane']]) {
+    const bar = $(barId), tabs = [...bar.querySelectorAll('button[data-pane]')];
+    for (const t of tabs) t.toggleAttribute('data-esp-away', away(`${prefix}-${t.dataset.pane}`));
+    const left = tabs.filter((t) => !t.hasAttribute('data-esp-away'));
+    // the open tab went to the board: open the first one left on screen (the app's own tab click)
+    if (left.length && !left.some((t) => t.getAttribute('aria-pressed') === 'true')) left[0].click();
+    bar.toggleAttribute('data-esp-away', left.length < tabs.length && left.length < 2);
+  }
+  // none of this step's settings left on screen: the preview takes the whole window (kept as it is between the steps,
+  // while an analysis runs, so the side panel does not come and go)
+  const s = stage();
+  if (s === 'other') return;
+  const panes = Object.keys(PANE_PANEL).filter((p) => p.startsWith(s === 'crop' ? 'crop-' : 'edit-'));
+  document.querySelector('main').classList.toggle('esp-full', panes.every(away));
+}
+
+// ---------- mounting ----------
+const INTRO_KEY = 'hm-esp-intro';
+export function mountEspPanel() {
+  // Web Bluetooth is how a live (https) page reaches the board; without it (iPhone, iPad, Firefox) there is no button.
+  if (location.protocol === 'https:' && !navigator.bluetooth) return null;
+  const modal = $('esp-modal');
+  const adapter = {
+    get,
+    set,
+    run,
+    subscribe(onChange) {
+      let queued = false;
+      const kick = () => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => { queued = false; onChange(); syncScreen(); });
+      };
+      // the app changes its controls from many places (undo, a project opened, a unit change, a new stage):
+      // its own markup changing, and every user event, say when to look again; update() sends only what changed
+      const mo = new MutationObserver(kick);
+      mo.observe(document.querySelector('.app'), { subtree: true, childList: true, characterData: true, attributes: true,
+        attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'min', 'max', 'step'] });
+      for (const t of ['input', 'change', 'click']) document.addEventListener(t, kick, true);
+      return () => { mo.disconnect(); for (const t of ['input', 'change', 'click']) document.removeEventListener(t, kick, true); };
+    },
+    onLayoutChange(next) { onDevice = new Set(next); syncScreen(); },
+  };
+  const open = () => { modal.hidden = false; };
+  const link = mountPanelProfile(PROFILE, adapter, {
+    storage: localStorage,
+    onStatus(s) {
+      // the first link ever, with nothing placed yet: show where the Board | Screen switches are
+      if (s.state === 'linked' && !onDevice.size && !localStorage.getItem(INTRO_KEY)) { localStorage.setItem(INTRO_KEY, '1'); open(); }
+    },
+  });
+
+  // the header button: a word on a PC, the board icon on a narrow window (where the file actions are icons too)
+  const slot = $('esp-connect');
+  const narrow = matchMedia('(max-width: 1000px)');
+  let btn = null;
+  const placeButton = () => {
+    btn?.remove();
+    btn = link.connectButton(slot, { hideWhenAway: true, iconOnly: narrow.matches, size: 'small', look: 'outline', onLinkedClick: open });
+  };
+  placeButton();
+  narrow.addEventListener('change', placeButton);
+
+  // the ESP board window: the Board | Screen switches, all at once, and the full connect control
+  link.placementControl($('esp-place'), { title: 'Board' });
+  link.connectControl($('esp-connect-full'));
+  const panelIds = PROFILE.panels.map((p) => p.id);
+  $('btn-esp-all-board').addEventListener('click', () => { for (const id of panelIds) link.setPlacement(id, 'device'); });
+  $('btn-esp-all-screen').addEventListener('click', () => { for (const id of panelIds) link.setPlacement(id, 'screen'); });
+  const close = () => { modal.hidden = true; };
+  $('btn-esp-close').addEventListener('click', close);
+  let pressOnBackdrop = false; // as the Projects window: a press that started inside and ended outside does not close it
+  modal.addEventListener('pointerdown', (ev) => { pressOnBackdrop = ev.target === modal; });
+  modal.addEventListener('click', (ev) => { if (ev.target === modal && pressOnBackdrop) close(); });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !modal.hidden) close(); });
+  return { link, open, close };
+}
