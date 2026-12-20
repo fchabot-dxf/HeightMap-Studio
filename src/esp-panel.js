@@ -10,6 +10,7 @@
 // and when none of the current step's settings are left on screen the preview takes the whole window. Disconnecting
 // brings them all back.
 import { mountPanelProfile } from './vendor/esp-panel/panelProfile.js';
+import { icon } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -103,8 +104,8 @@ const note = (ref) => ({ type: 'text', id: ref, bind: `txt:${ref}`, wrap: true, 
 const optionsOf = (ref, words = {}) => () => [...el(ref).options].map((o) => ({ id: o.value, label: words[o.value] ?? ascii(o.textContent), ...(o.disabled ? { enabled: false } : {}) }));
 // Undo / Redo float over the preview; each page that edits gets them too (ids are unique in a layout).
 const undoRow = (page) => ({ type: 'row', items: [
-  { type: 'button', id: `${page}.undo`, label: 'Undo', action: 'btn-undo', enabled: 'en:btn-undo' },
-  { type: 'button', id: `${page}.redo`, label: 'Redo', action: 'btn-redo', enabled: 'en:btn-redo' },
+  { type: 'button', id: `${page}.undo`, label: 'Undo', icon: 'undo', action: 'btn-undo', enabled: 'en:btn-undo' },
+  { type: 'button', id: `${page}.redo`, label: 'Redo', icon: 'redo', action: 'btn-redo', enabled: 'en:btn-redo' },
 ] });
 
 const MODEL_WORDS = { auto: 'AI Auto', small: 'AI Small (fast)', base: 'AI Base', large: 'AI Large (detail)', texture: 'Texture relief', photometric: 'Photometric (4 lights)' };
@@ -125,7 +126,7 @@ export const PROFILE = {
     {
       id: 'photo', title: 'Photo', element: '#crop-pane-prep', when: { bind: 'stage', eq: 'crop' },
       items: [
-        { type: 'row', items: [button('btn-analyze', 'Analyze', { tone: 'warn' }), button('btn-rmbg', 'Remove BG'), button('btn-upscale', 'Upscale 2x')] },
+        { type: 'row', items: [button('btn-analyze', 'Analyze', { tone: 'warn', icon: 'analyze' }), button('btn-rmbg', 'Remove BG'), button('btn-upscale', 'Upscale 2x')] },
         choice('in-model', 'Depth', optionsOf('in-model', MODEL_WORDS), { picker: true }),
         choice('in-hi-detail', 'High detail', [{ id: '0', label: 'Off' }, { id: '1', label: '2x' }, { id: '2', label: '3x' }, { id: '3', label: '4x' }], { when: 'show:hi-detail-row' }),
         note('hi-detail-note'),
@@ -265,6 +266,8 @@ export function mountEspPanel() {
     get,
     set,
     run,
+    // the same copied Lucide SVG the screen button shows (src/icons.js); the board is mounted after they loaded
+    icon: (role) => icon(role, 24) || null,
     subscribe(onChange) {
       let queued = false;
       const kick = () => {

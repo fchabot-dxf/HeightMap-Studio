@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROFILE, ascii, NAMED_KEYS } from '../src/esp-panel.js';
+import { ICONS, iconFile } from '../src/icons.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let checks = 0;
@@ -55,5 +56,27 @@ scan(PROFILE.panels, 'panels');
 ok(bad.length === 0, `profile words are ASCII${bad.length ? `: ${bad}` : ''}`);
 ok(ascii('2× = 5 AI runs · 45° – ok…') === '2x = 5 AI runs - 45 deg - ok...', 'ascii() turns the page\'s symbols into board words');
 ok(ascii('a\u2009b\u00a0c') === 'a b c', 'ascii() turns other characters into spaces');
+
+// 5. Icons (src/icons.js): every role used has a file, every file is a copied Lucide SVG with its licence comment.
+const roles = Object.keys(ICONS);
+const noFile = [], noLicence = [];
+for (const r of roles) {
+  let text;
+  try { text = readFileSync(path.join(ROOT, 'src', iconFile(r)), 'utf8'); } catch { noFile.push(`${r} (${iconFile(r)})`); continue; }
+  if (!ICONS[r].custom && !/^<!-- @license lucide-static v[\d.]+ - ISC -->/.test(text)) noLicence.push(r);
+  if (!/<svg[\s>]/.test(text)) noFile.push(`${r} (no <svg>)`);
+}
+ok(noFile.length === 0, `${roles.length} icon roles, each with its SVG file${noFile.length ? `; missing: ${noFile}` : ''}`);
+ok(noLicence.length === 0, `every Lucide icon file keeps its @license comment${noLicence.length ? `; not: ${noLicence}` : ''}`);
+ok(/ISC License/.test(readFileSync(path.join(ROOT, 'src/icons/lucide/LICENSE'), 'utf8')), 'the Lucide ISC licence is next to the icons');
+const appJs = readFileSync(path.join(ROOT, 'src/app.js'), 'utf8');
+const used = new Map([
+  ...[...html.matchAll(/data-icon="([^"]+)"/g)].map((m) => [m[1], 'index.html']),
+  ...[...appJs.matchAll(/\bicon\('([^']+)'/g)].map((m) => [m[1], 'app.js']),
+  ...items.filter((it) => it.icon).map((it) => [it.icon, `board ${it.page}`]),
+]);
+const unknown = [...used].filter(([r]) => !ICONS[r]).map(([r, at]) => `${r} (${at})`);
+ok(unknown.length === 0, `${used.size} icon roles used (page, app.js, board), all in the ICONS table${unknown.length ? `; unknown: ${unknown}` : ''}`);
+ok(!/<svg(?![^>]*data-icon)[^>]*>\s*<(path|line|circle|rect|polyline|polygon)/.test(html), 'index.html draws no icon of its own (only <svg data-icon> placeholders)');
 
 console.log(`esp-panel.test: ${checks} checks passed`);

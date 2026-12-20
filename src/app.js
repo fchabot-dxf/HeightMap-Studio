@@ -4,8 +4,11 @@ import { saveProject, getProject, listProjects, deleteProject, renameProject } f
 import { reliefSizeMm } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
 import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
+import { icon, fillIcons, iconsReady } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
+// Icons: the page's <svg data-icon> placeholders become their icons (src/icons.js, the one table of icons).
+iconsReady.then(() => fillIcons());
 // Phone or tablet: decided here only; the worker gets it in each job message.
 // iPadOS Safari reports a Mac user agent, so a touch-screen "Mac" is an iPad.
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
@@ -1753,11 +1756,8 @@ for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, co
 }
 
 // Projects window: the saved projects as cards, newest first (listProjects leaves the autosave record out).
-const PROJ_ICON = {
-  trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
-  pencil: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
-  image: '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
-};
+// The project cards' icons (src/icons.js): Delete, Rename, and the picture shown when a project has none.
+const PROJ_ICON = { trash: () => icon('delete', 16), pencil: () => icon('rename', 15), image: () => icon('no-thumb', 28) };
 let projThumbUrls = []; // the cards' thumbnail object URLs: revoked when the list is drawn again or the window closes
 let projListGen = 0;    // a newer draw (or a close) makes an older draw still reading storage stop
 
@@ -1809,15 +1809,15 @@ function projectCard(it, now, fresh) {
     const img = projEl('img'); img.alt = ''; img.src = url;
     open.append(img);
   } else {
-    open.innerHTML = PROJ_ICON.image;
+    open.innerHTML = PROJ_ICON.image();
   }
   const nameEl = projEl('span', 'proj-name', name); nameEl.title = name;
-  const renameBtn = iconButton('proj-rename', `Rename ${name}`, PROJ_ICON.pencil);
+  const renameBtn = iconButton('proj-rename', `Rename ${name}`, PROJ_ICON.pencil());
   const nameRow = projEl('div', 'proj-name-row'); nameRow.append(nameEl, renameBtn);
   const date = projEl('span', 'proj-date', relativeDay(ts, now)); date.title = new Date(ts).toLocaleString();
   const sub = projEl('div', 'proj-sub'); sub.append(date, projEl('span', it.raw ? 'proj-chip hm' : 'proj-chip', it.raw ? 'Height map' : 'Photo only'));
   const info = projEl('div', 'proj-info'); info.append(nameRow, sub);
-  const delBtn = iconButton('proj-del', `Delete ${name}`, PROJ_ICON.trash);
+  const delBtn = iconButton('proj-del', `Delete ${name}`, PROJ_ICON.trash());
   card.append(open, info, delBtn);
 
   // A tap anywhere on the card opens it, except on its own controls (rename, delete, the delete question).
@@ -1945,4 +1945,4 @@ getProject('__autosave__').then((rec) => {
 
 // The ESP Panel touch board (src/esp-panel.js): loaded on its own, after the app, so the app never waits for it or fails
 // with it. window.__esp is its handle (link, open, close), for tests and the console.
-import('./esp-panel.js').then((m) => { window.__esp = m.mountEspPanel(); }).catch((err) => console.warn('ESP board: not loaded', err));
+import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel(); }).catch((err) => console.warn('ESP board: not loaded', err));

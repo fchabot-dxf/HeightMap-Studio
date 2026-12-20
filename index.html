@@ -194,7 +194,7 @@
         <nav class="steps" id="stage-tabs" aria-label="Steps" hidden>
           <button type="button" data-tab="crop" aria-pressed="true">Photo</button>
           <span class="step-sep" aria-hidden="true"></span>
-          <button type="button" class="analyze" id="btn-analyze" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span>Analyze</span></button>
+          <button type="button" class="analyze" id="btn-analyze" hidden><svg data-icon="analyze" width="16" height="16"></svg><span>Analyze</span></button>
           <span class="step-sep" aria-hidden="true"></span>
           <button type="button" data-tab="preview" aria-pressed="false" disabled>Heightmap</button>
         </nav>
@@ -206,14 +206,14 @@
       </div>
       <div class="hdr-actions hdr-files">
         <span id="esp-connect"></span>
-        <button type="button" id="btn-projects" title="Projects" aria-label="Projects"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="lbl">Projects</span></button>
-        <button type="button" id="btn-camera" title="Camera" aria-label="Camera"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg><span class="lbl">Camera</span></button>
-        <button type="button" class="primary" id="btn-upload" title="Open Photo" aria-label="Open Photo"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg><span class="lbl">Open Photo</span></button>
+        <button type="button" id="btn-projects" title="Projects" aria-label="Projects"><svg data-icon="projects" width="16" height="16"></svg><span class="lbl">Projects</span></button>
+        <button type="button" id="btn-camera" title="Camera" aria-label="Camera"><svg data-icon="camera" width="16" height="16"></svg><span class="lbl">Camera</span></button>
+        <button type="button" class="primary" id="btn-upload" title="Open Photo" aria-label="Open Photo"><svg data-icon="open-photo" width="16" height="16"></svg><span class="lbl">Open Photo</span></button>
         <input type="file" id="file-input" accept="image/*" hidden>
         <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
       </div>
     </header>
-    <div class="status-line" id="status-line" role="status" hidden><span id="status-msg"></span><button type="button" id="btn-status-close" aria-label="Dismiss">×</button></div>
+    <div class="status-line" id="status-line" role="status" hidden><span id="status-msg"></span><button type="button" id="btn-status-close" aria-label="Dismiss"><svg data-icon="close" width="14" height="14"></svg></button></div>
     <main>
       <div class="stage" id="stage">
         <div class="empty" id="empty-state">
@@ -226,8 +226,8 @@
         </div>
         <canvas id="view-2d" hidden></canvas>
         <span class="undo-redo" id="undo-redo" hidden>
-          <button type="button" id="btn-undo" title="Undo" aria-label="Undo" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
-          <button type="button" id="btn-redo" title="Redo" aria-label="Redo" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+          <button type="button" id="btn-undo" title="Undo" aria-label="Undo" disabled><svg data-icon="undo" width="20" height="20"></svg></button>
+          <button type="button" id="btn-redo" title="Redo" aria-label="Redo" disabled><svg data-icon="redo" width="20" height="20"></svg></button>
         </span>
         <div id="view-3d" hidden>
           <div class="light-ctl" id="light-ctl" title="3D view light: drag the dot (centre = overhead, edge = low from that side). Kept on this device; exports are not affected.">
@@ -257,21 +257,21 @@
               <div id="src-origin" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Picked file</div>
             </div>
             <button type="button" id="btn-replace" title="Replace image" aria-label="Replace image" style="min-height:34px;padding:6px 8px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <svg data-icon="replace" width="16" height="16"></svg>
             </button>
             <button type="button" id="btn-replace-cam" title="Take photo" aria-label="Take photo" style="min-height:34px;padding:6px 8px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+              <svg data-icon="take-photo" width="16" height="16"></svg>
             </button>
           </div>
         </div>
         <div class="group" id="crop-group" hidden>
           <div class="side-tabs" id="crop-tabs">
             <button type="button" data-pane="prep" aria-pressed="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8 19 13"/><path d="M15 9h.01"/><path d="M17.8 6.2 19 5"/><path d="m3 21 9-9"/><path d="M12.2 6.2 11 5"/></svg>
+              <svg data-icon="tab-prep" width="14" height="14"></svg>
               <span>Prep</span>
             </button>
             <button type="button" data-pane="brush" aria-pressed="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></svg>
+              <svg data-icon="tab-brush" width="14" height="14"></svg>
               <span>Brush</span>
             </button>
           </div>
@@ -326,19 +326,19 @@
           <div class="note warn" id="stale-note" hidden>Old height map: the photo was rotated or flipped after it was analyzed. Go to Photo and press Analyze to update it.</div>
           <div class="side-tabs" id="edit-tabs">
             <button type="button" data-pane="size" aria-pressed="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg>
+              <svg data-icon="tab-size" width="14" height="14"></svg>
               <span>Size</span>
             </button>
             <button type="button" data-pane="tune" aria-pressed="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
+              <svg data-icon="tab-tune" width="14" height="14"></svg>
               <span>Tune</span>
             </button>
             <button type="button" data-pane="sculpt" aria-pressed="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></svg>
+              <svg data-icon="tab-sculpt" width="14" height="14"></svg>
               <span>Sculpt</span>
             </button>
             <button type="button" data-pane="export" aria-pressed="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+              <svg data-icon="tab-export" width="14" height="14"></svg>
               <span>Export</span>
             </button>
           </div>
@@ -504,7 +504,7 @@
     <div class="modal proj-modal" role="dialog" aria-modal="true" aria-labelledby="proj-title">
       <div class="proj-head">
         <h2 id="proj-title">Projects</h2>
-        <button type="button" class="icon-btn" id="btn-proj-close" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        <button type="button" class="icon-btn" id="btn-proj-close" title="Close" aria-label="Close"><svg data-icon="close" width="18" height="18"></svg></button>
       </div>
       <form class="proj-save" id="proj-save-form">
         <input type="text" id="in-proj-name" placeholder="Project name" aria-label="Project name" autocomplete="off" enterkeyhint="done">
@@ -517,7 +517,7 @@
     <div class="modal esp-modal" role="dialog" aria-modal="true" aria-labelledby="esp-title">
       <div class="proj-head">
         <h2 id="esp-title">ESP board</h2>
-        <button type="button" class="icon-btn" id="btn-esp-close" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        <button type="button" class="icon-btn" id="btn-esp-close" title="Close" aria-label="Close"><svg data-icon="close" width="18" height="18"></svg></button>
       </div>
       <div class="note">Choose which settings go to the board. A page on the board leaves the screen; with all of them there, the preview takes the whole window. They all come back here when the board disconnects.</div>
       <div id="esp-place"></div>

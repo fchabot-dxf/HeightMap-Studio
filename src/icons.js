@@ -1,0 +1,65 @@
+// src/icons.js — Every icon HeightMap Studio shows, in ONE table: role -> icon file. Change an icon here, nowhere else.
+//
+// Icons are Lucide (Fred's one UI icon library), copied into src/icons/lucide/ one file per icon with their licence
+// comment (lucide-static 1.94.0, ISC: src/icons/lucide/LICENSE), from https://fchabot-assets.pages.dev/lucide/icons/.
+// Served with the app, so they work offline. A custom icon (none yet) would go in src/icons/custom/, be marked
+// `custom: true` here, start from a real Lucide icon in its style (24 x 24, 2 px stroke, round caps), and only after
+// Fred approved it next to the closest Lucide options (then also shared at fchabot-assets.pages.dev/custom-icons/).
+//
+// In the page: <svg data-icon="role" width="16" height="16"></svg> is a placeholder of the right size, replaced by the
+// icon (its other attributes, such as class, kept). In code: icon(role, size) gives the markup once iconsReady resolved.
+export const ICONS = {
+  projects: { lucide: 'folder' },
+  camera: { lucide: 'camera' },
+  'open-photo': { lucide: 'image' },
+  analyze: { lucide: 'sparkles' },
+  undo: { lucide: 'undo-2' },
+  redo: { lucide: 'redo-2' },
+  'tab-prep': { lucide: 'wand-sparkles' },
+  'tab-brush': { lucide: 'brush' },
+  'tab-size': { lucide: 'ruler' },
+  'tab-tune': { lucide: 'sliders-vertical' },
+  'tab-sculpt': { lucide: 'brush' },
+  'tab-export': { lucide: 'download' },
+  replace: { lucide: 'folder' },
+  'take-photo': { lucide: 'camera' },
+  close: { lucide: 'x' },
+  rename: { lucide: 'pencil' },
+  delete: { lucide: 'trash-2' },
+  'no-thumb': { lucide: 'image' },
+};
+export const iconFile = (role) => { const e = ICONS[role]; return e && (e.custom ? `icons/custom/${e.custom}.svg` : `icons/lucide/${e.lucide}.svg`); };
+
+const markup = new Map(); // file -> the <svg> element's markup (the licence comment stays in the file)
+// loaded in a page only: Node tests import ICONS / iconFile and read the files themselves
+export const iconsReady = typeof document === 'undefined' ? Promise.resolve() : Promise.all([...new Set(Object.keys(ICONS).map(iconFile))].map(async (file) => {
+  try {
+    const r = await fetch(new URL(`./${file}`, import.meta.url));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const text = await r.text();
+    markup.set(file, text.slice(text.indexOf('<svg')).trim());
+  } catch (err) {
+    console.warn(`icons: ${file} not loaded`, err); // a missing icon leaves its placeholder (blank, same size)
+  }
+}));
+
+/** The icon's SVG markup at `size` px, hidden from screen readers (the button names itself); '' until loaded. */
+export function icon(role, size = 16) {
+  const src = markup.get(iconFile(role));
+  if (!src) return '';
+  return src.replace(/\swidth="[^"]*"/, ` width="${size}"`).replace(/\sheight="[^"]*"/, ` height="${size}"`).replace('<svg', '<svg aria-hidden="true"');
+}
+
+/** Replace every <svg data-icon> placeholder under `root` by its icon, at the placeholder's size, keeping its class. */
+export function fillIcons(root = document) {
+  for (const ph of root.querySelectorAll('svg[data-icon]')) {
+    const html = icon(ph.dataset.icon, Number(ph.getAttribute('width')) || 16);
+    if (!html) continue;
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    const svg = t.content.firstElementChild;
+    if (ph.getAttribute('class')) svg.setAttribute('class', `${svg.getAttribute('class') ?? ''} ${ph.getAttribute('class')}`.trim());
+    svg.dataset.iconRole = ph.dataset.icon;
+    ph.replaceWith(svg);
+  }
+}
