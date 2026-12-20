@@ -650,7 +650,7 @@ async function main() {
     if (!(probe >= 100)) throw new Error(`the long-task observer did not see a 120 ms task (${probe})`);
     // Cancel while it runs: the worker stops, nothing is downloaded.
     await ev(`__t.click('btn-stl')`);
-    await waitFor(`/Simplifying… pass 1, [0-9]+%/.test(document.getElementById('progress-msg').textContent) && __t.shown('progress-box')`, 'progress', 10000);
+    await waitFor(`/Simplifying… pass 1, [0-9]+%/.test(document.getElementById('progress-msg').textContent) && __t.shown('progress-box')`, 'progress', 20000);
     const shownMsg = await ev(`document.getElementById('progress-msg').textContent`);
     await ev(`__t.click('btn-cancel-job')`);
     eq([await ev(`__t.shown('progress-box')`), await ev(`__t.shown('edit-group')`)], [false, true], 'Cancel hides the progress and keeps the height map');
@@ -659,7 +659,7 @@ async function main() {
     // A full run: measure the page's longest task from the click to the download.
     const t0 = await ev('performance.now()');
     await ev(`__t.click('btn-stl')`);
-    await waitFor(`window.__stl.length === 1`, 'simplified STL', 30000);
+    await waitFor(`window.__stl.length === 1`, 'simplified STL', 90000); // the worker's time is not what this checks: a busy machine is ~10x slower
     const t1 = await ev('performance.now()');
     const tasks = await ev(`window.__lt.filter(([s]) => s >= ${t0}).map(([, d]) => Math.round(d))`);
     const tris = await ev(`window.__stl[0].arrayBuffer().then((b) => new DataView(b).getUint32(80, true))`);
@@ -860,7 +860,10 @@ async function main() {
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.shown('edit-group')`, 'height map');
     await ev(`document.getElementById('in-cut').dispatchEvent(new Event('change', { bubbles: true }))`);
-    await waitFor(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!g.result); r.result.close(); }; }; })`, 'autosave', 5000);
+    // Fire the pending (debounced) autosave now and wait for the save it makes: an earlier save's record would pass at once,
+    // and the pending one would then land on top of the edit below (a race that lost on a busy machine).
+    const due = await ev(`(() => { __clock.advance(1100); return Date.now(); })()`);
+    await waitFor(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!g.result && g.result.updatedAt >= ${due}); r.result.close(); }; }; })`, 'autosave', 8000);
     await ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error); r.onsuccess = () => {
       const st = r.result.transaction('projects', 'readwrite').objectStore('projects'), g = st.get('__autosave__');
       g.onsuccess = () => { const rec = g.result; rec.settings.contrast = '200'; delete rec.settings.midtones; delete rec.settings.edgeKeep; delete rec.settings.detail; delete rec.guide; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
@@ -1374,7 +1377,7 @@ async function main() {
     eq(await pages(), [], 'nothing on the board until a switch is flipped');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting still on screen');
     eq(await ev(`__t.shown('esp-modal')`), true, 'the first link opens the board window (where the switches are)');
-    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['brush', 'export', 'photo', 'size', 'tune'], 'one switch per page');
+    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['brush', 'export', 'photo', 'size', 'tune', 'view'], 'one switch per page');
     await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes it');
     eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
@@ -1417,7 +1420,7 @@ async function main() {
     await ev(`__t.click('btn-esp-close')`);
     await ev(`__t.click('btn-esp-all-board')`);
     await waitFor(`document.querySelector('main').classList.contains('esp-full')`, 'whole window');
-    eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages of the Heightmap step');
+    eq(await pages(), ['size', 'tune', 'brush', 'export', 'view'], 'the pages of the Heightmap step');
     eq((await onScreen()).aside, false, 'no side panel');
     eq(await ev(`Math.round(document.getElementById('stage').getBoundingClientRect().width) === innerWidth`), true, 'the preview is as wide as the window');
     eq(await ev(`__board.layouts().every((m) => m.bytes < 15360)`), true, 'each layout fits the board over Wi-Fi too (15360 bytes)');
@@ -1426,7 +1429,7 @@ async function main() {
     await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Sculpt Depth', 'the brush page names the step');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
-    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
+    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush","view"]'`, 'the pages of the Photo step');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Photo Brush', 'the brush page follows the step');
     eq((await onScreen()).full, true, 'still the whole window');
     await ev(`__esp.link.disconnect()`);
@@ -1439,7 +1442,7 @@ async function main() {
     await linkBoard();
     await ev(`__t.click('btn-esp-close')`);
     await ev(`__t.click('btn-esp-all-board')`);
-    await waitFor(`__board.layout().pages.length === 4`, 'all pages');
+    await waitFor(`__board.layout().pages.length === 5`, 'all pages');
     await ev(`document.getElementById('in-unit').value = 'in'; document.getElementById('in-unit').dispatchEvent(new Event('change'))`);
     await waitFor(`__board.values()['in-width']?.unit === 'in'`, 'the width follows the unit, with no new layout');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
@@ -1457,6 +1460,27 @@ async function main() {
     } finally {
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
     }
+  });
+
+  await test('ESP5 View page: the step and 2D / 3D from the board, the 3D light both ways', async () => {
+    await toHeightmap();
+    await ev(`__esp.link.setPlacement('view', 'device')`);
+    await linkBoard();
+    eq(await pages(), ['view'], 'View is on the board');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
+    eq(await ev(`[__board.value('view.step'), __board.value('view.mode')]`), ['preview', '2d'], 'the board shows the step and the view');
+    eq(await ev(`__board.values()['view.mode'].options.map((o) => [o.id, o.enabled !== false])`), [['2d', true], ['3d', true], ['split', false]], 'Split greyed where the screen has no Split (narrow window)');
+    eq(await ev(`__board.ids('view').includes('light.az')`), false, 'no light controls in 2D');
+    await ev(`__board.event('view.mode', 'value', { value: '3d', final: true })`);
+    await waitFor(`__t.shown('view-3d') && __board.ids('view').includes('light.az')`, '3D view, its light on the board');
+    await ev(`__board.event('light.az', 'value', { value: 90, final: false })`);
+    await waitFor(`document.getElementById('light-disc').dataset.az === '90.0'`, 'the board turns the light');
+    await ev(`__board.event('light.el', 'value', { value: 30, final: true })`);
+    await waitFor(`document.getElementById('light-disc').dataset.el === '30.0' && document.getElementById('light-disc').dataset.az === '90.0'`, 'the board raises the light, its direction kept');
+    await ev(`__t.click('btn-light-low')`);
+    await waitFor(`__board.value('light.az') === 180 && __board.value('light.el') === 12`, 'Low light on the screen shows on the board');
+    await ev(`__board.event('view.step', 'value', { value: 'crop', final: true })`);
+    await waitFor(`__t.shown('crop-group') && __board.value('view.step') === 'crop'`, 'back to the Photo step from the board');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;
