@@ -61,6 +61,66 @@ async function sha6(text) {
   return [...new Uint8Array(d)].slice(0, 3).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// a canvas's alpha -> a4 (SPEC 6)
+function canvasToA4(g, size) {
+  const px = g.getImageData(0, 0, size, size).data;
+  const out = new Uint8Array((size * size) / 2);
+  for (let i = 0; i < size * size; i++) {
+    const a = Math.round(px[i * 4 + 3] / 17); // 0..255 -> 0..15
+    out[i >> 1] |= i & 1 ? a : a << 4;
+  }
+  let bin = '';
+  for (const b of out) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+// Material Symbols (Outlined, Apache-2.0) by name: icon 'ms:content_cut' (0.40). The font sits next to
+// this file (copy material-symbols-outlined.woff2 along with it) or at opts.iconFont; it loads only
+// when an ms: icon is first used. Names: https://fonts.google.com/icons
+const MS_FAMILY = 'EspPanel Material Symbols';
+const msFonts = new Map(); // url -> Promise<boolean>
+function loadMsFont(url) {
+  if (!msFonts.has(url)) msFonts.set(url, (async () => {
+    const f = new FontFace(MS_FAMILY, `url(${url})`);
+    await f.load(); document.fonts.add(f); return true;
+  })().catch((e) => { console.warn('espPanel: the Material Symbols font did not load from', url, e); return false; }));
+  return msFonts.get(url);
+}
+const MS_DEFAULT_URL = () => new URL('./material-symbols-outlined.woff2', import.meta.url).href;
+// a Material Symbol drawn on a size x size canvas in `color`
+async function glyphCanvas(name, size, fontUrl, color = '#000') {
+  if (!(await loadMsFont(fontUrl ?? MS_DEFAULT_URL()))) throw new Error('no icon font');
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.font = `${size}px "${MS_FAMILY}"`;
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = color;
+  const m = g.measureText(name);
+  if (m.width > size * 1.5) throw new Error(`no Material Symbol named "${name}"`); // not a ligature: the letters would show
+  const cy = size / 2 + ((m.actualBoundingBoxAscent ?? 0) - (m.actualBoundingBoxDescent ?? 0)) / 2;
+  g.fillText(name, size / 2, cy);
+  return c;
+}
+export const _glyphCanvas = glyphCanvas; // tests only (icons-check.html)
+export async function glyphToA4(name, size = 32, fontUrl) {
+  return canvasToA4((await glyphCanvas(name, size, fontUrl)).getContext('2d', { willReadFrequently: true }), size);
+}
+// an SVG's shape filled with one colour (iconColor, 0.40), on a size x size canvas
+async function tintedSvgCanvas(svg, size, color) {
+  let src = svg.trim();
+  if (!/<svg[^>]*\swidth=/.test(src)) src = src.replace(/<svg/, `<svg width="${size}" height="${size}"`);
+  if (!/xmlns=/.test(src)) src = src.replace(/<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  const url = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, size, size);
+    g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, size, size);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+
 // SVG markup -> a4 (SPEC 6): size x size, 4-bit alpha, 2 px per byte, high nibble first, base64.
 export async function svgToA4(svg, size = 32) {
   let src = svg.trim();
@@ -76,28 +136,81 @@ export async function svgToA4(svg, size = 32) {
     c.width = c.height = size;
     const g = c.getContext('2d', { willReadFrequently: true });
     g.drawImage(img, 0, 0, size, size);
-    const px = g.getImageData(0, 0, size, size).data;
-    const out = new Uint8Array((size * size) / 2);
-    for (let i = 0; i < size * size; i++) {
-      const a = Math.round(px[i * 4 + 3] / 17); // 0..255 -> 0..15
-      out[i >> 1] |= i & 1 ? a : a << 4;
-    }
-    let bin = '';
-    for (const b of out) bin += String.fromCharCode(b);
-    return btoa(bin);
+    return canvasToA4(g, size);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
+// Fred's shared asset site (repo fchabot-dxf/fred-assets): Noto emoji and the full Lucide icon set, open to
+// any origin. opts.assetBase points elsewhere; '' turns it off (emoji in the device's own font, no Lucide
+// by name).
+export const ASSET_BASE = 'https://fchabot-assets.pages.dev/';
+const baseOf = (b) => (b === undefined || b === null ? ASSET_BASE : b === false ? '' : String(b).replace(/\/?$/, '/'));
+
+// Lucide (ISC), Fred's one UI icon library, by name: icon 'lucide:save' (or one of his approved custom icons). Apps copy the icons they use and
+// pass the SVG (adapter.icon / svg); a bare name is fetched from the asset site instead. Names: lucide.dev
+const lucideSvgs = new Map(); // url -> Promise<svg text>
+export function lucideSvg(name, assetBase) {
+  const base = baseOf(assetBase);
+  if (!base) return Promise.reject(new Error('no asset site (assetBase is off)'));
+  const file = `${encodeURIComponent(String(name).trim())}.svg`, url = `${base}lucide/icons/${file}`;
+  // a Lucide icon, else one of Fred's approved custom icons (custom-icons/, same style)
+  const get = (u) => fetch(u).then((r) => (r.ok ? r.text() : null)).then((t) => (t && t.includes('<svg') ? t : null));
+  if (!lucideSvgs.has(url)) lucideSvgs.set(url, get(url).then((t) => t ?? get(`${base}custom-icons/${file}`)).then((t) => {
+    if (!t) throw new Error(`no Lucide or custom icon named "${name}"`);
+    return t.replace(/<!--[\s\S]*?-->/g, '').trim();
+  }));
+  const p = lucideSvgs.get(url);
+  p.catch(() => lucideSvgs.delete(url)); // a failed fetch is tried again next time
+  return p;
+}
+
+// An emoji -> its Noto picture on the asset site: code points in lowercase hex (at least 4 digits) joined
+// by _, FE0F left out (🧱 -> emoji_u1f9f1.svg); a flag -> flags/<CC>.svg.
+export function notoUrl(emoji, assetBase) {
+  const base = baseOf(assetBase);
+  if (!base) return '';
+  const cps = [...emoji.trim()].map((ch) => ch.codePointAt(0)).filter((c) => c !== 0xfe0f);
+  if (cps.length === 2 && cps.every((c) => c >= 0x1f1e6 && c <= 0x1f1ff))
+    return `${base}noto-emoji/flags/${cps.map((c) => String.fromCharCode(65 + c - 0x1f1e6)).join('')}.svg`;
+  return `${base}noto-emoji/svg/emoji_u${cps.map((c) => c.toString(16).padStart(4, '0')).join('_')}.svg`;
+}
+
+// Emoji (0.40): the board's fonts have none (they would show as '?'). A label that starts with one gets it
+// as its colour icon ("🧱 Brick" -> a brick picture + "Brick"); any other emoji in a label is dropped.
+// The picture is Noto from the asset site, so it looks the same whatever device runs the app; offline,
+// the device's own emoji font draws it.
+const EMOJI = /(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})*(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})*)*)/u;
+const EMOJI_ALL = new RegExp(EMOJI.source, 'gu');
+const EMOJI_ONLY = new RegExp(`^(?:${EMOJI.source})+$`, 'u');
+export function splitEmoji(label) {  // -> { emoji: the leading one or '', label: the rest without emoji }
+  if (typeof label !== 'string') return { emoji: '', label };
+  const t = label.trimStart(), m = t.match(new RegExp(`^(?:${EMOJI.source})`, 'u'));
+  const rest = (m ? t.slice(m[0].length) : label).replace(EMOJI_ALL, '').replace(/\s{2,}/g, ' ').trim();
+  return { emoji: m ? m[0] : '', label: m || EMOJI_ALL.test(label) ? rest : label };
+}
+
 // A picture -> rgba4444 (SPEC 6): a colour thumbnail, size x size, fitted and centred, per pixel two
 // bytes R G | B A (4 bits each), base64. The source: SVG markup, an image URL / data URL, or a canvas.
-export async function thumbToRgba4444(src, size = 32) {
+export async function thumbToRgba4444(src, size = 32, assetBase) {
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const g = c.getContext('2d', { willReadFrequently: true });
   let img = src, url = null;
-  if (typeof src === 'string') {
+  if (typeof src === 'string' && EMOJI_ONLY.test(src.trim())) {  // an emoji: its Noto picture, else the device's emoji font
+    img = null;
+    const noto = [...src.trim().matchAll(EMOJI_ALL)].length === 1 ? notoUrl(src, assetBase) : '';
+    if (noto) {
+      try { const im = new Image(); im.crossOrigin = 'anonymous'; im.src = noto; await im.decode(); img = im; }
+      catch (e) { console.warn('espPanel: no Noto picture for', src.trim(), '- drawing it with the device font', e); }
+    }
+    if (!img) {
+      g.font = `${Math.round(size * 0.86)}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(src.trim(), size / 2, size / 2 + size * 0.04);
+    }
+  } else if (typeof src === 'string') {
     let s2 = src.trim();
     if (s2.startsWith('<svg')) {
       if (!/<svg[^>]*\swidth=/.test(s2)) s2 = s2.replace(/<svg/, `<svg width="${size}" height="${size}"`);
@@ -110,8 +223,10 @@ export async function thumbToRgba4444(src, size = 32) {
     await img.decode();
   }
   try {
-    const w = img.naturalWidth ?? img.width, h = img.naturalHeight ?? img.height, k = Math.min(size / w, size / h);
-    g.drawImage(img, (size - w * k) / 2, (size - h * k) / 2, w * k, h * k);
+    if (img) {
+      const w = img.naturalWidth ?? img.width, h = img.naturalHeight ?? img.height, k = Math.min(size / w, size / h);
+      g.drawImage(img, (size - w * k) / 2, (size - h * k) / 2, w * k, h * k);
+    }
     const px = g.getImageData(0, 0, size, size).data;
     const out = new Uint8Array(size * size * 2);
     const q = (v) => Math.round(v / 17);
@@ -624,18 +739,41 @@ export function createPanelLink(opts) {
     if (!id) { id = await sha6('thumb|' + key + '|' + (device?.icon?.size ?? 32)); iconIdOf.set('thumb|' + key, id); iconSrc.set(id, { thumb: t }); }
     return id;
   }
+  async function glyphId(icon, color) {  // 'ms:name' -> an icon id; the glyph is drawn when the board asks for it
+    const name = icon.slice(3).trim(), key = 'ms|' + name + '|' + (color ?? '');
+    let id = iconIdOf.get(key);
+    if (!id) { id = await sha6(key + '|' + (device?.icon?.size ?? 32)); iconIdOf.set(key, id); iconSrc.set(id, { glyph: name, color }); }
+    return id;
+  }
+  async function tintedSvgId(svg, color) {  // the app's SVG in one colour (iconColor)
+    const key = 'tint|' + color + '|' + svg;
+    let id = iconIdOf.get(key);
+    if (!id) { id = await sha6(key + '|' + (device?.icon?.size ?? 32)); iconIdOf.set(key, id); iconSrc.set(id, { svg, color }); }
+    return id;
+  }
+  async function svgId(svg) {  // the app's SVG (drawn in the ink colour) -> an icon id
+    let id = iconIdOf.get(svg);
+    if (!id) { id = await sha6(svg + '|' + (device?.icon?.size ?? 32)); iconIdOf.set(svg, id); iconSrc.set(id, svg); }
+    return id;
+  }
+  const isMs = (v) => typeof v === 'string' && v.startsWith('ms:');
+  const isLucide = (v) => typeof v === 'string' && v.startsWith('lucide:');
+  // 'lucide:<name>' -> the icon's SVG from the asset site (null if it is not there: the control shows no icon)
+  const lucideOf = (icon) => lucideSvg(icon.slice(7), opts.assetBase).catch((e) => { console.warn('espPanel:', e.message); return null; });
   async function prepareItems(items) {
     const out = [];
     for (const it of items ?? []) {
       const c = { ...it };
-      if (c.svg) {
-        let id = iconIdOf.get(c.svg);
-        if (!id) { id = await sha6(c.svg + '|' + (device?.icon?.size ?? 32)); iconIdOf.set(c.svg, id); iconSrc.set(id, c.svg); }
-        c.icon = id;
-        delete c.svg;
-      }
+      const color = typeof c.iconColor === 'string' ? c.iconColor : undefined; delete c.iconColor;
+      { const e = splitEmoji(c.label); if (e.label !== c.label) c.label = e.label; if (e.emoji && !c.icon && !c.svg && !c.thumb) c.thumb = e.emoji; }
+      if (!c.svg && isLucide(c.icon)) { const svg = await lucideOf(c.icon); delete c.icon; if (svg) c.svg = svg; }
+      if (!c.svg && isMs(c.icon)) c.icon = await glyphId(c.icon, color);
+      if (c.svg && color) { c.icon = await tintedSvgId(c.svg, color); delete c.svg; }
+      if (c.svg) { c.icon = await svgId(c.svg); delete c.svg; }
       if (c.thumb) { c.icon = await thumbId(c.thumb); delete c.thumb; }  // a colour thumbnail (SPEC 6 rgba4444)
-      if (Array.isArray(c.options)) c.options = await Promise.all(c.options.map(async (o) => (o?.thumb ? (({ thumb, ...rest }) => rest)({ ...o, icon: await thumbId(o.thumb) }) : o)));
+      if (Array.isArray(c.options)) c.options = c.options.map((o) => { if (!o || typeof o !== 'object') return o; const e = splitEmoji(o.label); return e.label === o.label ? o : { ...o, label: e.label, ...(e.emoji && !o.icon && !o.thumb ? { thumb: e.emoji } : {}) }; });
+      if (Array.isArray(c.options)) c.options = await Promise.all(c.options.map(async (o) => { if (!isLucide(o?.icon)) return o; const svg = await lucideOf(o.icon); const { icon, iconColor, ...rest } = o; return svg ? { ...rest, icon: iconColor ? await tintedSvgId(svg, iconColor) : await svgId(svg) } : rest; }));
+      if (Array.isArray(c.options)) c.options = await Promise.all(c.options.map(async (o) => (o?.thumb ? (({ thumb, ...rest }) => rest)({ ...o, icon: await thumbId(o.thumb) }) : isMs(o?.icon) ? (({ iconColor, ...rest }) => rest)({ ...o, icon: await glyphId(o.icon, o.iconColor) }) : o)));
       if (c.items) c.items = await prepareItems(c.items);
       out.push(c);
     }
@@ -664,6 +802,7 @@ export function createPanelLink(opts) {
     // no pages: still send the (empty) layout, so the device drops the old one and shows its splash
     const msg = { t: 'layout', rev: ++rev, pages };
     try { if ((typeof opts.tabs === 'function' ? opts.tabs() : opts.tabs) === false) msg.tabs = false; } catch (e) { console.warn('espPanel: tabs()', e); } // no tab strip: the app moves between pages (showPage)
+    try { if ((typeof opts.headerSize === 'function' ? opts.headerSize() : opts.headerSize) === 'small') msg.headerSize = 'small'; } catch (e) { console.warn('espPanel: headerSize()', e); } // a compact header: more room for controls (0.39)
     try { const th = typeof opts.theme === 'function' ? opts.theme() : opts.theme; if (th) msg.theme = th; } catch (e) { console.warn('espPanel: theme()', e); }
     try {  // the skin (SPEC 5.3): the app's, then the user's own changes for this app on top
       const sk = typeof opts.skin === 'function' ? opts.skin() : opts.skin, mine = skinOverride();
@@ -704,7 +843,11 @@ export function createPanelLink(opts) {
       if (!svg) continue;
       const colour = (device?.icon?.formats ?? []).includes('rgba4444');
       try {
-        if (svg.thumb !== undefined && colour) batch.push({ id, size, format: 'rgba4444', data: await thumbToRgba4444(svg.thumb, size) });
+        if (svg.glyph !== undefined && svg.color && colour) batch.push({ id, size, format: 'rgba4444', data: await thumbToRgba4444(await glyphCanvas(svg.glyph, size, opts.iconFont, svg.color), size) });
+        else if (svg.glyph !== undefined) batch.push({ id, size, format: 'a4', data: await glyphToA4(svg.glyph, size, opts.iconFont) });
+        else if (svg.svg !== undefined && colour) batch.push({ id, size, format: 'rgba4444', data: await thumbToRgba4444(await tintedSvgCanvas(svg.svg, size, svg.color), size) });
+        else if (svg.svg !== undefined) batch.push({ id, size, format: 'a4', data: await svgToA4(svg.svg, size) });  // an older board: in the ink colour
+        else if (svg.thumb !== undefined && colour) batch.push({ id, size, format: 'rgba4444', data: await thumbToRgba4444(svg.thumb, size, opts.assetBase) });
         else if (svg.thumb !== undefined) batch.push({ id, size, format: 'a4', data: await svgToA4(typeof svg.thumb === 'string' && svg.thumb.trim().startsWith('<svg') ? svg.thumb : '<svg/>', size) });  // an older board: the outline only
         else batch.push({ id, size, format: 'a4', data: await svgToA4(svg, size) });
       }
@@ -749,7 +892,9 @@ export function createPanelLink(opts) {
           awayCheck.asked = false;
         }
         sync();
+        if (motionRate) sendNow({ t: 'motion', rate: motionRate }); // tilt was on: on again after a reconnect
         break;
+      case 'motion': try { motionCb?.(m); } catch (e) { console.error('espPanel: motion callback', e); } break;
       case 'need': sendIcons(m.icons ?? []); break;
       case 'sizes': for (const [id, wh] of Object.entries(m.images ?? {})) imgBox.set(id, wh); break;
       case 'shown': imageDone(m.id, m); break;
@@ -769,6 +914,16 @@ export function createPanelLink(opts) {
         onStatusCb({ state, message: `device: ${m.code} ${m.msg ?? ''}`, device: device?.device ?? null, transport: transport?.kind ?? null }); break;
       default: if (m.t?.startsWith('_')) onEvent(m); // dev-only answers (SPEC 8.2), for tests
     }
+  }
+
+  // ---- tilt (SPEC: Tilt, 0.39) ----
+  // motion(10, ({x, y, z, roll, pitch}) => ...): readings a second (1..20) and what to do with each; motion(0) stops.
+  // Kept across reconnects; the board stops by itself when the link drops.
+  let motionRate = 0, motionCb = null;
+  function motion(rate, cb) {
+    motionRate = rate > 0 ? Math.min(20, Math.max(1, Math.round(rate))) : 0;
+    motionCb = motionRate ? (cb ?? motionCb) : null;
+    if (state === 'linked') sendNow({ t: 'motion', rate: motionRate });
   }
 
   // ---- link up / down ----
@@ -927,6 +1082,7 @@ export function createPanelLink(opts) {
     get skinOverride() { return skinOverride(); }, // the user's skin changes for this app
     setSkinOverride,                              // setSkinOverride({ radius: 0, buttons: 'outline' }); null = back to the app's
     showPage,
+    motion,                                   // motion(rate, cb): tilt readings {x, y, z, roll, pitch}; motion(0) stops (0.39)
     takeOver: () => { takeNext = true; want = true; holder = null; retry = 0; reconnect(); }, // after 'busy': take the device on purpose
     get holder() { return holder; }, // after 'busy': { app: {id, name}, via, for_s }
     placementControl,
