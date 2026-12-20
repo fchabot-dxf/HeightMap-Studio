@@ -598,6 +598,7 @@ function syncLight() {
   const r = ((90 - light.el) / 90) * 32, a = (light.az * Math.PI) / 180;
   lightDot.style.transform = `translate(${(r * Math.cos(a)).toFixed(1)}px, ${(-r * Math.sin(a)).toFixed(1)}px)`;
   lightDisc.setAttribute('aria-valuetext', `from ${Math.round(light.az)}°, ${Math.round(light.el)}° high`);
+  lightDisc.dataset.az = light.az.toFixed(1); lightDisc.dataset.el = light.el.toFixed(1); // read by the ESP board (esp-panel.js)
   if (!threeState) return;
   const az = (light.az * Math.PI) / 180, el = (light.el * Math.PI) / 180;
   threeState.light.position.set(LIGHT_DIST * Math.cos(el) * Math.cos(az), LIGHT_DIST * Math.cos(el) * Math.sin(az), LIGHT_DIST * Math.sin(el));
@@ -621,6 +622,8 @@ lightDisc.addEventListener('pointerdown', (ev) => {
 lightDisc.addEventListener('pointermove', (ev) => { if (lightDrag) lightFromPointer(ev); });
 for (const t of ['pointerup', 'pointercancel']) lightDisc.addEventListener(t, () => { lightDrag = false; });
 $('btn-light-low').addEventListener('click', () => setLight(LIGHT_LOW));
+// The ESP board's light dial and height slider (esp-panel.js): { az, el } in degrees, either one alone.
+lightDisc.addEventListener('hm-set-light', (ev) => setLight({ az: ev.detail.az ?? light.az, el: ev.detail.el ?? light.el }));
 $('btn-light-reset').addEventListener('click', () => {
   localStorage.removeItem(LIGHT_KEY);
   light = { ...LIGHT_DEFAULT };

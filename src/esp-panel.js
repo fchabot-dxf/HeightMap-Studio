@@ -37,9 +37,26 @@ const unitIn = () => $('in-unit').value === 'in';
 const NAMED = {
   stage,
   grid: () => ascii($('val-res').textContent.split('·')[1] ?? ''),
+  // the 3D light: direction 0..360 (the app keeps -180..180) and height above the horizon, from the light disc
+  'light.az': () => Math.round(((Number($('light-disc').dataset.az) || 0) + 360) % 360),
+  'light.el': () => Math.round(Number($('light-disc').dataset.el) || 0),
 };
+export const NAMED_KEYS = Object.keys(NAMED); // state keys that name no page element (tests)
+const NAMED_SET = {
+  'light.az': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
+  'light.el': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { el: Number(v) } })),
+};
+// A button group (the view switch, the step tabs): its buttons carry the choice in data-mode / data-tab, the pressed one is
+// the current choice; choosing = clicking that button, as on the screen.
+const groupButtons = (ref) => [...el(ref).querySelectorAll('button[data-mode], button[data-tab]')];
+const choiceOf = (b) => b.dataset.mode ?? b.dataset.tab;
+const groupOptions = (ref, words = {}) => () => groupButtons(ref).map((b) => ({
+  id: choiceOf(b), label: words[choiceOf(b)] ?? ascii(b.textContent),
+  ...(b.disabled || getComputedStyle(b).display === 'none' ? { enabled: false } : {}),
+}));
 function get(key) {
   if (NAMED[key]) return NAMED[key]();
+  if (key.startsWith('group:')) return choiceOf(groupButtons(key.slice(6)).find((b) => b.getAttribute('aria-pressed') === 'true') ?? {});
   const i = key.indexOf(':'), kind = key.slice(0, i), e = el(key.slice(i + 1));
   if (!e) return undefined;
   switch (kind) {
@@ -62,7 +79,12 @@ function drive(e, v, final) {
   e.dispatchEvent(new Event('input', { bubbles: true }));
   if (final !== false) e.dispatchEvent(new Event('change', { bubbles: true }));
 }
-const set = (key, v, ev) => { const i = key.indexOf(':'); if (key.slice(0, i) === 'v' || key.slice(0, i) === 'sv') drive(el(key.slice(i + 1)), v, ev?.final); };
+function set(key, v, ev) {
+  if (NAMED_SET[key]) { NAMED_SET[key](v); return; }
+  const i = key.indexOf(':'), kind = key.slice(0, i), ref = key.slice(i + 1);
+  if (kind === 'group') { const b = groupButtons(ref).find((x) => choiceOf(x) === v); if (b && !b.disabled && b.getAttribute('aria-pressed') !== 'true') b.click(); return; }
+  if (kind === 'v' || kind === 'sv') drive(el(ref), v, ev?.final);
+}
 // A board tap = a click on the app's own button.
 const run = (ref, ev) => { if (ev?.kind !== 'tap') return; const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };
 
@@ -190,6 +212,22 @@ export const PROFILE = {
         ] },
       ],
     },
+    {
+      // What stays on the screen besides the preview (the steps, the view switch, the 3D light), so with every page on
+      // the board the phone can be nothing but the preview. No screen element: these controls are small and stay there.
+      id: 'view', title: 'View', when: { bind: 'stage', in: ['crop', 'preview'] },
+      items: [
+        { type: 'select', id: 'view.step', label: 'Step', bind: 'group:stage-tabs', options: groupOptions('stage-tabs') },
+        { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }),
+          when: { bind: 'stage', eq: 'preview' } },
+        { type: 'section', title: '3D light', when: 'show:light-disc', items: [
+          { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: 'deg', wrap: true },
+          { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: 'deg' },
+          { type: 'row', items: [button('btn-light-low', 'Low light'), button('btn-light-reset', 'Reset')] },
+        ] },
+        undoRow('view'),
+      ],
+    },
   ],
 };
 
@@ -238,7 +276,7 @@ export function mountEspPanel() {
       // its own markup changing, and every user event, say when to look again; update() sends only what changed
       const mo = new MutationObserver(kick);
       mo.observe(document.querySelector('.app'), { subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'min', 'max', 'step'] });
+        attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'min', 'max', 'step', 'data-az', 'data-el'] });
       for (const t of ['input', 'change', 'click']) document.addEventListener(t, kick, true);
       return () => { mo.disconnect(); for (const t of ['input', 'change', 'click']) document.removeEventListener(t, kick, true); };
     },

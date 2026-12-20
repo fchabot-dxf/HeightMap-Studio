@@ -1,10 +1,10 @@
 // tests/esp-panel.test.js — The ESP board profile (src/esp-panel.js) against the page it drives, and the vendored client.
-// Node only, no browser: the board loop itself is tested in app.browser.test.js (ESP1-ESP4) with a fake board.
+// Node only, no browser: the board loop itself is tested in app.browser.test.js (ESP1-ESP5) with a fake board.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROFILE, ascii } from '../src/esp-panel.js';
+import { PROFILE, ascii, NAMED_KEYS } from '../src/esp-panel.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let checks = 0;
@@ -26,14 +26,14 @@ const refOk = (ref) => (ref.startsWith('tool-') ? brushes.has(ref.slice(5)) : pa
 const items = [];
 const walk = (list, page) => { for (const it of list ?? []) { items.push({ ...it, page }); walk(it.items, page); } };
 for (const p of PROFILE.panels) {
-  ok(pageIds.has(p.element.slice(1)), `page ${p.id}: its screen element ${p.element} exists`);
+  if (p.element) ok(pageIds.has(p.element.slice(1)), `page ${p.id}: its screen element ${p.element} exists`);
   walk(p.items, p.id);
 }
 const refs = new Set();
 const condRefs = (c) => (typeof c === 'string' ? [c] : c && typeof c === 'object' ? [c.bind, ...(c.all ?? []), ...(c.any ?? []), c.not].flatMap(condRefs) : []);
 for (const it of items) {
   for (const k of [it.bind, it.action, ...condRefs(it.when), ...condRefs(it.enabled), ...condRefs(it.lit)]) {
-    if (typeof k !== 'string' || k === 'stage' || k === 'grid') continue;
+    if (typeof k !== 'string' || NAMED_KEYS.includes(k)) continue;
     refs.add(k.includes(':') ? k.slice(k.indexOf(':') + 1) : k);
   }
 }
