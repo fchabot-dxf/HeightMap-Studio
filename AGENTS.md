@@ -5,7 +5,7 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG**
 ## Repository Layout
 - `index.html`: Single-page app shell, styles, responsive layout (desktop `2D | 3D | Split` view, mobile `2D | 3D` view).
 - `src/app.js`: UI controller, stage flow (`empty` -> `crop` -> `loading` -> `preview`), Three.js 3D preview (`OrbitControls`), pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, undo/redo, Photometric 4-Shot camera capture, bit preview tint, autosave + Projects window, and STL/STEP/PNG exports.
-- `src/esp-panel.js`: The ESP Panel touch board (esp32-lab `panel/INTEGRATING.md`): a profile (data: which settings go on which board page, when) and an adapter that reads and drives the app's own controls in `index.html` (board changes fire the same input / change / click events as the screen, so undo, autosave and redraws take the normal path). Nothing moves to the board until the user flips a Board | Screen switch (ESP board window, from the header button once linked). Board text is ASCII only (`ascii()`).
+- `src/esp-panel.js`: The ESP Panel touch board (esp32-lab `panel/INTEGRATING.md`): a profile (data: which settings go on which board page, when) and an adapter that reads and drives the app's own controls in `index.html` (board changes fire the same input / change / click events as the screen, so undo, autosave and redraws take the normal path). Nothing moves to the board until the user flips a Board | Screen switch (ESP board window, from the header button once linked). Page texts go to the board as they are (`text()`: one line); the board (Palette 0.37+) maps accents and signs itself.
 - `src/vendor/esp-panel/`: the esp32-lab client (`espPanel.js`, `panelProfile.js`), vendored unchanged at the commit its README names; never edit it here (API gaps go to the esp32-lab session).
 - `src/icons.js`: every icon the app shows, in ONE table (role -> file); `src/icons/lucide/` holds the copied Lucide SVGs (one file per icon, `@license` comment kept, ISC `LICENSE`). Lucide is the only UI icon library: copy a new icon from `https://fchabot-assets.pages.dev/lucide/icons/<name>.svg`, add it to the table, and use `<svg data-icon="role" width height>` in the page or `icon(role, size)` in code. Don't draw icons; a custom one needs Fred's approval next to the closest Lucide options (via ESP32 FW). The ESP board gets the same SVGs (`adapter.icon`).
 - `src/projects.js`: IndexedDB project persistence (`saveProject`, `getProject`, `listProjects`, `renameProject`, `deleteProject`).
@@ -40,7 +40,7 @@ node tests/depth-fill.test.js
 node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake depth model
 node tests/mesh-simplify.test.js # Simplify mesh: deviation <= tolerance by sampling (watertightness: heightmap.test.js matrix)
 node tests/bit-reach.test.js     # Bit preview: what a flat / ball / V bit can't reach (slot, pocket, valley) + timings
-node tests/esp-panel.test.js     # ESP board profile: vendored client hashes, every named control exists in index.html, ASCII words; every icon role has its Lucide file + licence
+node tests/esp-panel.test.js     # ESP board profile: vendored client hashes, every named control exists in index.html, text() keeps the page's words; every icon role has its Lucide file + licence
 node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded; a fake ESP board (never the real one); ONLY="^ESP" runs matching cases
 ```
 

@@ -1437,7 +1437,7 @@ async function main() {
     eq(await ev(`[document.querySelectorAll('[data-esp-placed="device"]').length, document.querySelectorAll('[data-esp-away]').length, __t.shown('crop-tabs')]`), [0, 0, true], 'every setting back on screen');
   });
 
-  await test('ESP4 board text is plain ASCII (its font); icon-only header button on a phone, the header still fits', async () => {
+  await test('ESP4 board text is the page text as is (the board maps signs since 0.37); icon-only header button on a phone, the header still fits', async () => {
     await toHeightmap();
     await linkBoard();
     await ev(`__t.click('btn-esp-close')`);
@@ -1448,11 +1448,9 @@ async function main() {
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
     await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`); // AI depth: High detail applies
     await ev(`(() => { const s = document.getElementById('in-hi-detail'); s.value = '2'; s.dispatchEvent(new Event('input')); })()`);
-    await waitFor(`__board.value('hi-detail-note')?.includes('3x =')`, 'the High detail note on the board');
-    const bad = await ev(`(() => { const bad = []; const walk = (v, at) => { if (typeof v === 'string') { if (/[^\\x20-\\x7e]/.test(v)) bad.push(at + ': ' + v); }
-      else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (k !== 'skin') walk(x, at + '.' + k); };
-      __board.rx.filter((m) => m.t === 'layout' || m.t === 'set').forEach((m, i) => walk(m, m.t + i)); return bad; })()`);
-    eq(bad, [], 'no character the board cannot draw');
+    await waitFor(`__board.value('hi-detail-note')?.includes('3× =')`, 'the High detail note on the board');
+    eq(await ev(`__board.value('hi-detail-note') === document.getElementById('hi-detail-note').textContent.replace(/\\s+/g, ' ').trim()`), true, 'the note as the page has it');
+    eq(await ev(`__board.value('hi-detail-note').includes('3× =')`), true, 'its × kept (no ASCII copy)');
     try {
       await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await frame();

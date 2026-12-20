@@ -14,9 +14,9 @@ import { icon } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
 
-// The board's font is ASCII only (anything else prints as garbage or is dropped): every text sent goes through this.
-const ASCII = { '×': 'x', '·': '-', '°': ' deg', '…': '...', '–': '-', '—': '-', '›': '>', '‹': '<', '±': '+/-', '’': "'", '‘': "'", '“': '"', '”': '"' };
-export const ascii = (s) => String(s ?? '').replace(/[^\x20-\x7e]/g, (c) => ASCII[c] ?? ' ').replace(/\s+/g, ' ').trim();
+// A page text as one line (textContent keeps the markup's line breaks and indents). The board draws it as it is:
+// Palette 0.37 maps accents and common signs (× · ° … – ±) itself, so the app sends its own words.
+export const text = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // ---------- reading the page ----------
 // A ref is an element id, or `tool-<mode>` for a brush tool button (they have data-brush, no id).
@@ -37,7 +37,7 @@ const unitIn = () => $('in-unit').value === 'in';
 // on = pressed (aria-pressed), show = shown in its pane, txt = its text. Plus a few named ones.
 const NAMED = {
   stage,
-  grid: () => ascii($('val-res').textContent.split('·')[1] ?? ''),
+  grid: () => text($('val-res').textContent.split('·')[1] ?? ''),
   // the 3D light: direction 0..360 (the app keeps -180..180) and height above the horizon, from the light disc
   'light.az': () => Math.round(((Number($('light-disc').dataset.az) || 0) + 360) % 360),
   'light.el': () => Math.round(Number($('light-disc').dataset.el) || 0),
@@ -52,7 +52,7 @@ const NAMED_SET = {
 const groupButtons = (ref) => [...el(ref).querySelectorAll('button[data-mode], button[data-tab]')];
 const choiceOf = (b) => b.dataset.mode ?? b.dataset.tab;
 const groupOptions = (ref, words = {}) => () => groupButtons(ref).map((b) => ({
-  id: choiceOf(b), label: words[choiceOf(b)] ?? ascii(b.textContent),
+  id: choiceOf(b), label: words[choiceOf(b)] ?? text(b.textContent),
   ...(b.disabled || getComputedStyle(b).display === 'none' ? { enabled: false } : {}),
 }));
 function get(key) {
@@ -66,7 +66,7 @@ function get(key) {
     case 'en': return !e.disabled;
     case 'on': return e.getAttribute('aria-pressed') === 'true';
     case 'show': return shown(key.slice(i + 1));
-    case 'txt': return ascii(e.textContent);
+    case 'txt': return text(e.textContent);
     default: return undefined;
   }
 }
@@ -101,7 +101,7 @@ const toggle = (ref, label, extra = {}) => ({ type: 'toggle', id: ref, label, bi
 const choice = (ref, label, options, extra = {}) => ({ type: 'select', id: ref, label, bind: `sv:${ref}`, options, when: `show:${ref}`, ...extra });
 const note = (ref) => ({ type: 'text', id: ref, bind: `txt:${ref}`, wrap: true, when: `show:${ref}` });
 // the select's own choices, now (Large is not offered on phones), with short board words
-const optionsOf = (ref, words = {}) => () => [...el(ref).options].map((o) => ({ id: o.value, label: words[o.value] ?? ascii(o.textContent), ...(o.disabled ? { enabled: false } : {}) }));
+const optionsOf = (ref, words = {}) => () => [...el(ref).options].map((o) => ({ id: o.value, label: words[o.value] ?? text(o.textContent), ...(o.disabled ? { enabled: false } : {}) }));
 // Undo / Redo float over the preview; each page that edits gets them too (ids are unique in a layout).
 const undoRow = (page) => ({ type: 'row', items: [
   { type: 'button', id: `${page}.undo`, label: 'Undo', icon: 'undo', action: 'btn-undo', enabled: 'en:btn-undo' },
@@ -156,8 +156,8 @@ export const PROFILE = {
       id: 'tune', title: 'Tune', element: '#edit-pane-tune', when: { bind: 'stage', eq: 'preview' },
       items: [
         { type: 'section', title: 'Rotate', items: [
-          slider('in-rot-x', 'Rotate X', 'deg'),
-          slider('in-rot-y', 'Rotate Y', 'deg'),
+          slider('in-rot-x', 'Rotate X', '°'),
+          slider('in-rot-y', 'Rotate Y', '°'),
           button('btn-rot-reset', 'Reset rotation'),
           note('rot-note'),
         ] },
@@ -183,8 +183,12 @@ export const PROFILE = {
       id: 'brush', title: 'Brush', element: '#brush-group', when: { bind: 'stage', in: ['crop', 'preview'] },
       header: (g) => g('txt:brush-title'),
       items: [
-        { type: 'grid', cols: 4, items: BRUSHES.map((b) => ({
-          type: 'button', id: `tool-${b}`, label: () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
+        // 3 a row: Smooth / Flatten / Restore keep the large font (at 4 the grid drops to the small one)
+        { type: 'grid', cols: 3, items: BRUSHES.map((b) => ({
+          type: 'button', id: `tool-${b}`,
+          // 'Crop/Off' on the screen; on the board it only turns the brush off (cropping is done on the screen), and its
+          // long word would put the whole grid in the small font (Palette 0.37: one label size per grid)
+          label: b === 'off' ? 'Off' : () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
         })) },
         slider('in-brush', 'Size', 'px'),
         slider('in-hard', 'Hardness', '%'),
@@ -207,7 +211,7 @@ export const PROFILE = {
           choice('in-bit-shape', 'Bit', [{ id: 'flat', label: 'Flat' }, { id: 'ball', label: 'Ball' }, { id: 'v', label: 'V' }]),
           { type: 'number', id: 'in-bit-dia', label: 'Diameter', bind: 'v:in-bit-dia', inline: true, min: 0.1,
             unit: () => get('txt:bit-unit'), step: () => (get('txt:bit-unit') === 'in' ? 0.005 : 0.1), big: () => (get('txt:bit-unit') === 'in' ? 0.125 : 1), decimals: 3 },
-          { type: 'number', id: 'in-bit-angle', label: 'V angle', bind: 'v:in-bit-angle', unit: 'deg', inline: true,
+          { type: 'number', id: 'in-bit-angle', label: 'V angle', bind: 'v:in-bit-angle', unit: '°', inline: true,
             min: 10, max: 150, step: 5, big: 15, decimals: 0, when: 'show:bit-angle-row' },
           toggle('in-bit-show', "Show what it can't reach"),
         ] },
@@ -222,8 +226,8 @@ export const PROFILE = {
         { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }),
           when: { bind: 'stage', eq: 'preview' } },
         { type: 'section', title: '3D light', when: 'show:light-disc', items: [
-          { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: 'deg', wrap: true },
-          { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: 'deg' },
+          { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: '°', wrap: true },
+          { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: '°' },
           { type: 'row', items: [button('btn-light-low', 'Low light'), button('btn-light-reset', 'Reset')] },
         ] },
         undoRow('view'),

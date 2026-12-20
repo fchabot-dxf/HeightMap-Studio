@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROFILE, ascii, NAMED_KEYS } from '../src/esp-panel.js';
+import { PROFILE, text, NAMED_KEYS } from '../src/esp-panel.js';
 import { ICONS, iconFile } from '../src/icons.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -46,16 +46,9 @@ const ids = items.filter((it) => it.id).map((it) => it.id);
 const dup = ids.filter((id, i) => ids.indexOf(id) !== i);
 ok(dup.length === 0, `${ids.length} widget ids, none twice${dup.length ? `: ${dup}` : ''}`);
 
-// 4. What the profile itself says is plain ASCII (the board's font); texts read from the page go through ascii().
-const bad = [];
-const scan = (v, at) => {
-  if (typeof v === 'string') { if (/[^\x20-\x7e]/.test(v)) bad.push(`${at}: ${v}`); } else if (Array.isArray(v)) v.forEach((x, i) => scan(x, `${at}[${i}]`));
-  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) scan(x, `${at}.${k}`);
-};
-scan(PROFILE.panels, 'panels');
-ok(bad.length === 0, `profile words are ASCII${bad.length ? `: ${bad}` : ''}`);
-ok(ascii('2× = 5 AI runs · 45° – ok…') === '2x = 5 AI runs - 45 deg - ok...', 'ascii() turns the page\'s symbols into board words');
-ok(ascii('a\u2009b\u00a0c') === 'a b c', 'ascii() turns other characters into spaces');
+// 4. Page texts go to the board as one line, their own characters kept (the board maps signs itself since 0.37).
+ok(text('  2× = 5 AI runs\n   · 45°  ') === '2× = 5 AI runs · 45°', 'text() keeps the page\'s words, on one line');
+ok(text('a\u2009b\u00a0c') === 'a b c', 'text() turns other spaces into plain ones');
 
 // 5. Icons (src/icons.js): every role used has a file, every file is a copied Lucide SVG with its licence comment.
 const roles = Object.keys(ICONS);
