@@ -760,6 +760,10 @@ export function createPanelLink(opts) {
   const isLucide = (v) => typeof v === 'string' && v.startsWith('lucide:');
   // 'lucide:<name>' -> the icon's SVG from the asset site (null if it is not there: the control shows no icon)
   const lucideOf = (icon) => lucideSvg(icon.slice(7), opts.assetBase).catch((e) => { console.warn('espPanel:', e.message); return null; });
+  // widget size (0.44): 'small' | 'normal' | 'large' on the layout (opts.size), a page, a row / grid /
+  // columns / column, or a widget; the closest wins. Fred can override it per app on the board.
+  const SIZES = ['small', 'normal', 'large'];
+
   async function prepareItems(items) {
     const out = [];
     for (const it of items ?? []) {
@@ -774,8 +778,24 @@ export function createPanelLink(opts) {
       if (Array.isArray(c.options)) c.options = c.options.map((o) => { if (!o || typeof o !== 'object') return o; const e = splitEmoji(o.label); return e.label === o.label ? o : { ...o, label: e.label, ...(e.emoji && !o.icon && !o.thumb ? { thumb: e.emoji } : {}) }; });
       if (Array.isArray(c.options)) c.options = await Promise.all(c.options.map(async (o) => { if (!isLucide(o?.icon)) return o; const svg = await lucideOf(o.icon); const { icon, iconColor, ...rest } = o; return svg ? { ...rest, icon: iconColor ? await tintedSvgId(svg, iconColor) : await svgId(svg) } : rest; }));
       if (Array.isArray(c.options)) c.options = await Promise.all(c.options.map(async (o) => (o?.thumb ? (({ thumb, ...rest }) => rest)({ ...o, icon: await thumbId(o.thumb) }) : isMs(o?.icon) ? (({ iconColor, ...rest }) => rest)({ ...o, icon: await glyphId(o.icon, o.iconColor) }) : o)));
+      if (Array.isArray(c.menu)) c.menu = await prepareItems(c.menu);  // a hold menu or a list's row menu, and submenus: their icons and emoji too (0.42)
       if (c.items) c.items = await prepareItems(c.items);
       out.push(c);
+    }
+    return out;
+  }
+
+  // drawers (0.41): [{id, edge: 'left'|'right'|'top'|'bottom', at: 0..1, size, icon | svg | label, items}]
+  // a panel slides out from a tab on that edge; the app hears {id, kind: 'open' | 'close'}
+  async function prepareDrawers(list) {
+    const out = [];
+    for (const d of (typeof list === 'function' ? list() : list) ?? []) {
+      if (!d || typeof d !== 'object' || !d.id) continue;
+      const { items, svg, icon, iconColor, label, ...rest } = d;
+      const [tab] = await prepareItems([{ id: d.id, ...(svg ? { svg } : {}), ...(icon ? { icon } : {}), ...(iconColor ? { iconColor } : {}), ...(label ? { label } : {}) }]);
+      let its = [];
+      try { its = typeof items === 'function' ? items() : items; } catch (e) { console.error('espPanel: drawer items() failed for', d.id, e); }
+      out.push({ ...rest, ...(tab.icon ? { icon: tab.icon } : {}), ...(tab.label ? { label: tab.label } : {}), items: await prepareItems(its) });
     }
     return out;
   }
@@ -791,23 +811,27 @@ export function createPanelLink(opts) {
       let items = [];
       try { items = typeof p.items === 'function' ? p.items() : p.items; } catch (e) { console.error('espPanel: items() failed for', p.id, e); }
       const page = { id: p.id, title: p.title ?? p.id, items: await prepareItems(items) };
+      try { const z = typeof p.size === 'function' ? p.size() : p.size; if (SIZES.includes(z)) page.size = z; } catch (e) { console.error('espPanel: size() failed for', p.id, e); }  // this page's widget size (0.44)
       try { const h = typeof p.header === 'function' ? p.header() : p.header; if (h) page.header = String(h); } catch (e) { console.error('espPanel: header() failed for', p.id, e); }
       try {  // back: true | '<event id>' | {id, label}: a Back in the board's header bar on this page
         const b = typeof p.back === 'function' ? p.back() : p.back;
         if (b === true || typeof b === 'string') page.back = b;
         else if (b && typeof b === 'object') page.back = { id: b.id ?? 'esp.back', ...(b.label ? { label: String(b.label) } : {}) };
       } catch (e) { console.error('espPanel: back() failed for', p.id, e); }
+      try { const dr = await prepareDrawers(p.drawers); if (dr.length) page.drawers = dr; } catch (e) { console.error('espPanel: drawers failed for', p.id, e); }  // this page's drawers (0.41)
       pages.push(page);
     }
     // no pages: still send the (empty) layout, so the device drops the old one and shows its splash
     const msg = { t: 'layout', rev: ++rev, pages };
     try { if ((typeof opts.tabs === 'function' ? opts.tabs() : opts.tabs) === false) msg.tabs = false; } catch (e) { console.warn('espPanel: tabs()', e); } // no tab strip: the app moves between pages (showPage)
     try { if ((typeof opts.headerSize === 'function' ? opts.headerSize() : opts.headerSize) === 'small') msg.headerSize = 'small'; } catch (e) { console.warn('espPanel: headerSize()', e); } // a compact header: more room for controls (0.39)
+    try { const z = typeof opts.size === 'function' ? opts.size() : opts.size; if (SIZES.includes(z)) msg.size = z; } catch (e) { console.warn('espPanel: size()', e); } // widget size for the whole layout (0.44); pages, rows and widgets may set their own
     try { const th = typeof opts.theme === 'function' ? opts.theme() : opts.theme; if (th) msg.theme = th; } catch (e) { console.warn('espPanel: theme()', e); }
     try {  // the skin (SPEC 5.3): the app's, then the user's own changes for this app on top
       const sk = typeof opts.skin === 'function' ? opts.skin() : opts.skin, mine = skinOverride();
       if (sk || Object.keys(mine).length) msg.skin = { ...sk, ...mine };
     } catch (e) { console.warn('espPanel: skin()', e); }
+    try { const dr = await prepareDrawers(opts.drawers); if (dr.length) msg.drawers = dr; } catch (e) { console.warn('espPanel: drawers()', e); }  // drawers on every page (0.41)
     sendNow(msg);
     if (Object.keys(values).length) sendNow({ t: 'set', values });
     const page = load('page', '');
@@ -1059,6 +1083,11 @@ export function createPanelLink(opts) {
     if (state === 'linked' && onDevice.has(id)) sendNow({ t: 'page', id });
   }
 
+  // Slide a drawer out (or in) on the board (0.41). Its tab must be on the page shown, or on every page.
+  function drawer(id, open = true) {
+    if (state === 'linked') sendNow({ t: 'drawer', id, open: !!open });
+  }
+
   function disconnect() {
     want = false;
     awayCheck.asked = false;
@@ -1082,6 +1111,7 @@ export function createPanelLink(opts) {
     get skinOverride() { return skinOverride(); }, // the user's skin changes for this app
     setSkinOverride,                              // setSkinOverride({ radius: 0, buttons: 'outline' }); null = back to the app's
     showPage,
+    drawer,                                   // drawer(id, open = true): slide a drawer out / in (0.41)
     motion,                                   // motion(rate, cb): tilt readings {x, y, z, roll, pitch}; motion(0) stops (0.39)
     takeOver: () => { takeNext = true; want = true; holder = null; retry = 0; reconnect(); }, // after 'busy': take the device on purpose
     get holder() { return holder; }, // after 'busy': { app: {id, name}, via, for_s }
