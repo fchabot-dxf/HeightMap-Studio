@@ -4,7 +4,10 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG**
 
 ## Repository Layout
 - `index.html`: Single-page app shell, styles, responsive layout (desktop `2D | 3D | Split` view, mobile `2D | 3D` view).
-- `src/app.js`: UI controller, stage flow (`empty` -> `crop` -> `loading` -> `preview`), Three.js 3D preview (`OrbitControls`), pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, undo/redo, Photometric 4-Shot camera capture, bit preview tint, autosave + Projects window, and STL/STEP/PNG exports.
+- `src/app.js`: UI controller and the app's state, stage flow (`empty` -> `crop` -> `loading` -> `preview`), the AI jobs, pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, undo/redo, bit preview tint, the 2D view, autosave + project serialize / restore, and STL/STEP/PNG exports. Windows and views that need little of its state live in their own modules (below), mounted with what they need passed in; a module that imports a `let` from another can't assign it, so state stays here.
+- `src/view3d.js`: the 3D preview (Three.js scene + OrbitControls, loaded on first use) and its light (disc, Low light, Reset; kept per device). `app.js` says when it is shown and gives it each relief (`ready()`, `show(mesh, bitMiss)`).
+- `src/ps-capture.js`: the Photometric 4-Light window (live camera / phone camera / files); the depth it builds goes back through `onBuild`, the only place it touches app state.
+- `src/projects-window.js`: the Projects window (cards: open, rename, delete; Save under a name), given the app's `restore` / `serialize`.
 - `src/esp-panel.js`: The ESP Panel touch board (esp32-lab `panel/INTEGRATING.md`): a profile (data: which settings go on which board page, when) and an adapter that reads and drives the app's own controls in `index.html` (board changes fire the same input / change / click events as the screen, so undo, autosave and redraws take the normal path). Nothing moves to the board until the user flips a Board | Screen switch (ESP board window, from the header button once linked). Page texts go to the board as they are (`text()`: one line); the board (Palette 0.37+) maps accents and signs itself.
 - `src/vendor/esp-panel/`: the esp32-lab client (`espPanel.js`, `panelProfile.js`), vendored unchanged at the commit its README names; never edit it here (API gaps go to the esp32-lab session).
 - `src/icons.js`: every icon the app shows, in ONE table (role -> file); `src/icons/lucide/` holds the copied Lucide SVGs (one file per icon, `@license` comment kept, ISC `LICENSE`). Lucide is the only UI icon library: copy a new icon from `https://fchabot-assets.pages.dev/lucide/icons/<name>.svg`, add it to the table, and use `<svg data-icon="role" width height>` in the page or `icon(role, size)` in code. Don't draw icons; a custom one needs Fred's approval next to the closest Lucide options (via ESP32 FW). The ESP board gets the same SVGs (`adapter.icon`).
@@ -34,6 +37,9 @@ node --check src/bit-reach.js
 node --check src/mesh-worker.js
 node --check src/projects.js
 node --check src/esp-panel.js
+node --check src/view3d.js
+node --check src/ps-capture.js
+node --check src/projects-window.js
 node --check src/icons.js
 node tests/heightmap.test.js
 node tests/depth-fill.test.js

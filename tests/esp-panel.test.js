@@ -1,6 +1,6 @@
 // tests/esp-panel.test.js — The ESP board profile (src/esp-panel.js) against the page it drives, and the vendored client.
 // Node only, no browser: the board loop itself is tested in app.browser.test.js (ESP1-ESP5) with a fake board.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,14 +62,14 @@ for (const r of roles) {
 ok(noFile.length === 0, `${roles.length} icon roles, each with its SVG file${noFile.length ? `; missing: ${noFile}` : ''}`);
 ok(noLicence.length === 0, `every Lucide icon file keeps its @license comment${noLicence.length ? `; not: ${noLicence}` : ''}`);
 ok(/ISC License/.test(readFileSync(path.join(ROOT, 'src/icons/lucide/LICENSE'), 'utf8')), 'the Lucide ISC licence is next to the icons');
-const appJs = readFileSync(path.join(ROOT, 'src/app.js'), 'utf8');
+const srcFiles = readdirSync(path.join(ROOT, 'src')).filter((f) => f.endsWith('.js') && f !== 'icons.js');
 const used = new Map([
   ...[...html.matchAll(/data-icon="([^"]+)"/g)].map((m) => [m[1], 'index.html']),
-  ...[...appJs.matchAll(/\bicon\('([^']+)'/g)].map((m) => [m[1], 'app.js']),
+  ...srcFiles.flatMap((f) => [...readFileSync(path.join(ROOT, 'src', f), 'utf8').matchAll(/\bicon\('([^']+)'/g)].map((m) => [m[1], f])),
   ...items.filter((it) => it.icon).map((it) => [it.icon, `board ${it.page}`]),
 ]);
 const unknown = [...used].filter(([r]) => !ICONS[r]).map(([r, at]) => `${r} (${at})`);
-ok(unknown.length === 0, `${used.size} icon roles used (page, app.js, board), all in the ICONS table${unknown.length ? `; unknown: ${unknown}` : ''}`);
+ok(unknown.length === 0, `${used.size} icon roles used (page, src/*.js, board), all in the ICONS table${unknown.length ? `; unknown: ${unknown}` : ''}`);
 ok(!/<svg(?![^>]*data-icon)[^>]*>\s*<(path|line|circle|rect|polyline|polygon)/.test(html), 'index.html draws no icon of its own (only <svg data-icon> placeholders)');
 
 console.log(`esp-panel.test: ${checks} checks passed`);

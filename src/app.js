@@ -1,10 +1,13 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, photometricStereoDepth, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
-import { saveProject, getProject, listProjects, deleteProject, renameProject } from './projects.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { saveProject, getProject } from './projects.js';
 import { reliefSizeMm } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
 import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
-import { icon, fillIcons, iconsReady } from './icons.js';
+import { fillIcons, iconsReady } from './icons.js';
+import { createView3d } from './view3d.js';
+import { mountPsCapture } from './ps-capture.js';
+import { mountProjectsWindow } from './projects-window.js';
 
 const $ = (id) => document.getElementById(id);
 // Icons: the page's <svg data-icon> placeholders become their icons (src/icons.js, the one table of icons).
@@ -82,8 +85,7 @@ let depthStale = false; // the photo was rotated or flipped after its depth map 
 let brushMode = 'off', stroke = null, drag = null; // stroke: the brush stroke in progress (pointer down to up), else null
 const undoStack = [], redoStack = [];
 const photoUndoStack = [], photoRedoStack = [];
-let threeState = null;
-let threePromise = null;
+let psCapture = null; // the Photometric 4-Light window (src/ps-capture.js), mounted further down
 
 const photoChanged = () => { photoGen++; };
 
@@ -194,9 +196,9 @@ function updateSourceCard() {
       srcThumbUrl = URL.createObjectURL(blob);
       thumbEl.src = srcThumbUrl;
     }, 'image/png');
-  } else if (psFrames[0]?.url) {
+  } else if (psCapture?.firstShotUrl()) { // a Photometric relief: its first shot
     thumbGen = -1;
-    thumbEl.src = psFrames[0].url;
+    thumbEl.src = psCapture.firstShotUrl();
   }
 }
 
@@ -583,144 +585,13 @@ function render2dPreview() {
   ctx.putImageData(img, 0, 0);
 }
 
-// 3D view light: its direction is kept per device (localStorage), not in the project; exports never see it.
-// Azimuth in degrees counter-clockwise from +X (the relief's right) seen from above, elevation above the relief.
-const LIGHT_KEY = 'hm-light';
-const LIGHT_POS = [80, -100, 220]; // the light as it always was: the default
-const LIGHT_DIST = Math.hypot(...LIGHT_POS);
-const LIGHT_DEFAULT = { az: Math.atan2(LIGHT_POS[1], LIGHT_POS[0]) * 180 / Math.PI, el: Math.atan2(LIGHT_POS[2], Math.hypot(LIGHT_POS[0], LIGHT_POS[1])) * 180 / Math.PI };
-const LIGHT_LOW = { az: 180, el: 12 }; // raking light from the left: shows the relief's detail
-const LIGHT_MIN_EL = 2;
-const lightDisc = $('light-disc'), lightDot = $('light-dot');
-let light = (() => {
-  const [az, el] = String(localStorage.getItem(LIGHT_KEY) || '').split(',').map(Number);
-  return Number.isFinite(az) && Number.isFinite(el) ? { az, el } : { ...LIGHT_DEFAULT };
-})();
-/** Show the light on the disc (centre = overhead, edge = on the horizon) and aim the 3D view's light. */
-function syncLight() {
-  const r = ((90 - light.el) / 90) * 32, a = (light.az * Math.PI) / 180;
-  lightDot.style.transform = `translate(${(r * Math.cos(a)).toFixed(1)}px, ${(-r * Math.sin(a)).toFixed(1)}px)`;
-  lightDisc.setAttribute('aria-valuetext', `from ${Math.round(light.az)}°, ${Math.round(light.el)}° high`);
-  lightDisc.dataset.az = light.az.toFixed(1); lightDisc.dataset.el = light.el.toFixed(1); // read by the ESP board (esp-panel.js)
-  if (!threeState) return;
-  const az = (light.az * Math.PI) / 180, el = (light.el * Math.PI) / 180;
-  threeState.light.position.set(LIGHT_DIST * Math.cos(el) * Math.cos(az), LIGHT_DIST * Math.cos(el) * Math.sin(az), LIGHT_DIST * Math.sin(el));
-}
-function setLight(next) {
-  light = { az: next.az, el: Math.max(LIGHT_MIN_EL, Math.min(90, next.el)) };
-  localStorage.setItem(LIGHT_KEY, `${light.az.toFixed(2)},${light.el.toFixed(2)}`);
-  syncLight();
-}
-const lightFromPointer = (ev) => {
-  const b = lightDisc.getBoundingClientRect();
-  const dx = ev.clientX - (b.left + b.width / 2), dy = (b.top + b.height / 2) - ev.clientY;
-  setLight({ az: (Math.atan2(dy, dx) * 180) / Math.PI, el: 90 * (1 - Math.min(1, Math.hypot(dx, dy) / (b.width / 2))) });
-};
-let lightDrag = false;
-lightDisc.addEventListener('pointerdown', (ev) => {
-  lightDrag = true;
-  lightDisc.setPointerCapture(ev.pointerId);
-  lightFromPointer(ev);
-});
-lightDisc.addEventListener('pointermove', (ev) => { if (lightDrag) lightFromPointer(ev); });
-for (const t of ['pointerup', 'pointercancel']) lightDisc.addEventListener(t, () => { lightDrag = false; });
-$('btn-light-low').addEventListener('click', () => setLight(LIGHT_LOW));
-// The ESP board's light dial and height slider (esp-panel.js): { az, el } in degrees, either one alone.
-lightDisc.addEventListener('hm-set-light', (ev) => setLight({ az: ev.detail.az ?? light.az, el: ev.detail.el ?? light.el }));
-$('btn-light-reset').addEventListener('click', () => {
-  localStorage.removeItem(LIGHT_KEY);
-  light = { ...LIGHT_DEFAULT };
-  syncLight();
-});
-syncLight();
-
-const RELIEF_COLOR = 0xd8c3a5;
-async function buildThree() {
-  const [THREE, { OrbitControls }] = await Promise.all([
-    import('three'),
-    import('three/addons/controls/OrbitControls.js'),
-  ]);
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-  renderer.domElement.style.width = '100%';
-  renderer.domElement.style.height = '100%';
-  renderer.domElement.style.display = 'block';
-  view3dEl.appendChild(renderer.domElement);
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
-  camera.up.set(0, 0, 1);
-  camera.position.set(0, -140, 160);
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-  const dl = new THREE.DirectionalLight(0xffffff, 0.95);
-  dl.position.set(...LIGHT_POS);
-  scene.add(dl);
-  const fill = new THREE.DirectionalLight(0x93c5fd, 0.25);
-  fill.position.set(-100, 120, 80);
-  scene.add(fill);
-  const mesh = new THREE.Mesh(
-    new THREE.BufferGeometry(),
-    new THREE.MeshStandardMaterial({ color: RELIEF_COLOR, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide }),
-  );
-  scene.add(mesh);
-  const tick = () => {
-    if ((viewMode === '3d' || viewMode === 'split') && stageMode === 'preview') {
-      const r = view3dEl.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        renderer.setSize(r.width, r.height, false);
-        camera.aspect = r.width / r.height;
-        camera.updateProjectionMatrix();
-      }
-      controls.update();
-      renderer.render(scene, camera);
-    }
-    requestAnimationFrame(tick);
-  };
-  tick();
-  threeState = { THREE, mesh, camera, controls, light: dl };
-  syncLight();
-  return threeState;
-}
+// The 3D view and its light (src/view3d.js).
+const view3d = createView3d({ el: view3dEl, isShown: () => (viewMode === '3d' || viewMode === 'split') && stageMode === 'preview', tint: BIT_TINT });
 
 async function render3dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '3d' && viewMode !== 'split')) return;
-  if (!threeState) {
-    // A failed load (offline, CDN down) is not kept: the next redraw tries again.
-    if (!threePromise) threePromise = buildThree().catch((err) => { threePromise = null; throw err; });
-    await threePromise;
-  }
-  const { tris, widthMm: w, heightMm: h, totalDepthMm: d, W: gw, H: gh, data: gz, baseMm: gb, depthMm: gd } = heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE));
-  const geom = new threeState.THREE.BufferGeometry();
-  // Center geometry around origin
-  const centered = new Float32Array(tris.length);
-  for (let i = 0; i < tris.length; i += 3) {
-    centered[i] = tris[i] - w / 2;
-    centered[i + 1] = tris[i + 1] - h / 2;
-    centered[i + 2] = tris[i + 2] - d / 2;
-  }
-  geom.setAttribute('position', new threeState.THREE.BufferAttribute(centered, 3));
-  geom.computeVertexNormals();
-  // Bit preview: top vertices on a grid point the bit can't reach take the tint (vertex colours), the rest the relief colour.
-  const last = bitMiss(), bm = last && last.W === gw && last.H === gh ? last : null; // the last tint may be for another grid
-  if (bm) {
-    const { THREE } = threeState, base = new THREE.Color(RELIEF_COLOR), tint = new THREE.Color().setRGB(...BIT_TINT.map((c) => c / 255), THREE.SRGBColorSpace);
-    const col = new Float32Array(tris.length);
-    for (let i = 0; i < tris.length; i += 3) {
-      const gi = Math.round((tris[i] / w) * (gw - 1)), gj = Math.round(((h - tris[i + 1]) / h) * (gh - 1)), g = gj * gw + gi;
-      const c = bm.miss[g] && Math.abs(tris[i + 2] - (gb + gz[g] * gd)) < 1e-3 ? tint : base;
-      col[i] = c.r; col[i + 1] = c.g; col[i + 2] = c.b;
-    }
-    geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  }
-  const mat = threeState.mesh.material;
-  if (mat.vertexColors !== !!bm) {
-    mat.vertexColors = !!bm;
-    mat.color.set(bm ? 0xffffff : RELIEF_COLOR);
-    mat.needsUpdate = true;
-  }
-  threeState.mesh.geometry.dispose();
-  threeState.mesh.geometry = geom;
+  await view3d.ready();
+  view3d.show(heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)), bitMiss());
 }
 
 function syncUndoButtons() {
@@ -1105,8 +976,7 @@ async function runImageOp(op, restarts = 0) {
   const { sx, sy, sw, sh } = cropPx();
 
   if (op === 'depth' && model === 'photometric') {
-    renderPsSlots();
-    psModal.hidden = false;
+    psCapture.open();
     return;
   }
   if (op === 'depth' && model === 'texture') {
@@ -1431,201 +1301,25 @@ $('btn-png').addEventListener('click', () => {
   c.toBlob((blob) => { if (blob) downloadBlob(blob, `${fileName}-heightmap.png`); }, 'image/png');
 });
 
-// Photometric Stereo (4-Light) capture modal
-const psModal = $('ps-modal'), psGrid = $('ps-grid'), psBuildBtn = $('btn-ps-build');
-const psFileIn = $('ps-file-in'), psCamIn = $('ps-cam-in'), psElSlider = $('in-ps-el'), psElVal = $('val-ps-el');
-const psLiveBtn = $('btn-ps-live'), psCamWrap = $('ps-cam-wrap'), psVideo = $('ps-video'), psGhost = $('ps-ghost'), psSnapBtn = $('btn-ps-snap');
-const psLabels = ['Left Light', 'Right Light', 'Top Light', 'Bottom Light'];
-const psFrames = [null, null, null, null];
-let psActiveIdx = 0;
-let psStream = null;
-let psRequest = 0; // bumped by every start and stop: a camera that arrives for an older request is stopped at once
-let psStarting = false;
-
-function stopPsCamera() {
-  psRequest++;
-  psStarting = false;
-  if (psStream) {
-    for (const t of psStream.getTracks()) t.stop();
-    psStream = null;
-  }
-  psVideo.srcObject = null;
-  psCamWrap.hidden = true;
-  psSnapBtn.hidden = true;
-  psLiveBtn.textContent = 'Live Camera';
-  renderPsSlots();
-}
-
-function nextPsSlot() {
-  const idx = psFrames.findIndex((x) => !x);
-  return idx >= 0 ? idx : 0;
-}
-
-function updatePsSnapUi() {
-  const next = nextPsSlot();
-  const done = psFrames.every(Boolean);
-  psSnapBtn.textContent = done ? `Retake: ${psLabels[psActiveIdx]}` : `Capture: ${psLabels[next]}`;
-  if (psFrames[0]?.url) {
-    psGhost.src = psFrames[0].url;
-    psGhost.hidden = false;
-  } else {
-    psGhost.hidden = true;
-  }
-}
-
-function renderPsSlots() {
-  psGrid.innerHTML = '';
-  let count = 0;
-  for (let i = 0; i < 4; i++) {
-    if (psFrames[i]) count++;
-    const slot = document.createElement('div');
-    slot.className = 'ps-slot';
-    const title = document.createElement('div');
-    title.style.fontSize = '12px';
-    title.textContent = psLabels[i];
-    const img = document.createElement('img');
-    if (psFrames[i]) img.src = psFrames[i].url;
-    const row = document.createElement('div');
-    row.className = 'row2';
-    const bCam = document.createElement('button');
-    bCam.type = 'button'; bCam.textContent = 'Camera';
-    bCam.disabled = !!psStream || psStarting; // the live camera already holds the camera
-    bCam.onclick = () => { psActiveIdx = i; psCamIn.click(); };
-    const bFile = document.createElement('button');
-    bFile.type = 'button'; bFile.textContent = 'File';
-    bFile.onclick = () => { psActiveIdx = i; psFileIn.click(); };
-    row.append(bCam, bFile);
-    slot.append(title, img, row);
-    psGrid.appendChild(slot);
-  }
-  psBuildBtn.disabled = count < 4;
-  psBuildBtn.textContent = count < 4 ? `Build Heightmap (${count}/4)` : 'Build Heightmap';
-  updatePsSnapUi();
-}
-
-psLiveBtn.addEventListener('click', async () => {
-  if (psStream) { stopPsCamera(); return; }
-  if (psStarting) return; // a double tap must not open a second stream
-  const req = ++psRequest;
-  psStarting = true;
-  psLiveBtn.textContent = 'Starting…';
-  renderPsSlots();
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
-  } catch (err) {
-    if (req === psRequest) {
-      stopPsCamera();
-      setStatus(`Camera unavailable: ${errText(err)}`);
-    }
-    return;
-  }
-  if (req !== psRequest || psModal.hidden || document.hidden) {
-    // The modal was closed (or the page hidden) while the permission prompt was open.
-    for (const t of stream.getTracks()) t.stop();
-    return;
-  }
-  psStarting = false;
-  psStream = stream;
-  for (const t of stream.getTracks()) {
-    t.addEventListener('ended', () => {
-      if (psStream !== stream) return;
-      stopPsCamera();
-      setStatus('The camera stopped (unplugged, or taken by another app).');
-    });
-  }
-  psVideo.srcObject = stream;
-  psCamWrap.hidden = false;
-  psSnapBtn.hidden = false;
-  psLiveBtn.textContent = 'Stop Camera';
-  renderPsSlots();
-});
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopPsCamera(); });
-window.addEventListener('pagehide', stopPsCamera);
-
-const decodePsFrame = (src) => createImageBitmap(src, { resizeWidth: PS_BUILD_SIDE, resizeQuality: 'high' });
-const jpegBlob = (canvas) => new Promise((resolve, reject) => {
-  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('JPEG encoding failed'))), 'image/jpeg', 0.92);
-});
-
-psSnapBtn.addEventListener('click', async () => {
-  if (!psStream || !psVideo.videoWidth) return;
-  const idx = psFrames.every(Boolean) ? psActiveIdx : nextPsSlot();
-  const c = document.createElement('canvas');
-  c.width = psVideo.videoWidth; c.height = psVideo.videoHeight;
-  c.getContext('2d').drawImage(psVideo, 0, 0);
-  let blob, bmp;
-  try {
-    blob = await jpegBlob(c);
-    bmp = await decodePsFrame(blob);
-  } catch (err) {
-    setStatus(`Could not capture the frame: ${errText(err)}`);
-    return;
-  }
-  if (psFrames[idx]?.url) URL.revokeObjectURL(psFrames[idx].url);
-  if (psFrames[idx]?.bmp?.close) psFrames[idx].bmp.close();
-  psFrames[idx] = { bmp, url: URL.createObjectURL(blob) };
-  psActiveIdx = (idx + 1) % 4;
-  renderPsSlots();
-});
-
-const onPsPick = async (input) => {
-  const f = input.files && input.files[0];
-  input.value = '';
-  if (!f) return;
-  let bmp;
-  try {
-    bmp = await decodePsFrame(f);
-  } catch (err) {
-    setStatus(decodeFailText(f, err));
-    return;
-  }
-  if (psFrames[psActiveIdx]?.url) URL.revokeObjectURL(psFrames[psActiveIdx].url);
-  if (psFrames[psActiveIdx]?.bmp?.close) psFrames[psActiveIdx].bmp.close();
-  psFrames[psActiveIdx] = { bmp, url: URL.createObjectURL(f) };
-  renderPsSlots();
-};
-
-psFileIn.addEventListener('change', () => onPsPick(psFileIn));
-psCamIn.addEventListener('change', () => onPsPick(psCamIn));
-psElSlider.addEventListener('input', () => { psElVal.textContent = `${psElSlider.value}°`; });
-
-for (const b of [$('btn-ps-empty'), $('btn-ps-open')]) {
-  b.addEventListener('click', () => { renderPsSlots(); psModal.hidden = false; });
-}
-$('btn-ps-close').addEventListener('click', () => { stopPsCamera(); psModal.hidden = true; });
-
-psBuildBtn.addEventListener('click', () => {
-  if (psFrames.some((x) => !x)) return;
-  stopPsCamera();
-  const ref = psFrames[0].bmp;
-  const scale = Math.min(1, PS_BUILD_SIDE / Math.max(ref.width, ref.height));
-  const W = Math.max(32, Math.round(ref.width * scale));
-  const H = Math.max(32, Math.round(ref.height * scale));
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const ctx = c.getContext('2d');
-  const rgbaList = psFrames.map(({ bmp }) => {
-    ctx.clearRect(0, 0, W, H);
-    ctx.drawImage(bmp, 0, 0, W, H);
-    return ctx.getImageData(0, 0, W, H).data;
-  });
-  const res = photometricStereoDepth(rgbaList, W, H, Number(psElSlider.value) || 45);
-  raw = res.data; origRaw = new Float32Array(res.data);
-  mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
-  undoStack.length = 0; redoStack.length = 0;
-  srcW = res.W; srcH = res.H;
-  depthStale = false;
-  fileName = 'photometric-relief';
-  srcFileLabel = 'Photometric 4-Light';
-  srcOriginLabel = `4 shots · ${srcW}×${srcH}`;
-  badgeEl.textContent = 'Photometric · 4-Light';
-  psModal.hidden = true;
-  depthArrived('photometric');
-  setStage('preview');
+// Photometric Stereo (4-Light) window (src/ps-capture.js); the depth it builds becomes the relief here.
+psCapture = mountPsCapture({
+  setStatus, errText, decodeFailText, buildSide: PS_BUILD_SIDE,
+  onBuild(res) {
+    raw = res.data; origRaw = new Float32Array(res.data);
+    mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
+    undoStack.length = 0; redoStack.length = 0;
+    srcW = res.W; srcH = res.H;
+    depthStale = false;
+    fileName = 'photometric-relief';
+    srcFileLabel = 'Photometric 4-Light';
+    srcOriginLabel = `4 shots · ${srcW}×${srcH}`;
+    badgeEl.textContent = 'Photometric · 4-Light';
+    depthArrived('photometric');
+    setStage('preview');
+  },
 });
 
 // IndexedDB project persistence & autosave
-const projModal = $('proj-modal'), projListEl = $('proj-list'), projNameIn = $('in-proj-name'), projSaveBtn = $('btn-proj-save');
 let autosaveTimer = null;
 // The photo PNGs are encoded only when the photo changed since the last save.
 const PROJECT_THUMB_SIDE = 256; // the Projects window's card picture (longest side, px); projects saved before kept 128
@@ -1755,187 +1449,10 @@ for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, co
   el.addEventListener('change', scheduleAutosave);
 }
 
-// Projects window: the saved projects as cards, newest first (listProjects leaves the autosave record out).
-// The project cards' icons (src/icons.js): Delete, Rename, and the picture shown when a project has none.
-const PROJ_ICON = { trash: () => icon('delete', 16), pencil: () => icon('rename', 15), image: () => icon('no-thumb', 28) };
-let projThumbUrls = []; // the cards' thumbnail object URLs: revoked when the list is drawn again or the window closes
-let projListGen = 0;    // a newer draw (or a close) makes an older draw still reading storage stop
-
-function revokeProjThumbs() {
-  for (const u of projThumbUrls) URL.revokeObjectURL(u);
-  projThumbUrls = [];
-}
-
-/** "today", "yesterday", "3 days ago" (up to 6 days), else the date; counted in calendar days on this device. */
-function relativeDay(ts, now) {
-  const day0 = (t) => new Date(t).setHours(0, 0, 0, 0);
-  const days = Math.round((day0(now) - day0(ts)) / 86400000);
-  if (days === 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days > 1 && days < 7) return `${days} days ago`;
-  return new Date(ts).toLocaleDateString();
-}
-
-function projEl(tag, className, text) {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text != null) e.textContent = text;
-  return e;
-}
-function iconButton(className, label, svg) {
-  const b = projEl('button', `proj-icon ${className}`);
-  b.type = 'button'; b.title = label; b.setAttribute('aria-label', label); b.innerHTML = svg;
-  return b;
-}
-
-async function openSavedProject(it) {
-  try {
-    await restoreProject(it);
-    closeProjects();
-  } catch (err) {
-    setStatus(`Could not load "${it.name || 'relief'}": ${errText(err)}`);
-  }
-}
-
-function projectCard(it, now, fresh) {
-  const name = it.name || 'relief', ts = it.updatedAt || now;
-  const card = projEl('div', fresh ? 'proj-card just-saved' : 'proj-card');
-  card.dataset.id = it.id;
-  const open = projEl('button', 'proj-open');
-  open.type = 'button'; open.setAttribute('aria-label', `Open ${name}`);
-  if (it.thumbBlob) {
-    const url = URL.createObjectURL(it.thumbBlob);
-    projThumbUrls.push(url);
-    const img = projEl('img'); img.alt = ''; img.src = url;
-    open.append(img);
-  } else {
-    open.innerHTML = PROJ_ICON.image();
-  }
-  const nameEl = projEl('span', 'proj-name', name); nameEl.title = name;
-  const renameBtn = iconButton('proj-rename', `Rename ${name}`, PROJ_ICON.pencil());
-  const nameRow = projEl('div', 'proj-name-row'); nameRow.append(nameEl, renameBtn);
-  const date = projEl('span', 'proj-date', relativeDay(ts, now)); date.title = new Date(ts).toLocaleString();
-  const sub = projEl('div', 'proj-sub'); sub.append(date, projEl('span', it.raw ? 'proj-chip hm' : 'proj-chip', it.raw ? 'Height map' : 'Photo only'));
-  const info = projEl('div', 'proj-info'); info.append(nameRow, sub);
-  const delBtn = iconButton('proj-del', `Delete ${name}`, PROJ_ICON.trash());
-  card.append(open, info, delBtn);
-
-  // A tap anywhere on the card opens it, except on its own controls (rename, delete, the delete question).
-  card.addEventListener('click', (ev) => {
-    if (ev.target.closest('button:not(.proj-open), input, .proj-confirm')) return;
-    openSavedProject(it);
-  });
-
-  renameBtn.addEventListener('click', () => {
-    const input = projEl('input', 'proj-rename-in');
-    input.type = 'text'; input.value = name; input.enterKeyHint = 'done'; input.setAttribute('aria-label', 'New name');
-    nameRow.replaceChildren(input);
-    input.focus(); input.select();
-    let done = false;
-    const finish = async (keep) => {
-      if (done) return;
-      done = true;
-      const next = input.value.trim();
-      if (!keep || !next || next === name) { nameRow.replaceChildren(nameEl, renameBtn); return; }
-      try {
-        await renameProject(it.id, next);
-      } catch (err) {
-        setStatus(`Could not rename "${name}": ${errText(err)}`);
-      }
-      renderProjectList();
-    };
-    input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
-      else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); } // cancels the rename only
-    });
-    input.addEventListener('blur', () => finish(true));
-  });
-
-  // Delete asks on the card itself: "Delete this project? [Delete] [Keep]".
-  delBtn.addEventListener('click', () => {
-    const yes = projEl('button', 'danger', 'Delete'), no = projEl('button', '', 'Keep');
-    yes.type = 'button'; no.type = 'button';
-    const btns = projEl('div'); btns.append(yes, no);
-    const ask = projEl('div', 'proj-confirm'); ask.append(projEl('span', '', 'Delete this project?'), btns);
-    card.append(ask);
-    no.focus();
-    no.addEventListener('click', () => ask.remove());
-    yes.addEventListener('click', async () => {
-      yes.disabled = true; no.disabled = true;
-      try {
-        await deleteProject(it.id);
-      } catch (err) {
-        setStatus(`Could not delete "${name}": ${errText(err)}`);
-      }
-      renderProjectList();
-    });
-  });
-  return card;
-}
-
-async function renderProjectList(highlightId = null) {
-  const gen = ++projListGen;
-  let items;
-  try {
-    items = await listProjects();
-  } catch (err) {
-    if (gen !== projListGen) return;
-    revokeProjThumbs();
-    projListEl.textContent = '';
-    setStatus(`Could not read saved projects: ${errText(err)}`);
-    return;
-  }
-  if (gen !== projListGen) return;
-  revokeProjThumbs();
-  projListEl.textContent = '';
-  if (!items.length) {
-    const empty = projEl('div', 'proj-empty');
-    empty.append(projEl('b', '', 'No saved projects yet'),
-      projEl('span', '', "Save your current work above; it's also saved automatically and restored when you reopen the app."));
-    projListEl.append(empty);
-    return;
-  }
-  const now = Date.now();
-  for (const it of items) projListEl.append(projectCard(it, now, it.id === highlightId));
-}
-
-function closeProjects() {
-  projModal.hidden = true;
-  projListGen++;
-  revokeProjThumbs();
-  projListEl.textContent = '';
-}
-
-$('btn-projects').addEventListener('click', () => {
-  projNameIn.value = fileName || 'relief';
-  projSaveBtn.disabled = !photoRgba && !raw;
-  renderProjectList();
-  projModal.hidden = false;
-});
-$('btn-proj-close').addEventListener('click', closeProjects);
-// Esc and a click on the backdrop close the window (a press that started inside the window and ended outside does not).
-document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && !projModal.hidden) closeProjects();
-});
-let projPressOnBackdrop = false;
-projModal.addEventListener('pointerdown', (ev) => { projPressOnBackdrop = ev.target === projModal; });
-projModal.addEventListener('click', (ev) => {
-  if (ev.target === projModal && projPressOnBackdrop) closeProjects();
-});
-// Save (the button, or Enter in the name field): the new card comes first in the list, briefly highlighted.
-$('proj-save-form').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  if (!photoRgba && !raw) return;
-  const name = projNameIn.value.trim() || fileName || 'relief';
-  fileName = name;
-  const id = `p_${Date.now()}`;
-  try {
-    await saveProject(await serializeProject(id, name));
-  } catch (err) {
-    setStatus(`Could not save the project: ${errText(err)}`);
-    return;
-  }
-  renderProjectList(id);
+// Projects window (src/projects-window.js): saved projects as cards; open, rename, delete, save under a name.
+mountProjectsWindow({
+  restore: restoreProject, serialize: serializeProject, setStatus, errText,
+  getName: () => fileName, setName: (name) => { fileName = name; }, hasWork: () => !!(photoRgba || raw),
 });
 
 getProject('__autosave__').then((rec) => {

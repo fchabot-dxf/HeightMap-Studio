@@ -485,6 +485,36 @@ async function main() {
     eq(await ended(3), true, 'stream that arrived after Close is stopped');
   });
 
+  // The 4-Light window (src/ps-capture.js) hands its depth to the app (onBuild): a relief, undo cleared, the source card says so.
+  await test('6b Photometric: four files, Build -> a height map from them', async () => {
+    await ev(`__t.click('btn-ps-empty')`);
+    eq(await ev(`[__t.shown('ps-modal'), document.getElementById('btn-ps-build').disabled]`), [true, true], 'window open, Build waits for 4 shots');
+    // a dome lit from the left, right, top, bottom: each slot's File button picks its slot (the chooser itself needs a real tap)
+    for (const [i, [lx, ly]] of [[-1, 0], [1, 0], [0, -1], [0, 1]].entries()) {
+      await ev(`(async () => {
+        const c = document.createElement('canvas'); c.width = 320; c.height = 240; const g = c.getContext('2d'), img = g.createImageData(320, 240);
+        for (let y = 0; y < 240; y++) for (let x = 0; x < 320; x++) {
+          const nx = (x - 160) / 100, ny = (y - 120) / 100, r2 = nx * nx + ny * ny, nz = r2 < 1 ? Math.sqrt(1 - r2) : 1;
+          const n = r2 < 1 ? [nx, ny, nz] : [0, 0, 1], l = [${lx} * 0.7, ${ly} * 0.7, 0.71];
+          const v = Math.max(0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) * 230 + 15, p = (y * 320 + x) * 4;
+          img.data[p] = img.data[p + 1] = img.data[p + 2] = v; img.data[p + 3] = 255;
+        }
+        g.putImageData(img, 0, 0);
+        const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
+        [...document.querySelectorAll('#ps-grid button')].filter((b) => b.textContent === 'File')[${i}].click();
+        const dt = new DataTransfer(); dt.items.add(new File([blob], 'light${i}.png', { type: 'image/png' }));
+        const f = document.getElementById('ps-file-in'); f.files = dt.files; f.dispatchEvent(new Event('change'));
+      })()`);
+      await waitFor(`document.querySelectorAll('#ps-grid img[src]').length === ${i + 1}`, `shot ${i + 1} in its slot`);
+    }
+    eq(await ev(`[document.getElementById('btn-ps-build').disabled, document.getElementById('btn-ps-build').textContent]`), [false, 'Build Heightmap'], 'Build ready');
+    await ev(`__t.click('btn-ps-build')`);
+    await waitFor(`!__t.shown('ps-modal') && !document.getElementById('edit-group').hidden`, 'the height map step');
+    eq(await ev(`[document.getElementById('model-badge').textContent, document.getElementById('src-origin').textContent, document.getElementById('btn-undo').disabled]`),
+      ['Photometric · 4-Light', '4 shots · 512×384', true], 'badge, source card (shots decoded at 512 px wide), no undo yet');
+    eq(await ev(`document.getElementById('src-thumb').src === document.querySelector('#ps-grid img').src`), true, 'the source card shows the first shot');
+  });
+
   // Item 7: the loaded photo is downscaled once to 2800 px (High detail 4x of the Base model's 700 px); undo memory is capped by bytes.
   await test('7 photo downscaled on load; undo capped by bytes', async () => {
     await loadPhoto(3000, 1500, '#808080', 'big.png');
