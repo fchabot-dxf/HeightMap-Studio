@@ -713,7 +713,8 @@ export function createPanelLink(opts) {
     return { element: root, redraw: draw, remove() { controls.delete(draw); msgListeners.delete(onMsg); awayCheck.opts.delete(o); root.remove(); } };
   }
   const connectButton = (container, o = {}) => connectControl(container, { ...o, compact: true });
-  // the board, as a small outline (currentColor): a screen in a case with a cable
+  // the board, as a small outline (currentColor): a screen in a case with a cable. A drawn icon (no Lucide match),
+  // kept in the asset library: https://fchabot-assets.pages.dev/custom-icons/board.svg (change it there first, then here)
   const BOARD_ICON = '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="16" rx="2"/>'
     + '<rect x="8.5" y="5" width="7" height="8" rx="0.5"/><path d="M12 18.5v3"/></svg>';
@@ -1023,7 +1024,13 @@ export function createPanelLink(opts) {
       },
       close() { if (dev.gatt.connected) dev.gatt.disconnect(); },
     });
-    await tx.startNotifications(); // the device says hello when it sees this
+    // the device says hello when it sees this. On the same queue as the writes, after our hello: Android
+    // runs one Bluetooth operation at a time and refused the hello written alongside startNotifications
+    // ("GATT operation already in progress"), so the device got a page before any hello and closed the link,
+    // over and over (Fred's phone, B-spline, 2026-12-21). Windows queued the two, so it never showed there.
+    const subscribed = chain.then(() => tx.startNotifications());
+    chain = subscribed.catch(() => {});
+    await subscribed;
   }
 
   async function connectBluetooth() {
