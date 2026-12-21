@@ -260,6 +260,11 @@ export function createPanelLink(opts) {
   let device = null;         // the device's hello
   let rev = 0;
   const values = {};         // every value the app has set: resent after each layout
+  // a set entry is a bare value or {value, options, label, ...} (SPEC 4.4). The cache keeps each id as an
+  // object and merges field by field, so a set that carries only some fields (new options, no value) never
+  // drops the value the board shows (HeightMap's ESP5 test, 2026-12-21)
+  const asEntry = (x) => (x !== null && typeof x === 'object' && !Array.isArray(x) ? x : { value: x });
+  const mergeInto = (into, vals) => { for (const [id, o] of Object.entries(vals)) into[id] = { ...(id in into ? asEntry(into[id]) : {}), ...asEntry(o) }; };
   const iconSrc = new Map(); // icon id -> svg (tinted a4), or {thumb} (a colour thumbnail)
   const iconIdOf = new Map(); // svg -> icon id
   let onDevice = new Set();  // panel ids shown on the device now
@@ -854,10 +859,10 @@ export function createPanelLink(opts) {
         .then(() => set(vals), (e) => console.warn('espPanel: options pictures', e));
       return;
     }
-    Object.assign(values, vals);
+    mergeInto(values, vals);
     if (state !== 'linked') return;
     if (!pendingSet) { pendingSet = {}; queueMicrotask(() => { const v = pendingSet; pendingSet = null; sendNow({ t: 'set', values: v }); }); }
-    Object.assign(pendingSet, vals);
+    mergeInto(pendingSet, vals);
   }
 
   async function sendIcons(ids) {
@@ -925,6 +930,9 @@ export function createPanelLink(opts) {
       case 'shown': imageDone(m.id, m); break;
       case 'event':
         if (m.rev !== rev && m.kind !== 'up') return; // from an older layout (SPEC 4.2); an "up" always counts: a jog must stop
+        // the board shows this value already: keep it as the one to send with the next layout, so a resend never
+        // brings back an older one (the app's answer goes on top if it changes it)
+        if (m.kind === 'value' && 'value' in m && m.id in values) mergeInto(values, { [m.id]: { value: m.value } });
         onEvent(m);
         break;
       case 'page': if (m.id) save('page', m.id); break;

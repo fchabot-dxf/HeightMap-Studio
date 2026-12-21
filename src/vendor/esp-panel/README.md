@@ -1,8 +1,10 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **6e07abfe9324295a3ae9c7e6161ad32d58a0659a** (6e07abf, 2026-12-21: "Bluetooth from Android: the app's hello
-was lost"; only `espPanel.js` changed, no API change). Before it: 24c3f4a (colour picker, drawer reserve),
+folder `panel/clients/js/`) at commit **d5663a08dc6d86e6b7af90a7a7244a35ee8fe0af** (d5663a0, 2026-12-21: a value from the board is sent back only
+when the app changes it, so a drag over Bluetooth no longer jumps back (e96a30a); the value cache merges field by field,
+so a set with only new options keeps the value (d5663a0, from HeightMap's ESP5); no API change). Before it: 6e07abf
+(Bluetooth from Android: the hello was lost), 24c3f4a (colour picker, drawer reserve),
 814aa5e (drawers, hold menus, widget size),
 6ed6400 (Lucide and Noto), 9bb1add (hideWhenAway fix).
 
@@ -12,8 +14,8 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | 9ae757d450cead187622cf3cdee93bad4d47358f2ca2106e0dfa71b846d24606 |
-| panelProfile.js | 54201bbba4d0d59a5d2475004450b9d6e6565c40ac1ae3d2fa79a185cf531ab9 |
+| espPanel.js | 4957013aa6ba65edbeea175523baf1d05e2619759e72cedddbd07b58fe33ebcb |
+| panelProfile.js | df4568648c5339fec680231b4f93ecd13b687cecee94c98557adab5d56ac4adf |
 
 `tests/esp-panel.test.js` checks these hashes.
 

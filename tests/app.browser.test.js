@@ -291,11 +291,25 @@ async function main() {
       get socket() { return this.sockets.at(-1); },
       layouts() { return this.rx.filter((m) => m.t === 'layout'); },
       layout() { return this.layouts().at(-1); },
-      // the values the board holds now: every set since the last layout
-      values() { const out = {}; let seen = false; for (const m of this.rx) { if (m.t === 'layout') seen = true; if (m.t === 'set' && seen) Object.assign(out, m.values); } return out; },
+      // the values the board holds now, as the real board keeps them (SPEC 4.4): a layout starts afresh, each set merges
+      // field by field (a bare value is its {value}), and a value the user picks on the board shows there at once
+      // (its own event, kept in rx as a 'shown' note). A set with only new options keeps the value shown.
+      values() {
+        const out = {}, entry = (x) => (x !== null && typeof x === 'object' && !Array.isArray(x) ? x : { value: x });
+        const merge = (id, o) => { out[id] = { ...(out[id] ?? {}), ...entry(o) }; };
+        for (const m of this.rx) {
+          if (m.t === 'layout') for (const k of Object.keys(out)) delete out[k];
+          else if (m.t === 'set') for (const [id, o] of Object.entries(m.values)) merge(id, o);
+          else if (m.t === 'shown') merge(m.id, { value: m.value });
+        }
+        return out;
+      },
       value(id) { const v = this.values()[id]; return v !== null && typeof v === 'object' && !Array.isArray(v) ? v.value : v; },
       ids(pageId) { const out = []; const walk = (items) => { for (const it of items ?? []) { if (it.id) out.push(it.id); walk(it.items); } }; walk(this.layout()?.pages.find((p) => p.id === pageId)?.items); return out; },
-      event(id, kind, extra = {}) { this.socket.reply({ t: 'event', rev: this.layout().rev, id, kind, ...extra }); },
+      event(id, kind, extra = {}) {
+        if (kind === 'value' && 'value' in extra) this.rx.push({ t: 'shown', id, value: extra.value });
+        this.socket.reply({ t: 'event', rev: this.layout().rev, id, kind, ...extra });
+      },
     };
     window.WebSocket = class FakeBoard {
       constructor(url) { this.url = String(url); this.readyState = 0; window.__board.sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.({}); }, 0); }
@@ -1431,10 +1445,15 @@ async function main() {
     for (const id of ['in-rot-x', 'btn-rot-reset', 'in-cut', 'in-contrast', 'in-mid', 'in-sink', 'in-smooth', 'in-edge', 'in-invert', 'in-holes', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'sculpt', 'export'], placed: ['edit-pane-tune'] }, 'Tune left the screen, its tab too');
     eq(await ev(`__board.value('in-cut')`), 15, 'the board shows the cutoff');
+    const sentBefore = await ev(`__board.rx.length`);
     await ev(`__board.event('in-cut', 'value', { value: 30, final: false })`);
     await waitFor(`document.getElementById('in-cut').value === '30' && document.getElementById('val-cut').textContent === '30%'`, 'dragging from the board moves the slider');
     await ev(`__board.event('in-cut', 'value', { value: 40, final: true })`);
     await waitFor(`document.getElementById('in-cut').value === '40'`, 'released on the board');
+    await frame();
+    // a drag is not sent back: over Bluetooth late echoes landed after newer values and the slider jumped back (Pixel, 2026-12-21)
+    eq(await ev(`__board.rx.slice(${sentBefore}).filter((m) => m.t === 'set' && 'in-cut' in m.values && (typeof m.values['in-cut'] !== 'object' || 'value' in m.values['in-cut'])).length`), 0, 'no echo of the drag to the board');
+    eq(await ev(`__board.value('in-cut')`), 40, 'the board keeps what it showed');
     await ev(`__t.click('btn-undo')`); await frame();
     eq(await ev(`document.getElementById('in-cut').value`), '15', 'one undo goes back to before the drag (one step)');
     await waitFor(`__board.value('in-cut') === 15`, 'the undo shows on the board');

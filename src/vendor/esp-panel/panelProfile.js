@@ -131,6 +131,11 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
   const widgets = new Map(); // id -> profile widget (the ones in the current layout)
   let shape = '';            // which `when` conditions hold: a change means a new layout
   let lastValues = {};
+  // values the board just sent (a drag): sent back only if the app changed them (rounded, limited). Echoing
+  // every one made a drag over Bluetooth jump back: the echoes of older values landed after the newer
+  // ones (Fred's phone, HeightMap, 2026-12-21)
+  const boardSaid = new Map();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   // the profile's items -> SPEC 5 items for the device, dropping what `when` excludes
   // items may be a list or a function giving the current list (a tool bar the user can change)
@@ -257,7 +262,7 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
       const item = ev.kind === 'menu' && it.menu ? findItem(it.menu, ev.item) : null;  // a menu item with its own action (0.42)
       if (item?.action) adapter.run(item.action, ev);
       else if (it.action) adapter.run(it.action, ev);
-      else if (it.bind !== undefined && ev.kind === 'value') adapter.set?.(it.bind, ev.value, ev);
+      else if (it.bind !== undefined && ev.kind === 'value') { boardSaid.set(ev.id, ev.value); adapter.set?.(it.bind, ev.value, ev); }
       else if (it.bind !== undefined && ev.kind === 'edit' && (it.type === 'input' || it.type === 'number')) {
         // the board cannot type: ask on the app's own screen (options.askText replaces the browser's prompt)
         const label = typeof it.label === 'function' ? it.label(get) : it.label ?? it.id;
@@ -305,7 +310,16 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
     } else fronts();
     const now = valuesNow();
     const diff = {};
-    for (const [id, o] of Object.entries(now)) if (JSON.stringify(o) !== JSON.stringify(lastValues[id])) diff[id] = o;
+    for (const [id, o] of Object.entries(now)) {
+      if (same(o, lastValues[id])) continue;
+      if (boardSaid.has(id) && 'value' in o && same(o.value, boardSaid.get(id))) {  // the board has it already
+        const { value, ...rest } = o, { value: was, ...restWas } = lastValues[id] ?? {};
+        if (!same(rest, restWas)) diff[id] = rest;  // only what else changed (a live min, max, label)
+        continue;
+      }
+      diff[id] = o;
+    }
+    boardSaid.clear();
     lastValues = now;
     if (Object.keys(diff).length) link.set(diff);
   }
