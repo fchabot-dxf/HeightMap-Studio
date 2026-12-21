@@ -1396,6 +1396,9 @@ async function main() {
     await frame();
   };
   const pages = () => ev(`__board.layout().pages.map((p) => p.id)`);
+  const drawers = () => ev(`(__board.layout().drawers ?? []).map((d) => d.id)`);
+  const drawerIds = (id) => ev(`(() => { const out = []; const walk = (items) => { for (const it of items ?? []) { if (it.id) out.push(it.id); walk(it.items); } };
+    walk((__board.layout().drawers ?? []).find((d) => d.id === ${JSON.stringify(id)})?.items); return out; })()`);
   const onScreen = () => ev(`(() => { const a = document.querySelector('aside'); return {
     aside: getComputedStyle(a).display !== 'none', full: document.querySelector('main').classList.contains('esp-full'),
     tabs: [...document.querySelectorAll('#edit-tabs button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.dataset.pane),
@@ -1450,7 +1453,8 @@ async function main() {
     await ev(`__t.click('btn-esp-close')`);
     await ev(`__t.click('btn-esp-all-board')`);
     await waitFor(`document.querySelector('main').classList.contains('esp-full')`, 'whole window');
-    eq(await pages(), ['size', 'tune', 'brush', 'export', 'view'], 'the pages of the Heightmap step');
+    eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages of the Heightmap step');
+    eq(await drawers(), ['drawer.view'], 'View is a drawer on every page (other pages are there)');
     eq((await onScreen()).aside, false, 'no side panel');
     eq(await ev(`Math.round(document.getElementById('stage').getBoundingClientRect().width) === innerWidth`), true, 'the preview is as wide as the window');
     eq(await ev(`__board.layouts().every((m) => m.bytes < 15360)`), true, 'each layout fits the board over Wi-Fi too (15360 bytes)');
@@ -1459,7 +1463,8 @@ async function main() {
     await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Sculpt Depth', 'the brush page names the step');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
-    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush","view"]'`, 'the pages of the Photo step');
+    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
+    eq(await drawers(), ['drawer.view'], 'the View drawer in the Photo step too');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Photo Brush', 'the brush page follows the step');
     eq((await onScreen()).full, true, 'still the whole window');
     await ev(`__esp.link.disconnect()`);
@@ -1472,7 +1477,7 @@ async function main() {
     await linkBoard();
     await ev(`__t.click('btn-esp-close')`);
     await ev(`__t.click('btn-esp-all-board')`);
-    await waitFor(`__board.layout().pages.length === 5`, 'all pages');
+    await waitFor(`__board.layout().pages.length === 4`, 'all pages');
     await ev(`document.getElementById('in-unit').value = 'in'; document.getElementById('in-unit').dispatchEvent(new Event('change'))`);
     await waitFor(`__board.values()['in-width']?.unit === 'in'`, 'the width follows the unit, with no new layout');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
@@ -1494,7 +1499,7 @@ async function main() {
     await toHeightmap();
     await ev(`__esp.link.setPlacement('view', 'device')`);
     await linkBoard();
-    eq(await pages(), ['view'], 'View is on the board');
+    eq([await pages(), await drawers()], [['view'], []], 'View alone on the board: its own page, no drawer');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
     eq(await ev(`[__board.value('view.step'), __board.value('view.mode')]`), ['preview', '2d'], 'the board shows the step and the view');
     eq(await ev(`__board.values()['view.mode'].options.map((o) => [o.id, o.enabled !== false])`), [['2d', true], ['3d', true], ['split', false]], 'Split greyed where the screen has no Split (narrow window)');
@@ -1509,6 +1514,26 @@ async function main() {
     await waitFor(`__board.value('light.az') === 180 && __board.value('light.el') === 12`, 'Low light on the screen shows on the board');
     await ev(`__board.event('view.step', 'value', { value: 'crop', final: true })`);
     await waitFor(`__t.shown('crop-group') && __board.value('view.step') === 'crop'`, 'back to the Photo step from the board');
+  });
+
+  await test('ESP6 View drawer: with another page on the board, View slides out from every page; alone again, a page', async () => {
+    await toHeightmap();
+    await ev(`__esp.link.setPlacement('view', 'device'); __esp.link.setPlacement('tune', 'device')`);
+    await linkBoard();
+    eq([await pages(), await drawers()], [['tune'], ['drawer.view']], 'Tune a page, View its drawer');
+    const d = await ev(`(({ edge, at, icon, label }) => ({ edge, at, icon: typeof icon, label }))(__board.layout().drawers[0])`);
+    eq(d, { edge: 'right', at: 1, icon: 'string', label: 'View' }, 'the tab: bottom of the right edge (where content scrolls out from under it), the eye icon');
+    eq(await drawerIds('drawer.view'), ['view.step', 'view.mode'], 'the step and the view in the drawer (no light in 2D, no undo: the page has it)');
+    await ev(`__board.event('view.mode', 'value', { value: '3d', final: true })`);
+    await waitFor(`__t.shown('view-3d')`, '3D from the drawer');
+    await waitFor(`__board.layout().drawers?.[0]?.items.some((it) => it.title === '3D light')`, 'the light joins the drawer');
+    await ev(`__board.event('light.az', 'value', { value: 90, final: true })`);
+    await waitFor(`document.getElementById('light-disc').dataset.az === '90.0'`, 'the drawer turns the light');
+    await ev(`__esp.link.setPlacement('tune', 'screen')`);
+    await waitFor(`!(__board.layout().drawers ?? []).length && __board.layout().pages.map((p) => p.id).join() === 'view'`, 'View alone again: a page, no drawer');
+    await ev(`__esp.link.setPlacement('view', 'screen'); __esp.link.setPlacement('size', 'device')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'size'`, 'Size on the board');
+    eq(await drawers(), [], 'View on the screen: no drawer (nothing goes to the board unless its switch says so)');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

@@ -41,7 +41,14 @@ const NAMED = {
   // the 3D light: direction 0..360 (the app keeps -180..180) and height above the horizon, from the light disc
   'light.az': () => Math.round(((Number($('light-disc').dataset.az) || 0) + 360) % 360),
   'light.el': () => Math.round(Number($('light-disc').dataset.el) || 0),
+  // the View controls are a drawer on every board page while another page is on the board with them (see PROFILE)
+  'view.asDrawer': () => onBoard('view') && stageIs(VIEW_WHEN) && PROFILE.panels.some((p) => p.id !== 'view' && onBoard(p.id) && stageIs(p.when)),
 };
+// Which pages the board shows: the user's Board | Screen switch (the link's placement) and the page's `when`, which
+// here is always about the step ({ bind: 'stage', eq } or { in }; tests/esp-panel.test.js checks that).
+let boardLink = null; // set when the board is mounted
+const onBoard = (id) => boardLink?.placement(id) === 'device';
+const stageIs = (c) => !c || ('eq' in c ? get(c.bind) === c.eq : c.in.includes(get(c.bind)));
 export const NAMED_KEYS = Object.keys(NAMED); // state keys that name no page element (tests)
 const NAMED_SET = {
   'light.az': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
@@ -110,6 +117,19 @@ const undoRow = (page) => ({ type: 'row', items: [
 
 const MODEL_WORDS = { auto: 'AI Auto', small: 'AI Small (fast)', base: 'AI Base', large: 'AI Large (detail)', texture: 'Texture relief', photometric: 'Photometric (4 lights)' };
 const BRUSHES = ['off', 'paint', 'burn', 'blur', 'erase', 'magic', 'restore'];
+
+// The View controls: the step, 2D / 3D / Split, the 3D light. A page when alone on the board, else a drawer.
+const VIEW_WHEN = { bind: 'stage', in: ['crop', 'preview'] };
+const VIEW_ITEMS = [
+  { type: 'select', id: 'view.step', label: 'Step', bind: 'group:stage-tabs', options: groupOptions('stage-tabs') },
+  { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }),
+    when: { bind: 'stage', eq: 'preview' } },
+  { type: 'section', title: '3D light', when: 'show:light-disc', items: [
+    { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: '°', wrap: true },
+    { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: '°' },
+    { type: 'row', items: [button('btn-light-low', 'Low light'), button('btn-light-reset', 'Reset')] },
+  ] },
+];
 
 export const PROFILE = {
   app: { id: 'heightmap-studio', name: 'HeightMap Studio', version: '2026.12' },
@@ -220,20 +240,17 @@ export const PROFILE = {
     {
       // What stays on the screen besides the preview (the steps, the view switch, the 3D light), so with every page on
       // the board the phone can be nothing but the preview. No screen element: these controls are small and stay there.
-      id: 'view', title: 'View', when: { bind: 'stage', in: ['crop', 'preview'] },
-      items: [
-        { type: 'select', id: 'view.step', label: 'Step', bind: 'group:stage-tabs', options: groupOptions('stage-tabs') },
-        { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }),
-          when: { bind: 'stage', eq: 'preview' } },
-        { type: 'section', title: '3D light', when: 'show:light-disc', items: [
-          { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: '°', wrap: true },
-          { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: '°' },
-          { type: 'row', items: [button('btn-light-low', 'Low light'), button('btn-light-reset', 'Reset')] },
-        ] },
-        undoRow('view'),
-      ],
+      // Its switch puts them on the board; with another page there too they are a drawer on every page (one tap from
+      // any setting), alone they are this page.
+      id: 'view', title: 'View', when: { all: [VIEW_WHEN, { not: 'view.asDrawer' }] },
+      items: [...VIEW_ITEMS, undoRow('view')],
     },
   ],
+  // The tab lies over the page: seen on the real board, at the middle of the right edge it covered Size's Base + and
+  // on the top edge Size's mm / in; at the bottom of the right edge it covers only what scrolls out from under it.
+  drawers: [{
+    id: 'drawer.view', edge: 'right', at: 1, size: 0.85, icon: 'view-drawer', label: 'View', when: 'view.asDrawer', items: VIEW_ITEMS,
+  }],
 };
 
 // ---------- the screen side: tabs and the side panel follow what is on the board ----------
@@ -290,7 +307,7 @@ export function mountEspPanel() {
     onLayoutChange(next) { onDevice = new Set(next); syncScreen(); },
   };
   const open = () => { modal.hidden = false; };
-  const link = mountPanelProfile(PROFILE, adapter, {
+  const link = boardLink = mountPanelProfile(PROFILE, adapter, {
     storage: localStorage,
     onStatus(s) {
       // the first link ever, with nothing placed yet: show where the Board | Screen switches are

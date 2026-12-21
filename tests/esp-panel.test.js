@@ -30,6 +30,12 @@ for (const p of PROFILE.panels) {
   if (p.element) ok(pageIds.has(p.element.slice(1)), `page ${p.id}: its screen element ${p.element} exists`);
   walk(p.items, p.id);
 }
+const pageItems = items.length;
+for (const d of PROFILE.drawers ?? []) walk(d.items, d.id); // drawers: their controls are checked like a page's
+// esp-panel.js works out which pages the board shows from a page's `when` (stageIs): only the step forms
+const stageForm = (c) => c && c.bind === 'stage' && Object.keys(c).length === 2 && (typeof c.eq === 'string' || Array.isArray(c.in));
+const odd = PROFILE.panels.filter((p) => p.id !== 'view' && !stageForm(p.when)).map((p) => p.id);
+ok(odd.length === 0, `every page's when is { bind: 'stage', eq | in }${odd.length ? `; not: ${odd}` : ''}`);
 const refs = new Set();
 const condRefs = (c) => (typeof c === 'string' ? [c] : c && typeof c === 'object' ? [c.bind, ...(c.all ?? []), ...(c.any ?? []), c.not].flatMap(condRefs) : []);
 for (const it of items) {
@@ -42,7 +48,8 @@ const missing = [...refs].filter((r) => !refOk(r));
 ok(missing.length === 0, `all ${refs.size} controls the profile names are in index.html${missing.length ? `: missing ${missing}` : ''}`);
 
 // 3. Widget ids are unique across the board (SPEC 5.1: unique in a layout; every page can be on the board at once).
-const ids = items.filter((it) => it.id).map((it) => it.id);
+// on one board screen: the pages' ids (a drawer holds the View page's controls instead of that page, never with it)
+const ids = items.slice(0, pageItems).filter((it) => it.id).map((it) => it.id);
 const dup = ids.filter((id, i) => ids.indexOf(id) !== i);
 ok(dup.length === 0, `${ids.length} widget ids, none twice${dup.length ? `: ${dup}` : ''}`);
 
@@ -67,6 +74,7 @@ const used = new Map([
   ...[...html.matchAll(/data-icon="([^"]+)"/g)].map((m) => [m[1], 'index.html']),
   ...srcFiles.flatMap((f) => [...readFileSync(path.join(ROOT, 'src', f), 'utf8').matchAll(/\bicon\('([^']+)'/g)].map((m) => [m[1], f])),
   ...items.filter((it) => it.icon).map((it) => [it.icon, `board ${it.page}`]),
+  ...(PROFILE.drawers ?? []).filter((d) => d.icon).map((d) => [d.icon, `board drawer ${d.id}`]),
 ]);
 const unknown = [...used].filter(([r]) => !ICONS[r]).map(([r, at]) => `${r} (${at})`);
 ok(unknown.length === 0, `${used.size} icon roles used (page, src/*.js, board), all in the ICONS table${unknown.length ? `; unknown: ${unknown}` : ''}`);
