@@ -358,6 +358,8 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
     get skinOverride() { return link.skinOverride; },
     setSkinOverride: link.setSkinOverride,   // the user's own skin changes for this app, kept across sessions
     image: link.image,                       // image(id, canvas, opts): show the app's canvas / render on the board
+    drawer: link.drawer,                     // drawer(id, open = true): slide a drawer out / in from the app (0.41; on the profile from 0.48)
+    motion: link.motion,                     // motion(rate, cb): tilt readings {x, y, z, roll, pitch}; motion(0) stops (0.39; on the profile from 0.48)
     imageSize: link.imageSize,               // [w, h] of that box on the board, to render to fit
     get state() { return link.state; },
     get device() { return link.device; },
