@@ -246,10 +246,11 @@ export const PROFILE = {
       items: [...VIEW_ITEMS, undoRow('view')],
     },
   ],
-  // The tab lies over the page: seen on the real board, at the middle of the right edge it covered Size's Base + and
-  // on the top edge Size's mm / in; at the bottom of the right edge it covers only what scrolls out from under it.
+  // The tab: on the bottom edge, at the right, keeping its strip free (reserve, Palette 0.48: room after the last
+  // control, so nothing stays under it). Without reserve the real board showed it over controls: mid right edge over
+  // Size's Base +, top edge over Size's mm / in. A reserved side tab would narrow every page by up to 40 px.
   drawers: [{
-    id: 'drawer.view', edge: 'right', at: 1, size: 0.85, icon: 'view-drawer', label: 'View', when: 'view.asDrawer', items: VIEW_ITEMS,
+    id: 'drawer.view', edge: 'bottom', at: 1, size: 0.85, reserve: true, icon: 'view-drawer', label: 'View', when: 'view.asDrawer', items: VIEW_ITEMS,
   }],
 };
 

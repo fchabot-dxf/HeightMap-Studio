@@ -1521,8 +1521,8 @@ async function main() {
     await ev(`__esp.link.setPlacement('view', 'device'); __esp.link.setPlacement('tune', 'device')`);
     await linkBoard();
     eq([await pages(), await drawers()], [['tune'], ['drawer.view']], 'Tune a page, View its drawer');
-    const d = await ev(`(({ edge, at, icon, label }) => ({ edge, at, icon: typeof icon, label }))(__board.layout().drawers[0])`);
-    eq(d, { edge: 'right', at: 1, icon: 'string', label: 'View' }, 'the tab: bottom of the right edge (where content scrolls out from under it), the eye icon');
+    const d = await ev(`(({ edge, at, reserve, icon, label }) => ({ edge, at, reserve, icon: typeof icon, label }))(__board.layout().drawers[0])`);
+    eq(d, { edge: 'bottom', at: 1, reserve: true, icon: 'string', label: 'View' }, 'the tab: bottom edge at the right, its strip kept free, the eye icon and View');
     eq(await drawerIds('drawer.view'), ['view.step', 'view.mode'], 'the step and the view in the drawer (no light in 2D, no undo: the page has it)');
     await ev(`__board.event('view.mode', 'value', { value: '3d', final: true })`);
     await waitFor(`__t.shown('view-3d')`, '3D from the drawer');
