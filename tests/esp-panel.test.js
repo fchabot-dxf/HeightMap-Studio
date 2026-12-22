@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROFILE, text, NAMED_KEYS } from '../src/esp-panel.js';
+import { PROFILE, text, NAMED_KEYS, APP_ACTIONS, meshKey } from '../src/esp-panel.js';
 import { ICONS, iconFile } from '../src/icons.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,15 +32,23 @@ for (const p of PROFILE.panels) {
 }
 const pageItems = items.length;
 for (const d of PROFILE.drawers ?? []) walk(d.items, d.id); // drawers: their controls are checked like a page's
-// esp-panel.js works out which pages the board shows from a page's `when` (stageIs): only the step forms
+// esp-panel.js works out which pages the board shows from a page's `step` (stageIs): only the step forms. A settings
+// page steps aside while the board shows the relief (its when: { all: [step, { not: 'board.3d' }] }); the 3D page has no step.
 const stageForm = (c) => c && c.bind === 'stage' && Object.keys(c).length === 2 && (typeof c.eq === 'string' || Array.isArray(c.in));
-const odd = PROFILE.panels.filter((p) => p.id !== 'view' && !stageForm(p.when)).map((p) => p.id);
-ok(odd.length === 0, `every page's when is { bind: 'stage', eq | in }${odd.length ? `; not: ${odd}` : ''}`);
+const odd = PROFILE.panels.filter((p) => p.id !== '3d' && !stageForm(p.step)).map((p) => p.id);
+ok(odd.length === 0, `every settings page's step is { bind: 'stage', eq | in }${odd.length ? `; not: ${odd}` : ''}`);
+const not3d = (c) => JSON.stringify(c?.all ?? []).includes('{"not":"board.3d"}');
+const stays = PROFILE.panels.filter((p) => p.id !== '3d' && !not3d(p.when)).map((p) => p.id);
+ok(stays.length === 0, `every settings page steps aside for the 3D relief${stays.length ? `; not: ${stays}` : ''}`);
+const page3d = PROFILE.panels.find((p) => p.id === '3d');
+ok(page3d?.when === 'board.3d' && page3d.items.some((it) => it.type === 'model' && it.id === 'relief'), 'the 3D page: the relief model, while board.3d');
+const pwr = PROFILE.panels.filter((p) => p.id !== 'photo' && !p.items.some((it) => it.type === 'key' && it.key === 2 && it.action === 'board.flip')).map((p) => p.id);
+ok(pwr.length === 0, `PWR (key 2) flips on every page of the Heightmap step${pwr.length ? `; not on: ${pwr}` : ''}`);
 const refs = new Set();
 const condRefs = (c) => (typeof c === 'string' ? [c] : c && typeof c === 'object' ? [c.bind, ...(c.all ?? []), ...(c.any ?? []), c.not].flatMap(condRefs) : []);
 for (const it of items) {
   for (const k of [it.bind, it.action, ...condRefs(it.when), ...condRefs(it.enabled), ...condRefs(it.lit)]) {
-    if (typeof k !== 'string' || NAMED_KEYS.includes(k)) continue;
+    if (typeof k !== 'string' || NAMED_KEYS.includes(k) || APP_ACTIONS.includes(k)) continue;
     refs.add(k.includes(':') ? k.slice(k.indexOf(':') + 1) : k);
   }
 }
@@ -56,6 +64,15 @@ ok(dup.length === 0, `${ids.length} widget ids, none twice${dup.length ? `: ${du
 // 4. Page texts go to the board as one line, their own characters kept (the board maps signs itself since 0.37).
 ok(text('  2× = 5 AI runs\n   · 45°  ') === '2× = 5 AI runs · 45°', 'text() keeps the page\'s words, on one line');
 ok(text('a\u2009b\u00a0c') === 'a b c', 'text() turns other spaces into plain ones');
+
+// 4b. The relief's content key (the board keeps a piece under it, Palette 0.65): the same mesh, the same key; any
+// change, another key; at most 64 characters (the client cuts longer ones, and two pieces could then share one).
+{
+  const a = new Float32Array(9 * 1000).map((_, i) => Math.sin(i) * 50);
+  const b = a.slice(); b[4321] += 0.001;
+  const k = meshKey(a);
+  ok(k === meshKey(a.slice()) && k !== meshKey(b) && k !== meshKey(a.subarray(0, 8991)) && k.length <= 64, `meshKey: content key ${k}`);
+}
 
 // 5. Icons (src/icons.js): every role used has a file, every file is a copied Lucide SVG with its licence comment.
 const roles = Object.keys(ICONS);

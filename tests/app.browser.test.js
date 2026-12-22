@@ -142,12 +142,13 @@ async function main() {
   // Scripted stand-in for the AI worker: records what the app posts, lets the test send replies.
   await S('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.__fake = { workers: [], posted: [] };
-    // The STL mesh worker (Simplify mesh) is the real one: it runs no model.
+    // The STL mesh worker (Simplify mesh) and the ESP client's mesh cutter (a blob: worker that cuts the board's 3D
+    // levels) are the real ones: they run no model.
     const RealWorker = window.Worker;
     window.__meshWorkers = [];
     window.Worker = class FakeWorker extends EventTarget {
       constructor(url, opts) {
-        if (/mesh-worker[.]js/.test(String(url))) { const w = new RealWorker(url, opts); window.__meshWorkers.push(w); return w; }
+        if (/mesh-worker[.]js/.test(String(url)) || String(url).startsWith('blob:')) { const w = new RealWorker(url, opts); window.__meshWorkers.push(w); return w; }
         super(); this.url = String(url); this.terminated = false; window.__fake.workers.push(this);
       }
       postMessage(m) {
@@ -288,7 +289,9 @@ async function main() {
     const realFetch = window.fetch.bind(window);
     window.fetch = (url, ...a) => (/esp32-lab[.]local|projects-dansemur/.test(String(url?.url ?? url)) ? Promise.reject(new TypeError('blocked in tests')) : realFetch(url, ...a));
     window.__board = {
-      sockets: [], rx: [],
+      sockets: [], rx: [], meshHead: {},
+      // a 3D piece's levels (SPEC 4.9): the first part of each, with its head (nv, nt, key); the bytes are not kept
+      meshes() { return this.rx.filter((m) => m.t === 'mesh' && m.nv !== undefined); },
       get socket() { return this.sockets.at(-1); },
       layouts() { return this.rx.filter((m) => m.t === 'layout'); },
       layout() { return this.layouts().at(-1); },
@@ -319,6 +322,12 @@ async function main() {
         for (const line of text.split('\\n')) {
           if (!line.trim()) continue;
           const m = JSON.parse(line); m.bytes = line.length; window.__board.rx.push(m);
+          if (m.t === 'mesh' && m.data !== undefined) {  // a level's part: answer the last one, as the board does
+            if (m.nv !== undefined) window.__board.meshHead[m.id] = m;
+            m.data = m.data.length;
+            const h = window.__board.meshHead[m.id];
+            if (!m.more) this.reply({ t: 'meshed', id: m.id, level: m.level, nv: h.nv, nt: h.nt });
+          }
           if (m.t === 'hello') this.reply({ t: 'hello', v: 1, role: 'device', device: { name: 'Fake board', kind: 'esp32', board: 'test', fw: 'test' },
             screen: { w: 240, h: 320, shape: 'rect', touch: true }, inputs: ['touch'], icon: { size: 32, format: 'a4' }, max: 15360 });
         }
@@ -1425,7 +1434,7 @@ async function main() {
     eq(await pages(), [], 'nothing on the board until a switch is flipped');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting still on screen');
     eq(await ev(`__t.shown('esp-modal')`), true, 'the first link opens the board window (where the switches are)');
-    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['brush', 'export', 'photo', 'size', 'tune', 'view'], 'one switch per page');
+    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['3d', 'brush', 'export', 'photo', 'size', 'tune', 'view'], 'one switch per page (3D: the relief instead of the settings)');
     await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes it');
     eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
@@ -1554,6 +1563,43 @@ async function main() {
     await ev(`__esp.link.setPlacement('view', 'screen'); __esp.link.setPlacement('size', 'device')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'size'`, 'Size on the board');
     eq(await drawers(), [], 'View on the screen: no drawer (nothing goes to the board unless its switch says so)');
+  });
+
+  await test('ESP7 3D on the board: PWR flips between the relief and the settings; the relief goes once still, never twice', async () => {
+    await toHeightmap();
+    await ev(`__esp.link.setPlacement('tune', 'device')`);
+    await linkBoard();
+    eq(await pages(), ['tune'], 'Tune on the board');
+    eq(await ev(`__board.layout().pages[0].items.filter((it) => it.type === 'key').map(({ id, key }) => [id, key])`), [['tune.pwr', 2]], 'PWR (key 2) on the page');
+    eq(await ev(`__board.meshes().length`), 0, 'no relief sent while the board shows settings');
+    await ev(`__board.event('tune.pwr', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'PWR: the relief alone on the board');
+    eq(await ev(`(({ type, id, fill, yaw, pitch, zoom }) => ({ type, id, fill, yaw, pitch, zoom }))(__board.layout().pages[0].items[0])`),
+      { type: 'model', id: 'relief', fill: true, yaw: -17, pitch: 12, zoom: 1 }, 'the model widget, standing in a three-quarter turn');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting back on the screen');
+    await waitFor(`__board.meshes().length > 0`, 'the relief goes to the board');
+    const first = await ev(`(({ id, key, nt }) => ({ id, key, nt }))(__board.meshes()[0])`);
+    if (first.id !== 'relief' || !/^hm-/.test(first.key) || !(first.nt > 0)) throw new Error(`relief mesh head: ${JSON.stringify(first)}`);
+    const keys = () => ev(`[...new Set(__board.meshes().map((m) => m.key))]`);
+    await ev(`__t.setSlider('in-brush', 30)`);
+    await new Promise((r) => setTimeout(r, 1200));
+    eq((await keys()).length, 1, 'a change that leaves the relief as it is sends nothing');
+    await ev(`__t.setSlider('in-contrast', 180)`);
+    await waitFor(`new Set(__board.meshes().map((m) => m.key)).size === 2`, 'a new relief once the slider is still');
+    await ev(`__board.event('3d.pwr', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR again: the settings back on the board');
+    eq((await onScreen()).placed, ['edit-pane-tune'], 'Tune left the screen again');
+    // with no settings on the board, PWR keeps the relief (else the board would be left empty, and no PWR to come back)
+    await ev(`__board.event('tune.pwr', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'the relief');
+    await ev(`__esp.link.setPlacement('tune', 'screen')`);
+    await frame();
+    await ev(`__board.event('3d.pwr', 'press')`);
+    await new Promise((r) => setTimeout(r, 300));
+    eq(await pages(), ['3d'], 'PWR with nothing else on the board: the relief stays');
+    await ev(`__esp.link.setPlacement('brush', 'device')`);
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
+    await waitFor(`__t.shown('crop-group') && __board.layout().pages.map((p) => p.id).join() === 'brush'`, 'Photo step: no relief yet, the board keeps its settings');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

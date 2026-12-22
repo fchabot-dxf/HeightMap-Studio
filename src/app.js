@@ -646,6 +646,7 @@ function renderAll() {
       render3dPreview().catch((err) => setStatus(`3D preview failed: ${errText(err)}`));
     }
   }
+  window.__esp?.reliefChanged(); // the ESP board's 3D page: sent once the relief is still, only while the board shows it
 }
 
 for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
@@ -1462,4 +1463,6 @@ getProject('__autosave__').then((rec) => {
 
 // The ESP Panel touch board (src/esp-panel.js): loaded on its own, after the app, so the app never waits for it or fails
 // with it. window.__esp is its handle (link, open, close), for tests and the console.
-import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel(); }).catch((err) => console.warn('ESP board: not loaded', err));
+// Its 3D page gets the 3D view's own mesh (the same options and grid), at the Heightmap step only.
+const boardRelief = () => (raw && stageMode === 'preview' ? heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)).tris : null);
+import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel({ reliefMesh: boardRelief }); }).catch((err) => console.warn('ESP board: not loaded', err));

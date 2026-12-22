@@ -9,6 +9,13 @@
 // board window, opened from the header button once linked). A page on the board leaves the screen: its side tab goes,
 // and when none of the current step's settings are left on screen the preview takes the whole window. Disconnecting
 // brings them all back.
+//
+// The 3D relief (Palette 0.59 `model`: the board draws the piece and turns it under a finger) is the '3d' page. Its
+// Board | Screen switch IS the flip: on, at the Heightmap step the board shows the relief alone and every setting comes
+// back to the screen; off, the board shows the pages placed there. PWR on the board (key 2, Palette 0.87) flips it
+// (Fred, 2026-12-22: "un button press pour basculer les deux ecrans"; B-spline swaps the same way). At the Photo step
+// there is no relief: the board keeps its controls. The mesh is the 3D view's own (app.js reliefMesh), sent after a
+// quiet moment and keyed by its content, so a kept piece shows at once and an unchanged one is never sent again.
 import { mountPanelProfile } from './vendor/esp-panel/panelProfile.js';
 import { icon } from './icons.js';
 
@@ -41,15 +48,20 @@ const NAMED = {
   // the 3D light: direction 0..360 (the app keeps -180..180) and height above the horizon, from the light disc
   'light.az': () => Math.round(((Number($('light-disc').dataset.az) || 0) + 360) % 360),
   'light.el': () => Math.round(Number($('light-disc').dataset.el) || 0),
+  // the board shows the 3D relief instead of its controls (the '3d' page placed there, at the Heightmap step)
+  'board.3d': () => onBoard(PAGE_3D) && stage() === 'preview',
   // the View controls are a drawer on every board page while another page is on the board with them (see PROFILE)
-  'view.asDrawer': () => onBoard('view') && stageIs(VIEW_WHEN) && PROFILE.panels.some((p) => p.id !== 'view' && onBoard(p.id) && stageIs(p.when)),
+  'view.asDrawer': () => !NAMED['board.3d']() && onBoard('view') && stageIs(VIEW_WHEN) && controlsOnBoard('view'),
 };
 // Which pages the board shows: the user's Board | Screen switch (the link's placement) and the page's `when`, which
 // here is always about the step ({ bind: 'stage', eq } or { in }; tests/esp-panel.test.js checks that).
 let boardLink = null; // set when the board is mounted
 const onBoard = (id) => boardLink?.placement(id) === 'device';
 const stageIs = (c) => !c || ('eq' in c ? get(c.bind) === c.eq : c.in.includes(get(c.bind)));
+// a settings page (other than `but`) is on the board for this step; `step` is each page's own step condition
+const controlsOnBoard = (but) => PROFILE.panels.some((p) => p.step && p.id !== but && onBoard(p.id) && stageIs(p.step));
 export const NAMED_KEYS = Object.keys(NAMED); // state keys that name no page element (tests)
+export const APP_ACTIONS = ['board.flip']; // actions that name no page element (tests): PWR's flip
 const NAMED_SET = {
   'light.az': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
   'light.el': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { el: Number(v) } })),
@@ -93,8 +105,20 @@ function set(key, v, ev) {
   if (kind === 'group') { const b = groupButtons(ref).find((x) => choiceOf(x) === v); if (b && !b.disabled && b.getAttribute('aria-pressed') !== 'true') b.click(); return; }
   if (kind === 'v' || kind === 'sv') drive(el(ref), v, ev?.final);
 }
+// PWR: the relief or the controls on the board. Back to the controls only when some are placed there for this step:
+// else the board would be left with nothing, and no PWR to come back.
+function flip3d() {
+  const to3d = !onBoard(PAGE_3D);
+  if (!to3d && !controlsOnBoard()) return;
+  boardLink.setPlacement(PAGE_3D, to3d ? 'device' : 'screen');
+}
 // A board tap = a click on the app's own button.
-const run = (ref, ev) => { if (ev?.kind !== 'tap') return; const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };
+const run = (ref, ev) => {
+  if (ref === FLIP) { if (ev?.kind === 'press') flip3d(); return; }
+  if (ev?.kind !== 'tap') return;
+  const e = el(ref);
+  if (e && !e.disabled && !e.hidden) e.click();
+};
 
 // ---------- the profile (data) ----------
 const stepOf = (ref) => { const s = Number(el(ref)?.step); return Number.isFinite(s) && s > 0 ? s : 1; };
@@ -114,6 +138,14 @@ const undoRow = (page) => ({ type: 'row', items: [
   { type: 'button', id: `${page}.undo`, label: 'Undo', icon: 'undo', action: 'btn-undo', enabled: 'en:btn-undo' },
   { type: 'button', id: `${page}.redo`, label: 'Redo', icon: 'redo', action: 'btn-redo', enabled: 'en:btn-redo' },
 ] });
+
+// The 3D page, and PWR (key 2) on every page of the Heightmap step: one press flips the board (flip3d).
+const PAGE_3D = '3d', RELIEF = 'relief', [FLIP] = APP_ACTIONS;
+const pwrKey = (page) => ({ type: 'key', id: `${page}.pwr`, key: 2, action: FLIP, when: { bind: 'stage', eq: 'preview' } });
+// The relief's first view on the board: standing, a slight three-quarter turn (B-spline's start pose).
+const START_POSE = { yaw: -17, pitch: 12, zoom: 1 };
+// A settings page: `step` is when its step shows it; it steps aside while the board shows the relief.
+const settings = (p) => ({ ...p, step: p.when, when: { all: [p.when, { not: 'board.3d' }] } });
 
 const MODEL_WORDS = { auto: 'AI Auto', small: 'AI Small (fast)', base: 'AI Base', large: 'AI Large (detail)', texture: 'Texture relief', photometric: 'Photometric (4 lights)' };
 const BRUSHES = ['off', 'paint', 'burn', 'blur', 'erase', 'magic', 'restore'];
@@ -143,7 +175,7 @@ export const PROFILE = {
     buttons: 'filled', active: 'fill', tabs: 'pill',
   },
   panels: [
-    {
+    settings({
       id: 'photo', title: 'Photo', element: '#crop-pane-prep', when: { bind: 'stage', eq: 'crop' },
       items: [
         { type: 'row', items: [button('btn-analyze', 'Analyze', { tone: 'warn', icon: 'analyze' }), button('btn-rmbg', 'Remove BG'), button('btn-upscale', 'Upscale 2x')] },
@@ -155,8 +187,8 @@ export const PROFILE = {
         slider('in-pcont', 'Contrast', '%'),
         { type: 'row', items: [button('btn-reset-crop', 'Reset crop'), button('btn-ps-open', 'Photometric 4-shot')] },
       ],
-    },
-    {
+    }),
+    settings({
       id: 'size', title: 'Size', element: '#edit-pane-size', when: { bind: 'stage', eq: 'preview' },
       items: [
         note('stale-note'),
@@ -170,9 +202,10 @@ export const PROFILE = {
         slider('in-res', 'Resolution', 'px/mm'),
         { type: 'readout', id: 'grid', label: 'Grid', bind: 'grid', inline: true },
         undoRow('size'),
+        pwrKey('size'),
       ],
-    },
-    {
+    }),
+    settings({
       id: 'tune', title: 'Tune', element: '#edit-pane-tune', when: { bind: 'stage', eq: 'preview' },
       items: [
         { type: 'section', title: 'Rotate', items: [
@@ -197,9 +230,10 @@ export const PROFILE = {
           note('holes-hint'),
         ] },
         undoRow('tune'),
+        pwrKey('tune'),
       ],
-    },
-    {
+    }),
+    settings({
       id: 'brush', title: 'Brush', element: '#brush-group', when: { bind: 'stage', in: ['crop', 'preview'] },
       header: (g) => g('txt:brush-title'),
       items: [
@@ -215,9 +249,10 @@ export const PROFILE = {
         slider('in-op', 'Opacity', '%', { label: () => get('txt:lbl-op') }),
         button('btn-restore', 'Reset edits', { label: () => get('txt:btn-restore'), tone: 'danger' }),
         undoRow('brush'),
+        pwrKey('brush'),
       ],
-    },
-    {
+    }),
+    settings({
       id: 'export', title: 'Export', element: '#edit-pane-export', when: { bind: 'stage', eq: 'preview' },
       items: [
         choice('in-stl-mode', 'Geometry', [{ id: 'solid', label: 'Solid' }, { id: 'surface', label: 'Surface only' }]),
@@ -235,15 +270,22 @@ export const PROFILE = {
             min: 10, max: 150, step: 5, big: 15, decimals: 0, when: 'show:bit-angle-row' },
           toggle('in-bit-show', "Show what it can't reach"),
         ] },
+        pwrKey('export'),
       ],
-    },
+    }),
     {
       // What stays on the screen besides the preview (the steps, the view switch, the 3D light), so with every page on
       // the board the phone can be nothing but the preview. No screen element: these controls are small and stay there.
       // Its switch puts them on the board; with another page there too they are a drawer on every page (one tap from
       // any setting), alone they are this page.
-      id: 'view', title: 'View', when: { all: [VIEW_WHEN, { not: 'view.asDrawer' }] },
-      items: [...VIEW_ITEMS, undoRow('view')],
+      id: 'view', title: 'View', step: VIEW_WHEN, when: { all: [VIEW_WHEN, { not: 'view.asDrawer' }, { not: 'board.3d' }] },
+      items: [...VIEW_ITEMS, undoRow('view'), pwrKey('view')],
+    },
+    {
+      // The relief, drawn and turned by the board itself (its pose stays on the board: the app's own 3D view is not
+      // tied to it). Its switch is the flip; PWR flips it too.
+      id: PAGE_3D, title: '3D', when: 'board.3d',
+      items: [{ type: 'model', id: RELIEF, fill: true, ...START_POSE }, pwrKey(PAGE_3D)],
     },
   ],
   // The tab: on the bottom edge, at the right, keeping its strip free (reserve, Palette 0.48: room after the last
@@ -278,9 +320,21 @@ function syncScreen() {
   document.querySelector('main').classList.toggle('esp-full', panes.every(away));
 }
 
+// ---------- the relief on the board ----------
+// The content key of a mesh (Palette 0.65 kept pieces): two 32-bit hashes of its bytes and its length. The board shows
+// a piece it kept under this key at once; the same key is never sent twice in a row.
+export function meshKey(tris) {
+  const u = new Uint32Array(tris.buffer, tris.byteOffset, tris.length);
+  let a = 0x811c9dc5, b = 0x9e3779b9 ^ u.length;
+  for (let i = 0; i < u.length; i++) { a = Math.imul(a ^ u[i], 0x01000193); b = Math.imul(b ^ u[i], 0x5bd1e995); b ^= b >>> 15; }
+  return `hm-${u.length.toString(36)}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+}
+const RELIEF_QUIET_MS = 400; // a drag sends nothing: the relief goes once the controls are still
+
 // ---------- mounting ----------
 const INTRO_KEY = 'hm-esp-intro';
-export function mountEspPanel() {
+// reliefMesh() -> the 3D view's triangles (Float32Array, x y z mm, x right, y up, z out of the relief), or null
+export function mountEspPanel({ reliefMesh = null } = {}) {
   // Web Bluetooth is how a live (https) page reaches the board; without it (iPhone, iPad, Firefox) there is no button.
   if (location.protocol === 'https:' && !navigator.bluetooth) return null;
   const modal = $('esp-modal');
@@ -305,12 +359,28 @@ export function mountEspPanel() {
       for (const t of ['input', 'change', 'click']) document.addEventListener(t, kick, true);
       return () => { mo.disconnect(); for (const t of ['input', 'change', 'click']) document.removeEventListener(t, kick, true); };
     },
-    onLayoutChange(next) { onDevice = new Set(next); syncScreen(); },
+    onLayoutChange(next) { onDevice = new Set(next); syncScreen(); if (onDevice.has(PAGE_3D)) sendRelief(); },
   };
+  let sentKey = null, reliefTimer = 0;
+  function sendRelief() {
+    clearTimeout(reliefTimer);
+    reliefTimer = setTimeout(() => {
+      if (link.state !== 'linked' || !get('board.3d') || !reliefMesh) return;
+      const tris = reliefMesh();
+      if (!tris?.length) return;
+      const key = meshKey(tris);
+      if (key === sentKey) return;
+      sentKey = key;
+      // null: cut short (a newer piece, the link dropped): this one may go again
+      Promise.resolve(link.model(RELIEF, { positions: tris }, { key })).then((r) => { if (!r && sentKey === key) sentKey = null; },
+        (e) => { console.warn('ESP board: the relief', e); if (sentKey === key) sentKey = null; });
+    }, RELIEF_QUIET_MS);
+  }
   const open = () => { modal.hidden = false; };
   const link = boardLink = mountPanelProfile(PROFILE, adapter, {
     storage: localStorage,
     onStatus(s) {
+      if (s.state !== 'linked') sentKey = null; // a new link asks again (the board may still keep the piece)
       // the first link ever, with nothing placed yet: show where the Board | Screen switches are
       if (s.state === 'linked' && !onDevice.size && !localStorage.getItem(INTRO_KEY)) { localStorage.setItem(INTRO_KEY, '1'); open(); }
     },
@@ -330,7 +400,8 @@ export function mountEspPanel() {
   // the ESP board window: the Board | Screen switches, all at once, and the full connect control
   link.placementControl($('esp-place'), { title: 'Board' });
   link.connectControl($('esp-connect-full'));
-  const panelIds = PROFILE.panels.map((p) => p.id);
+  // all the settings, not the 3D page: it is the flip, and on it would take the board from them
+  const panelIds = PROFILE.panels.filter((p) => p.step).map((p) => p.id);
   $('btn-esp-all-board').addEventListener('click', () => { for (const id of panelIds) link.setPlacement(id, 'device'); });
   $('btn-esp-all-screen').addEventListener('click', () => { for (const id of panelIds) link.setPlacement(id, 'screen'); });
   const close = () => { modal.hidden = true; };
@@ -339,5 +410,6 @@ export function mountEspPanel() {
   modal.addEventListener('pointerdown', (ev) => { pressOnBackdrop = ev.target === modal; });
   modal.addEventListener('click', (ev) => { if (ev.target === modal && pressOnBackdrop) close(); });
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !modal.hidden) close(); });
-  return { link, open, close };
+  // the app's relief changed (app.js renderAll): to the board after a quiet moment, while it shows the relief
+  return { link, open, close, reliefChanged: sendRelief };
 }
