@@ -357,6 +357,8 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
     connectWebSocket: link.connectWebSocket,
     autoConnect: link.autoConnect,
     connect: link.connect,                   // connect() from a user click: Wi-Fi on http pages, Bluetooth on https
+    boardSettings: link.boardSettings,       // the shared ESP tab (modes, swap, BOOT / PWR): INTEGRATING.md
+    keys: link.keys,                         // keys({1: fn, 2: fn}): the board's BOOT / PWR to the app
     connectControl: link.connectControl,     // the ready-made connect (dot, text, one button): put it in a toolbar or menu
     connectButton: link.connectButton,       // the compact one (one button: dot + a word): for the app's header
     showPage: link.showPage,                 // showPage(panelId): bring that page to the front on the board

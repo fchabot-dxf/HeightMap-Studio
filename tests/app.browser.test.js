@@ -1570,9 +1570,9 @@ async function main() {
     await ev(`__esp.link.setPlacement('tune', 'device')`);
     await linkBoard();
     eq(await pages(), ['tune'], 'Tune on the board');
-    eq(await ev(`__board.layout().pages[0].items.filter((it) => it.type === 'key').map(({ id, key }) => [id, key])`), [['tune.pwr', 2]], 'PWR (key 2) on the page');
+    eq(await ev(`__board.layout().pages[0].items.filter((it) => it.type === 'key').map(({ id, key }) => [id, key])`), [['esp.key2', 2]], 'PWR (key 2) on the page (link.keys)');
     eq(await ev(`__board.meshes().length`), 0, 'no relief sent while the board shows settings');
-    await ev(`__board.event('tune.pwr', 'press')`);
+    await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'PWR: the relief alone on the board');
     eq(await ev(`(({ type, id, fill, yaw, pitch, zoom }) => ({ type, id, fill, yaw, pitch, zoom }))(__board.layout().pages[0].items[0])`),
       { type: 'model', id: 'relief', fill: true, yaw: -17, pitch: 12, zoom: 1 }, 'the model widget, standing in a three-quarter turn');
@@ -1586,20 +1586,23 @@ async function main() {
     eq((await keys()).length, 1, 'a change that leaves the relief as it is sends nothing');
     await ev(`__t.setSlider('in-contrast', 180)`);
     await waitFor(`new Set(__board.meshes().map((m) => m.key)).size === 2`, 'a new relief once the slider is still');
-    await ev(`__board.event('3d.pwr', 'press')`);
+    await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR again: the settings back on the board');
     eq((await onScreen()).placed, ['edit-pane-tune'], 'Tune left the screen again');
     // with no settings on the board, PWR keeps the relief (else the board would be left empty, and no PWR to come back)
-    await ev(`__board.event('tune.pwr', 'press')`);
+    await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'the relief');
     await ev(`__esp.link.setPlacement('tune', 'screen')`);
     await frame();
-    await ev(`__board.event('3d.pwr', 'press')`);
+    await ev(`__board.event('esp.key2', 'press')`);
     await new Promise((r) => setTimeout(r, 300));
     eq(await pages(), ['3d'], 'PWR with nothing else on the board: the relief stays');
     await ev(`__esp.link.setPlacement('brush', 'device')`);
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
     await waitFor(`__t.shown('crop-group') && __board.layout().pages.map((p) => p.id).join() === 'brush'`, 'Photo step: no relief yet, the board keeps its settings');
+    await ev(`__board.event('esp.key2', 'press')`);
+    await new Promise((r) => setTimeout(r, 300));
+    eq(await ev(`__esp.link.placement('3d')`), 'device', 'PWR at the Photo step does nothing (the 3D switch stays as it was)');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

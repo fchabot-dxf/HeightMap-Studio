@@ -573,10 +573,13 @@ export function createPanelLink(opts) {
 
   let state = 'off';         // off | connecting | linked | lost | version
   let transport = null;      // { kind, send(text): Promise, close() }
-  let helloOwed = false;
+  let helloOwed = false;  // this app said hello on this link and waits for the board's (0.86)
   // Stop / destroy count (Sketch Studio: a Stop during the USB probe, ~1.7 s in a headless browser, still went on to
   // Wi-Fi and said hello): each connect remembers it, and a probe or open that comes back after a Stop goes no further
-  let stopN = 0;  // this app said hello on this link and waits for the board's (0.86)
+  let stopN = 0;
+  // the board's physical keys (0.88 client, SPEC 5.2 'key'): {1: fn | null, 2: fn | null}; a key with a function gets an
+  // (invisible) key widget on every page and its press / hold runs the function; null: the board's own default
+  let keyFns = {};
   let boardUpd = null;  // the board updating itself: its share (0-100), shown in the visible words (phones have no tooltips)
   let side = null, sideChain = Promise.resolve(), sideRetry = 0;  // the side link for big parts (0.82, openSide)
   let device = null;         // the device's hello
@@ -645,6 +648,19 @@ export function createPanelLink(opts) {
 :where(.esp-connect-compact[data-look=filled] .esp-connect-dot){background:#fff}
 :where(.esp-connect-msg){opacity:.7}
 :where(.esp-connect-icon){display:inline-flex}
+:where(.esp-settings){display:flex;flex-direction:column;gap:8px}
+:where(.esp-settings-label){font-size:.85em;opacity:.7;margin-top:6px}
+:where(.esp-settings-tiles){display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px}
+:where(.esp-settings-tile){font:inherit;font-size:.85em;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 25%,transparent);
+  border-radius:8px;padding:6px 4px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;min-height:28px}
+:where(.esp-settings-tile.on){border:2px solid currentColor;padding:5px 3px}
+:where(.esp-settings-pic){display:inline-flex}
+:where(.esp-settings-note){font-size:.8em;opacity:.7}
+:where(.esp-settings-types){display:grid;grid-template-columns:1fr auto auto;gap:4px 12px;align-items:center;font-size:.9em}
+:where(.esp-settings-head){font-size:.8em;opacity:.7;text-align:center}
+:where(.esp-settings-types input){justify-self:center;min-width:18px;min-height:18px}
+:where(.esp-settings-row){display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.9em}
+:where(.esp-settings-row select){font:inherit;min-height:28px}
 :where(.esp-connect-icon svg){display:block}
 :where(.esp-toast){position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;
   background:#222;color:#fff;padding:8px 14px;border-radius:8px;font:inherit;font-size:14px;
@@ -1379,6 +1395,7 @@ export function createPanelLink(opts) {
         else if (b && typeof b === 'object') page.back = { id: b.id ?? 'esp.back', ...(b.label ? { label: String(b.label) } : {}) };
       } catch (e) { console.error('espPanel: back() failed for', p.id, e); }
       try { const dr = await prepareDrawers(p.drawers); if (dr.length) page.drawers = dr; } catch (e) { console.error('espPanel: drawers failed for', p.id, e); }  // this page's drawers (0.41)
+      for (const [k, fn] of Object.entries(keyFns)) if (fn && !page.items.some((w) => w?.type === 'key' && String(w.key) === k)) page.items.push({ type: 'key', key: +k, id: `esp.key${k}` });
       pages.push(page);
     }
     // no pages: still send the (empty) layout, so the device drops the old one and shows its splash
@@ -1521,6 +1538,7 @@ export function createPanelLink(opts) {
         // Bluetooth, and snapped the board back to that pose while the finger had already started the next turn
         if (m.kind === 'pose' && m.final) mergeInto(values, { [m.id]: Object.fromEntries(['yaw', 'pitch', 'zoom', 'x', 'y'].filter((k) => k in m).map((k) => [k, m[k]])) });
         if (m.kind === 'pose' && m.final && opts.zoomDetail !== false) zoomDetail(m.id, m);  // 0.73
+        if (/^esp\.key\d$/.test(m.id ?? '')) { try { keyFns[m.id.slice(7)]?.(m.kind); } catch (e) { console.error('espPanel: key', e); } break; }
         onEvent(m);
         break;
       case 'page': if (m.id) save('page', m.id); break;
@@ -1941,7 +1959,113 @@ export function createPanelLink(opts) {
     linkGone('turned off');
   }
 
+  // ---- boardSettings: the ESP tab every app shares (Fred 2026-12-22: "a shared config menu would also help", from
+  // B-spline's: "B-spline a deja un bon debut"). The app declares its content TYPES and its MODES (data, not code); the
+  // tab shows the connect control, a tile per mode (layoutPicture), per type "On the board" and "Off the app" boxes
+  // (a box changed by hand makes the mode Custom), the alternate the swap flips to, and what BOOT and PWR do. Kept per
+  // app and device. The app puts the pages on the board (pushContext, panels) and hides what offSite names:
+  // onChange({mode, board, offSite, alt, onAlt, keys}) each time something changes, and once at the start.
+  //   types:   [{id, label, glyph?: '<svg..>' (Lucide), site?: {x, y, w, h} (0-100: where the app's window shows it)}]
+  //   modes:   [{id, label, title?, board: [type ids], offSite?: [type ids]}]   default: a mode id (else the first)
+  //   actions: [{id, label, run()}]: more choices for the keys (the swap, the board's next page and nothing are built in)
+  //   keys:    {1: 'next', 2: 'swap'} by default (1 = BOOT, 2 = PWR, Palette 0.87); the user picks in the tab
+  function boardSettings(container, spec = {}) {
+    const doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    if (!doc) return null;
+    const types = spec.types ?? [], modes = spec.modes ?? [], actions = spec.actions ?? [];
+    const inOrder = (a) => types.map((t) => t.id).filter((id) => (a ?? []).includes(id));
+    const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    const modeOf = (b, o) => modes.find((m) => same(inOrder(m.board), b) && same(inOrder(m.offSite), o))?.id ?? 'custom';
+    const def = modes.find((m) => m.id === spec.default) ?? modes[0];
+    const fresh = { board: inOrder(def?.board), offSite: inOrder(def?.offSite), alt: '', onAlt: false, saved: null, keys: { 1: 'next', 2: 'swap', ...(spec.keys ?? {}) } };
+    let st;
+    try { st = { ...fresh, ...JSON.parse(load('boardSettings', '') || '{}') }; } catch { st = { ...fresh }; }
+    st.board = inOrder(st.board); st.offSite = inOrder(st.offSite);
+    const keep = () => save('boardSettings', JSON.stringify(st));
+    const state = () => ({ mode: modeOf(st.board, st.offSite), board: [...st.board], offSite: [...st.offSite], alt: st.alt, onAlt: st.onAlt, keys: { ...st.keys } });
+    const tell = () => { try { spec.onChange?.(state()); } catch (e) { console.error('espPanel: boardSettings onChange', e); } };
+    const useMode = (id) => { const m = modes.find((x) => x.id === id); if (m) { st.board = inOrder(m.board); st.offSite = inOrder(m.offSite); } };
+    function swap() {  // the main set <-> the alternate mode; back to the set the swap left
+      if (!st.alt || !modes.some((m) => m.id === st.alt)) return;
+      if (!st.onAlt) { st.saved = { board: st.board, offSite: st.offSite }; useMode(st.alt); st.onAlt = true; }
+      else { if (st.saved) { st.board = inOrder(st.saved.board); st.offSite = inOrder(st.saved.offSite); } st.onAlt = false; }
+      keep(); draw(); tell();
+    }
+    const runFor = (choice) => choice === 'next' ? null : choice === 'swap' ? swap : choice === 'none' ? () => {} : actions.find((a) => a.id === choice)?.run ?? null;
+    const wireKeys = () => {
+      keyFns = {};
+      for (const k of ['1', '2']) { const run = runFor(st.keys[k]); if (run) keyFns[k] = (kind) => { if (kind === 'press') run(); }; }
+      refresh();
+    };
+    const root = doc.createElement('div');
+    root.className = 'esp-settings';
+    const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const conn = el('div', 'esp-settings-connect');
+    const connCtl = connectControl(conn, spec.connect ?? {});
+    const body = el('div', 'esp-settings-body');
+    root.append(conn, body);
+    container.append(root);
+    function draw() {
+      body.replaceChildren();
+      const now = modeOf(st.board, st.offSite);
+      body.append(el('div', 'esp-settings-label', 'Mode'));
+      const tiles = el('div', 'esp-settings-tiles');
+      tiles.setAttribute('role', 'radiogroup');
+      for (const m of modes) {
+        const b = el('button', 'esp-settings-tile' + (now === m.id ? ' on' : ''));
+        b.type = 'button'; b.title = m.title ?? m.label;
+        b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === m.id));
+        const pic = el('span', 'esp-settings-pic');
+        const glyphs = inOrder(m.board).map((id) => types.find((t) => t.id === id)?.glyph ?? '');
+        const off = inOrder(m.offSite);
+        pic.innerHTML = layoutPicture({ board: glyphs, site: types.filter((t) => t.site).map((t) => ({ ...t.site, leaves: off.includes(t.id) })), width: 64 });
+        b.append(pic, el('span', 'esp-settings-name', m.label));
+        b.addEventListener('click', () => { useMode(m.id); st.onAlt = false; keep(); draw(); tell(); });
+        tiles.append(b);
+      }
+      body.append(tiles);
+      if (now === 'custom') body.append(el('div', 'esp-settings-note', 'Custom: your own choice below'));
+      const table = el('div', 'esp-settings-types');
+      table.append(el('span', 'esp-settings-head', ''), el('span', 'esp-settings-head', 'On the board'), el('span', 'esp-settings-head', 'Off the app'));
+      for (const t of types) {
+        const box = (list, key) => {
+          const c = el('input'); c.type = 'checkbox'; c.checked = list.includes(t.id); c.setAttribute('aria-label', `${t.label}: ${key === 'board' ? 'on the board' : 'off the app'}`);
+          c.addEventListener('change', () => {
+            const cur = new Set(st[key]); if (c.checked) cur.add(t.id); else cur.delete(t.id);
+            st[key] = inOrder([...cur]);
+            if (key === 'board' && !c.checked) st.offSite = st.offSite.filter((x) => x !== t.id);  // off the board: back in the app
+            if (key === 'offSite' && c.checked && !st.board.includes(t.id)) st.board = inOrder([...st.board, t.id]);  // off the app: on the board
+            st.onAlt = false; keep(); draw(); tell();
+          });
+          return c;
+        };
+        table.append(el('span', 'esp-settings-type', t.label), box(st.board, 'board'), box(st.offSite, 'offSite'));
+      }
+      body.append(table);
+      const sel = (label, value, options, onPick) => {
+        const row = el('label', 'esp-settings-row'); row.append(el('span', null, label));
+        const s = el('select'); for (const [v, l] of options) { const o = el('option', null, l); o.value = v; s.append(o); }
+        s.value = value; s.addEventListener('change', () => onPick(s.value)); row.append(s); return row;
+      };
+      body.append(sel('Swap with', st.alt, [['', 'None'], ...modes.map((m) => [m.id, m.label])], (v) => { st.alt = v; st.onAlt = false; keep(); draw(); tell(); }));
+      body.append(el('div', 'esp-settings-label', 'Board buttons'));
+      const choices = (k) => [...(k === '1' ? [['next', 'Next page']] : []), ['swap', 'Swap mode'], ...actions.map((a) => [a.id, a.label]), ['none', 'Nothing']];
+      body.append(sel('BOOT, short press', st.keys['1'], choices('1'), (v) => { st.keys['1'] = v; keep(); wireKeys(); tell(); }));
+      body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); wireKeys(); tell(); }));
+      if (st.keys['1'] === 'swap' || st.keys['2'] === 'swap') if (!st.alt) body.append(el('div', 'esp-settings-note', 'Pick a mode to swap with, or the button does nothing'));
+    }
+    draw(); wireKeys(); tell();
+    return {
+      get state() { return state(); },
+      swap,
+      setMode(id) { useMode(id); st.onAlt = false; keep(); draw(); tell(); },
+      destroy() { keyFns = {}; refresh(); connCtl?.remove?.(); root.remove(); },
+    };
+  }
+
   return {
+    boardSettings,                            // boardSettings(el, {types, modes, default, actions, keys, onChange}): the shared ESP tab
+    keys(map) { keyFns = { ...map }; refresh(); },  // keys({1: fn | null, 2: fn | null}): the board's BOOT / PWR to the app (press, hold)
     connectBluetooth: async () => { save('kind', 'bluetooth'); return connectBluetooth(); },
     installFirmware,                          // installFirmware(bin, {sha256, version, onProgress}): a version over Bluetooth (0.78)
     connectWebSocket: (url) => { save('kind', 'websocket'); connectWebSocket(url); },

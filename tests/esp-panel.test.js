@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROFILE, text, NAMED_KEYS, APP_ACTIONS, meshKey } from '../src/esp-panel.js';
+import { PROFILE, text, NAMED_KEYS, meshKey } from '../src/esp-panel.js';
 import { ICONS, iconFile } from '../src/icons.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,13 +42,11 @@ const stays = PROFILE.panels.filter((p) => p.id !== '3d' && !not3d(p.when)).map(
 ok(stays.length === 0, `every settings page steps aside for the 3D relief${stays.length ? `; not: ${stays}` : ''}`);
 const page3d = PROFILE.panels.find((p) => p.id === '3d');
 ok(page3d?.when === 'board.3d' && page3d.items.some((it) => it.type === 'model' && it.id === 'relief'), 'the 3D page: the relief model, while board.3d');
-const pwr = PROFILE.panels.filter((p) => p.id !== 'photo' && !p.items.some((it) => it.type === 'key' && it.key === 2 && it.action === 'board.flip')).map((p) => p.id);
-ok(pwr.length === 0, `PWR (key 2) flips on every page of the Heightmap step${pwr.length ? `; not on: ${pwr}` : ''}`);
 const refs = new Set();
 const condRefs = (c) => (typeof c === 'string' ? [c] : c && typeof c === 'object' ? [c.bind, ...(c.all ?? []), ...(c.any ?? []), c.not].flatMap(condRefs) : []);
 for (const it of items) {
   for (const k of [it.bind, it.action, ...condRefs(it.when), ...condRefs(it.enabled), ...condRefs(it.lit)]) {
-    if (typeof k !== 'string' || NAMED_KEYS.includes(k) || APP_ACTIONS.includes(k)) continue;
+    if (typeof k !== 'string' || NAMED_KEYS.includes(k)) continue;
     refs.add(k.includes(':') ? k.slice(k.indexOf(':') + 1) : k);
   }
 }

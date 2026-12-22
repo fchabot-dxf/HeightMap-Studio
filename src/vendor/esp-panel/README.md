@@ -1,8 +1,9 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **25a76b6900ced62b045920cd873b98ac7298b05c** (25a76b6, 2026-12-22: "a Stop during the USB probe or open ends
-the connect"; before it c56d6eb, "Palette 0.87: PWR is key 2"). Since
+folder `panel/clients/js/`) at commit **c1349ff41f9ec83a706bae1609c8a1642d5efd8c** (c1349ff, 2026-12-22: panelProfile passes `keys` and
+`boardSettings` through; 1a0f0b2 added them: `link.keys` for the board's BOOT / PWR, `boardSettings` the shared ESP tab,
+which HeightMap does not use; 25a76b6: a Stop during the USB probe ends the connect; c56d6eb: PWR is key 2). Since
 d5663a0 the client gained: one Connect (USB, then Wi-Fi / the cloud hub, then Bluetooth) and a USB button; the cloud link
 (paired once with the code on the board) and a side link beside Bluetooth for meshes and pictures; installFirmware over
 Bluetooth or USB; "board updating N %"; a side field in onStatus; the model widget; layoutPicture; and (901c2de, Palette
@@ -18,8 +19,8 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | d584c2a16399690c808dfbf473b29714d2892294502dfd9f37b7c8754a230dd7 |
-| panelProfile.js | 82e0d3c8fde9b95f3f92c0dbf21063888b115b34e3414e1ceaf73af6033a8e9e |
+| espPanel.js | e8ef5973798824cfb5997fac8106a56d38502d7220786021722dfabd51e67cb9 |
+| panelProfile.js | 985c211b95a32705fe7f9320d9b40009a8af8a68511f4ddaeb6d2743a2d0ac58 |
 
 `tests/esp-panel.test.js` checks these hashes.
 

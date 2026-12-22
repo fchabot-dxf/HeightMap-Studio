@@ -12,7 +12,7 @@
 //
 // The 3D relief (Palette 0.59 `model`: the board draws the piece and turns it under a finger) is the '3d' page. Its
 // Board | Screen switch IS the flip: on, at the Heightmap step the board shows the relief alone and every setting comes
-// back to the screen; off, the board shows the pages placed there. PWR on the board (key 2, Palette 0.87) flips it
+// back to the screen; off, the board shows the pages placed there. PWR on the board (key 2, Palette 0.87, link.keys) flips it
 // (Fred, 2026-12-22: "un button press pour basculer les deux ecrans"; B-spline swaps the same way). At the Photo step
 // there is no relief: the board keeps its controls. The mesh is the 3D view's own (app.js reliefMesh), sent after a
 // quiet moment and keyed by its content, so a kept piece shows at once and an unchanged one is never sent again.
@@ -61,7 +61,6 @@ const stageIs = (c) => !c || ('eq' in c ? get(c.bind) === c.eq : c.in.includes(g
 // a settings page (other than `but`) is on the board for this step; `step` is each page's own step condition
 const controlsOnBoard = (but) => PROFILE.panels.some((p) => p.step && p.id !== but && onBoard(p.id) && stageIs(p.step));
 export const NAMED_KEYS = Object.keys(NAMED); // state keys that name no page element (tests)
-export const APP_ACTIONS = ['board.flip']; // actions that name no page element (tests): PWR's flip
 const NAMED_SET = {
   'light.az': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
   'light.el': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { el: Number(v) } })),
@@ -105,20 +104,17 @@ function set(key, v, ev) {
   if (kind === 'group') { const b = groupButtons(ref).find((x) => choiceOf(x) === v); if (b && !b.disabled && b.getAttribute('aria-pressed') !== 'true') b.click(); return; }
   if (kind === 'v' || kind === 'sv') drive(el(ref), v, ev?.final);
 }
-// PWR: the relief or the controls on the board. Back to the controls only when some are placed there for this step:
+// PWR: the relief or the controls on the board, at the Heightmap step (at the Photo step there is no relief: PWR does
+// nothing, and the 3D switch stays as it was). Back to the controls only when some are placed there for this step:
 // else the board would be left with nothing, and no PWR to come back.
 function flip3d() {
+  if (stage() !== 'preview') return;
   const to3d = !onBoard(PAGE_3D);
   if (!to3d && !controlsOnBoard()) return;
   boardLink.setPlacement(PAGE_3D, to3d ? 'device' : 'screen');
 }
 // A board tap = a click on the app's own button.
-const run = (ref, ev) => {
-  if (ref === FLIP) { if (ev?.kind === 'press') flip3d(); return; }
-  if (ev?.kind !== 'tap') return;
-  const e = el(ref);
-  if (e && !e.disabled && !e.hidden) e.click();
-};
+const run = (ref, ev) => { if (ev?.kind !== 'tap') return; const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };
 
 // ---------- the profile (data) ----------
 const stepOf = (ref) => { const s = Number(el(ref)?.step); return Number.isFinite(s) && s > 0 ? s : 1; };
@@ -139,9 +135,8 @@ const undoRow = (page) => ({ type: 'row', items: [
   { type: 'button', id: `${page}.redo`, label: 'Redo', icon: 'redo', action: 'btn-redo', enabled: 'en:btn-redo' },
 ] });
 
-// The 3D page, and PWR (key 2) on every page of the Heightmap step: one press flips the board (flip3d).
-const PAGE_3D = '3d', RELIEF = 'relief', [FLIP] = APP_ACTIONS;
-const pwrKey = (page) => ({ type: 'key', id: `${page}.pwr`, key: 2, action: FLIP, when: { bind: 'stage', eq: 'preview' } });
+// The 3D page. PWR (key 2) flips the board to it and back: link.keys at the mount (flip3d).
+const PAGE_3D = '3d', RELIEF = 'relief';
 // The relief's first view on the board: standing, a slight three-quarter turn (B-spline's start pose).
 const START_POSE = { yaw: -17, pitch: 12, zoom: 1 };
 // A settings page: `step` is when its step shows it; it steps aside while the board shows the relief.
@@ -202,7 +197,6 @@ export const PROFILE = {
         slider('in-res', 'Resolution', 'px/mm'),
         { type: 'readout', id: 'grid', label: 'Grid', bind: 'grid', inline: true },
         undoRow('size'),
-        pwrKey('size'),
       ],
     }),
     settings({
@@ -230,7 +224,6 @@ export const PROFILE = {
           note('holes-hint'),
         ] },
         undoRow('tune'),
-        pwrKey('tune'),
       ],
     }),
     settings({
@@ -249,7 +242,6 @@ export const PROFILE = {
         slider('in-op', 'Opacity', '%', { label: () => get('txt:lbl-op') }),
         button('btn-restore', 'Reset edits', { label: () => get('txt:btn-restore'), tone: 'danger' }),
         undoRow('brush'),
-        pwrKey('brush'),
       ],
     }),
     settings({
@@ -270,7 +262,6 @@ export const PROFILE = {
             min: 10, max: 150, step: 5, big: 15, decimals: 0, when: 'show:bit-angle-row' },
           toggle('in-bit-show', "Show what it can't reach"),
         ] },
-        pwrKey('export'),
       ],
     }),
     {
@@ -279,13 +270,13 @@ export const PROFILE = {
       // Its switch puts them on the board; with another page there too they are a drawer on every page (one tap from
       // any setting), alone they are this page.
       id: 'view', title: 'View', step: VIEW_WHEN, when: { all: [VIEW_WHEN, { not: 'view.asDrawer' }, { not: 'board.3d' }] },
-      items: [...VIEW_ITEMS, undoRow('view'), pwrKey('view')],
+      items: [...VIEW_ITEMS, undoRow('view')],
     },
     {
       // The relief, drawn and turned by the board itself (its pose stays on the board: the app's own 3D view is not
       // tied to it). Its switch is the flip; PWR flips it too.
       id: PAGE_3D, title: '3D', when: 'board.3d',
-      items: [{ type: 'model', id: RELIEF, fill: true, ...START_POSE }, pwrKey(PAGE_3D)],
+      items: [{ type: 'model', id: RELIEF, fill: true, ...START_POSE }],
     },
   ],
   // The tab: on the bottom edge, at the right, keeping its strip free (reserve, Palette 0.48: room after the last
@@ -398,6 +389,8 @@ export function mountEspPanel({ reliefMesh = null } = {}) {
   narrow.addEventListener('change', placeButton);
 
   // the ESP board window: the Board | Screen switches, all at once, and the full connect control
+  // PWR, a short press: the relief or the settings (an invisible key-2 widget on every page the board shows)
+  link.keys({ 2: (kind) => { if (kind === 'press') flip3d(); } });
   link.placementControl($('esp-place'), { title: 'Board' });
   link.connectControl($('esp-connect-full'));
   // all the settings, not the 3D page: it is the flip, and on it would take the board from them
