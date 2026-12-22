@@ -1275,6 +1275,7 @@ export function createPanelLink(opts) {
     return connectRest(o);
   }
   function connectRest(o = {}) {
+    if (state === 'linked' && transport) { oneLink('connect'); return true; }  // linked already: no second link (it would take the board from this one)
     awayCheck.asked = true;
     takeNext = true; holder = null; retry = 0;
     const via = o.via ?? 'auto';
@@ -1995,17 +1996,25 @@ export function createPanelLink(opts) {
     }
   }
 
+  // one link at a time (HeightMap, 2026-12-22: a second socket to the same board opened 0.2 s after a heights preview, said
+  // hello with take, and the board gave it to that socket: "taken" closed both, and the whole map never went). A call
+  // while linked does nothing and says where it came from; a socket still opening gives way to the new one.
+  let wsOpening = null;
+  function oneLink(what) { console.warn(`espPanel: ${what} while linked: ignored (one link at a time). Called from:\n${new Error().stack?.split('\n').slice(2, 6).join('\n') ?? ''}`); }
   function connectWebSocket(url) {
+    if (transport && (state === 'linked' || state === 'connecting')) { oneLink('connectWebSocket'); return; }
+    if (wsOpening) { const old = wsOpening; wsOpening = null; old.onopen = old.onclose = old.onmessage = null; try { old.close(); } catch {} }
     want = true;
     save('ws', url);
     save('auto', '1');
     status('connecting', url);
     let ws;
     try { ws = new WebSocket(url); } catch (e) { linkGone(e.message); return; }
+    wsOpening = ws;
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => linkUp({ kind: 'websocket', send: async (text) => ws.send(text), sendBin: async (buf) => ws.send(buf), close: () => ws.close() });
+    ws.onopen = () => { if (wsOpening === ws) wsOpening = null; linkUp({ kind: 'websocket', send: async (text) => ws.send(text), sendBin: async (buf) => ws.send(buf), close: () => ws.close() }); };
     ws.onmessage = (e) => received(typeof e.data === 'string' ? e.data + (e.data.endsWith('\n') ? '' : '\n') : '');
-    ws.onclose = () => { if (transport?.kind === 'websocket' || state === 'connecting') linkGone('WebSocket closed'); };
+    ws.onclose = () => { if (wsOpening === ws) wsOpening = null; if (transport?.kind === 'websocket' || state === 'connecting') linkGone('WebSocket closed'); };
   }
 
   // Reconnect to the device used last time, without the picker (Bluetooth needs a device the browser
