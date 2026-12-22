@@ -279,13 +279,14 @@ async function main() {
       click(id) { document.getElementById(id).click(); },
     };` });
 
-  // ESP board: the tests never reach the real one. Its address is blocked, and every WebSocket is a fake board (SPEC 4) that
+  // ESP board: the tests never reach the real one. Its address and the cloud hub the client can link through (pairing
+  // and status on projects-dansemur) are blocked, and every WebSocket is a fake board (SPEC 4) that
   // answers hello, records what the app sends, and sends board events: __board.event(id, kind, extra).
   await S('Network.enable');
-  await S('Network.setBlockedURLs', { urls: ['*esp32-lab.local*'] });
+  await S('Network.setBlockedURLs', { urls: ['*esp32-lab.local*', '*projects-dansemur*'] });
   await S('Page.addScriptToEvaluateOnNewDocument', { source: `
     const realFetch = window.fetch.bind(window);
-    window.fetch = (url, ...a) => (/esp32-lab[.]local/.test(String(url?.url ?? url)) ? Promise.reject(new TypeError('blocked in tests')) : realFetch(url, ...a));
+    window.fetch = (url, ...a) => (/esp32-lab[.]local|projects-dansemur/.test(String(url?.url ?? url)) ? Promise.reject(new TypeError('blocked in tests')) : realFetch(url, ...a));
     window.__board = {
       sockets: [], rx: [],
       get socket() { return this.sockets.at(-1); },

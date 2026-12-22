@@ -1,10 +1,13 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **d5663a08dc6d86e6b7af90a7a7244a35ee8fe0af** (d5663a0, 2026-12-21: a value from the board is sent back only
-when the app changes it, so a drag over Bluetooth no longer jumps back (e96a30a); the value cache merges field by field,
-so a set with only new options keeps the value (d5663a0, from HeightMap's ESP5); no API change). Before it: 6e07abf
-(Bluetooth from Android: the hello was lost), 24c3f4a (colour picker, drawer reserve),
+folder `panel/clients/js/`) at commit **c56d6ebf490a2cd7d477787d6d1a7adc2deca0f6** (c56d6eb, 2026-12-22: "Palette 0.87: PWR is key 2"). Since
+d5663a0 the client gained: one Connect (USB, then Wi-Fi / the cloud hub, then Bluetooth) and a USB button; the cloud link
+(paired once with the code on the board) and a side link beside Bluetooth for meshes and pictures; installFirmware over
+Bluetooth or USB; "board updating N %"; a side field in onStatus; the model widget; layoutPicture; and (901c2de, Palette
+0.86) a hello it did not ask for is ignored, so two tabs on one Bluetooth link (HeightMap + Sketch Studio on Fred's
+phone) no longer cut each other off. No API change for apps. Before it: d5663a0 (no echo of board drags, value cache
+merged per field), e96a30a, 6e07abf (Bluetooth from Android: the hello was lost), 24c3f4a (colour picker, drawer reserve),
 814aa5e (drawers, hold menus, widget size),
 6ed6400 (Lucide and Noto), 9bb1add (hideWhenAway fix).
 
@@ -14,8 +17,8 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | 4957013aa6ba65edbeea175523baf1d05e2619759e72cedddbd07b58fe33ebcb |
-| panelProfile.js | df4568648c5339fec680231b4f93ecd13b687cecee94c98557adab5d56ac4adf |
+| espPanel.js | 28295d01b6a1374890591fd8e203beb721cbd6569ff7343da97ea3278a78feb5 |
+| panelProfile.js | 82e0d3c8fde9b95f3f92c0dbf21063888b115b34e3414e1ceaf73af6033a8e9e |
 
 `tests/esp-panel.test.js` checks these hashes.
 

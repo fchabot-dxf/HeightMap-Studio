@@ -74,9 +74,10 @@ function canvasToA4(g, size) {
   return btoa(bin);
 }
 
-// Material Symbols (Outlined, Apache-2.0) by name: icon 'ms:content_cut' (0.40). The font sits next to
-// this file (copy material-symbols-outlined.woff2 along with it) or at opts.iconFont; it loads only
-// when an ms: icon is first used. Names: https://fonts.google.com/icons
+// Material Symbols (Outlined, Apache-2.0) by name: icon 'ms:content_cut' (0.40). The font (4 MB) loads
+// from the asset site, like the Lucide and Noto icons, or from opts.iconFont, and only when an ms: icon
+// is first used. Apps copy no font file and ship no reference to one (Sketch Studio's site check flagged
+// the old relative URL, 2026-12-21). Names: https://fonts.google.com/icons
 const MS_FAMILY = 'EspPanel Material Symbols';
 const msFonts = new Map(); // url -> Promise<boolean>
 function loadMsFont(url) {
@@ -86,7 +87,7 @@ function loadMsFont(url) {
   })().catch((e) => { console.warn('espPanel: the Material Symbols font did not load from', url, e); return false; }));
   return msFonts.get(url);
 }
-const MS_DEFAULT_URL = () => new URL('./material-symbols-outlined.woff2', import.meta.url).href;
+const MS_DEFAULT_URL = () => ASSET_BASE + 'material-symbols/material-symbols-outlined.woff2';
 // a Material Symbol drawn on a size x size canvas in `color`
 async function glyphCanvas(name, size, fontUrl, color = '#000') {
   if (!(await loadMsFont(fontUrl ?? MS_DEFAULT_URL()))) throw new Error('no icon font');
@@ -191,6 +192,44 @@ export function splitEmoji(label) {  // -> { emoji: the leading one or '', label
   return { emoji: m ? m[0] : '', label: m || EMOJI_ALL.test(label) ? rest : label };
 }
 
+// A small picture of a board layout, for an app's ESP settings (a mode tile, a preview next to the choices):
+// the board on the left, the app's window on the right (Fred: "the preview of what it would look like",
+// first drawn by B-spline, made generic 2026-12-21). Pure, returns SVG markup (64 x 40 units).
+//   board: one entry per page on the board, in tab order; several draw a tab strip, one fills the board,
+//          none an empty board. An entry is its glyph: an icon's SVG markup (a whole Lucide <svg>, or its
+//          inner paths), drawn in a 24 x 24 box with Lucide's strokes; '' for none. The first page's shows.
+//   site:  the app's own window as regions, each { x, y, w, h } in a 100 x 100 frame of the window,
+//          plus leaves: true (it leaves the site while linked: a dashed empty box) and fill (a colour;
+//          default light grey). Draw only the regions that matter; none = a plain window.
+//   width: the picture's width in pixels (default 64; height follows).
+// Colours: the board's edge in currentColor (it follows the text, a selected tile's too); its face white,
+// the glyph and current tab dark on it.
+export function layoutPicture({ board = [], site = [], width = 64 } = {}) {
+  const n = board.length, esc = (v) => String(v).replace(/[<>"&]/g, '');
+  const inner = (g) => String(g || '').replace(/^\s*<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
+  const bx = 2, by = 3, bw = 24, bh = 34;  // the board, 3:4 like the real one
+  const ink = '#222';  // on the board's white face, so a selected tile (white text) still shows it
+  let tabs = '';
+  if (n > 1) for (let i = 0; i < n; i++) {
+    const tw = (bw - 4) / n;
+    tabs += `<rect x="${(bx + 2 + i * tw).toFixed(2)}" y="${by + 3}" width="${(tw - 1).toFixed(2)}" height="3" fill="${i === 0 ? ink : '#bbb'}"/>`;
+  }
+  const g = n ? inner(board[0]) : '', gs = 16, gx = bx + (bw - gs) / 2, gy = by + (n > 1 ? 10 : 9);
+  const glyph = g ? `<g transform="translate(${gx} ${gy}) scale(${gs / 24})" fill="none" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${g}</g>` : '';
+  const sx = 31, sy = 6, sw = 30, sh = 27;  // the app's window
+  const regions = site.map((r) => {
+    const x = sx + 1 + (+r.x || 0) * (sw - 2) / 100, y = sy + 1 + (+r.y || 0) * (sh - 2) / 100;
+    const w = (+r.w || 0) * (sw - 2) / 100, h = (+r.h || 0) * (sh - 2) / 100;
+    const box = `x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}"`;
+    return r.leaves ? `<rect ${box} fill="none" stroke="#999" stroke-width="0.8" stroke-dasharray="2 1.5"/>`
+      : `<rect ${box} fill="${esc(r.fill || '#d6d6d6')}"/>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40" width="${+width || 64}" height="${((+width || 64) * 40 / 64).toFixed(1)}" aria-hidden="true">`
+    + `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="3" fill="#fff" stroke="currentColor" stroke-width="1.5"/>${tabs}${glyph}`
+    + `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" rx="1.5" fill="#fff" stroke="#888"/>${regions}`
+    + `<path d="M28 37h36" stroke="#888" stroke-width="1.5"/></svg>`;
+}
+
 // A picture -> rgba4444 (SPEC 6): a colour thumbnail, size x size, fitted and centred, per pixel two
 // bytes R G | B A (4 bits each), base64. The source: SVG markup, an image URL / data URL, or a canvas.
 export async function thumbToRgba4444(src, size = 32, assetBase) {
@@ -242,6 +281,283 @@ export async function thumbToRgba4444(src, size = 32, assetBase) {
 
 // ---------- the link ----------
 
+// ---- 3D models (SPEC 4.9, 5.2 "model"; Palette 0.59): the mesh the board turns and zooms itself ----
+// meshLevel(positions, indices, target): the piece fitted to the board's box (x right, y up, z toward the
+// viewer; it fits 1.44 wide x 2 tall, +-16000 = 1 unit), at most `target` triangles (corners merged on a
+// grid, averaged, when it has more), in the order the board draws fastest (triangles along a Z curve of
+// their centres, corners numbered as first met: neighbours together in its memory, ~10 % on 88k).
+// Returns {v: Int16Array (x y z a corner), t: Uint16Array | Uint32Array (3 a triangle), nv, nt}, and c: Uint8Array
+// (a colour index a triangle) when faceColor gives one for each triangle of the input (0.67).
+// frame (0.73): {lo, hi} of the whole piece, so a part of it (the zoom level) lands where the piece does
+export function meshFrame(positions, indices) {
+  const P = positions, nP = Math.floor(P.length / 3), I = indices ?? Uint32Array.from({ length: nP - nP % 3 }, (_, i) => i);
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < I.length; i++) for (let k = 0; k < 3; k++) { const c = P[I[i] * 3 + k]; if (c < lo[k]) lo[k] = c; if (c > hi[k]) hi[k] = c; }
+  return { lo, hi };
+}
+// meshSimplify (0.76): quadric edge collapses (Garland & Heckbert) down to `target` triangles, on a welded mesh
+// { sum: [x, y, z, count] a corner, tris, src: each triangle's input index }; returns the same shape. Each corner
+// carries the planes of its faces (weighted by area); open edges and colour edges add a steep plane across them,
+// so outlines, a zoom window's cut and colour borders stay put. A corner moves to one end or the middle of its
+// edge, whichever costs least; a collapse is refused when a face around it would turn over (or nearly), or when it
+// would fold the surface (the two ends share more neighbours than the edge's own faces)
+export function meshSimplify(m, target, faceColor = null, maxErr = Infinity) {
+  const nv = m.sum.length / 4, V = new Float64Array(nv * 3);
+  for (let i = 0; i < nv; i++) for (let k = 0; k < 3; k++) V[i * 3 + k] = m.sum[i * 4 + k] / m.sum[i * 4 + 3];
+  const T = Int32Array.from(m.tris), nt = T.length / 3, alive = new Uint8Array(nt).fill(1), dead = new Uint8Array(nv), ver = new Int32Array(nv);
+  const Q = new Float64Array(nv * 10), vt = Array.from({ length: nv }, () => []);
+  const addQ = (v, a, b, c, d, w) => { const o = v * 10; Q[o] += w * a * a; Q[o + 1] += w * a * b; Q[o + 2] += w * a * c; Q[o + 3] += w * a * d; Q[o + 4] += w * b * b; Q[o + 5] += w * b * c; Q[o + 6] += w * b * d; Q[o + 7] += w * c * c; Q[o + 8] += w * c * d; Q[o + 9] += w * d * d; };
+  const nrm = (t, out) => { const a = T[t * 3] * 3, b = T[t * 3 + 1] * 3, c = T[t * 3 + 2] * 3;
+    const ux = V[b] - V[a], uy = V[b + 1] - V[a + 1], uz = V[b + 2] - V[a + 2], wx = V[c] - V[a], wy = V[c + 1] - V[a + 1], wz = V[c + 2] - V[a + 2];
+    out[0] = uy * wz - uz * wy; out[1] = uz * wx - ux * wz; out[2] = ux * wy - uy * wx; return out; };
+  const edges = new Map(), n3 = [0, 0, 0], col = (t) => (faceColor ? faceColor[m.src[t]] ?? 0 : 0);
+  for (let t = 0; t < nt; t++) {
+    nrm(t, n3); const len = Math.hypot(n3[0], n3[1], n3[2]);
+    for (let k = 0; k < 3; k++) vt[T[t * 3 + k]].push(t);
+    if (len > 0) { const a = n3[0] / len, b = n3[1] / len, c = n3[2] / len, d = -(a * V[T[t * 3] * 3] + b * V[T[t * 3] * 3 + 1] + c * V[T[t * 3] * 3 + 2]); for (let k = 0; k < 3; k++) addQ(T[t * 3 + k], a, b, c, d, 1); }
+    for (let k = 0; k < 3; k++) { const p = T[t * 3 + k], q = T[t * 3 + (k + 1) % 3], key = p < q ? p * nv + q : q * nv + p, e = edges.get(key);
+      if (e === undefined) edges.set(key, t); else edges.set(key, e >= 0 ? (col(e) === col(t) ? -1 : -2) : -3); }  // -1 inside, -2 a colour edge, -3 a third face
+  }
+  // across an outline (and a third face) 100 times a face; across a colour edge, with an error to stop at, as a face:
+  // a colour border then moves within the same pixel as the shape (0.76, Fred: "Ok" - painted boards kept ~100k)
+  const big = 100, colourW = maxErr < Infinity ? 1 : big;
+  for (const [key, t] of edges) {
+    if (t === -1) continue;
+    const p = Math.floor(key / nv), q = key - p * nv;
+    let face = t; if (t < 0) face = vt[p].find((f) => T[f * 3] === q || T[f * 3 + 1] === q || T[f * 3 + 2] === q);
+    nrm(face, n3); const ex = V[q * 3] - V[p * 3], ey = V[q * 3 + 1] - V[p * 3 + 1], ez = V[q * 3 + 2] - V[p * 3 + 2];
+    let a = ey * n3[2] - ez * n3[1], b = ez * n3[0] - ex * n3[2], c = ex * n3[1] - ey * n3[0]; const l = Math.hypot(a, b, c); if (!l) continue;
+    a /= l; b /= l; c /= l; const d = -(a * V[p * 3] + b * V[p * 3 + 1] + c * V[p * 3 + 2]), w = t === -2 ? colourW : big;
+    addQ(p, a, b, c, d, w); addQ(q, a, b, c, d, w);
+  }
+  // the heap: cheapest collapse first; an entry is stale once either end moved (ver) or went
+  const hc = [], hid = [], ea = [], eb = [], eva = [], evb = [], ep = [], costOf = [];
+  const S = new Float64Array(10);
+  const push = (u, v) => {
+    for (let k = 0; k < 10; k++) S[k] = Q[u * 10 + k] + Q[v * 10 + k];
+    let best = Infinity, pick = 0;
+    for (let c = 0; c < 3; c++) { const x = c === 0 ? V[u * 3] : c === 1 ? V[v * 3] : (V[u * 3] + V[v * 3]) / 2, y = c === 0 ? V[u * 3 + 1] : c === 1 ? V[v * 3 + 1] : (V[u * 3 + 1] + V[v * 3 + 1]) / 2, z = c === 0 ? V[u * 3 + 2] : c === 1 ? V[v * 3 + 2] : (V[u * 3 + 2] + V[v * 3 + 2]) / 2;
+      const e = S[0] * x * x + 2 * S[1] * x * y + 2 * S[2] * x * z + 2 * S[3] * x + S[4] * y * y + 2 * S[5] * y * z + 2 * S[6] * y + S[7] * z * z + 2 * S[8] * z + S[9];
+      if (e < best) { best = e; pick = c; } }
+    const id = ea.length; ea.push(u); eb.push(v); eva.push(ver[u]); evb.push(ver[v]); ep.push(pick); costOf.push(best);
+    let i = hc.length; hc.push(best); hid.push(id);
+    while (i > 0) { const pa = (i - 1) >> 1; if (hc[pa] <= hc[i]) break; [hc[pa], hc[i]] = [hc[i], hc[pa]]; [hid[pa], hid[i]] = [hid[i], hid[pa]]; i = pa; }
+  };
+  const pop = () => {
+    const id = hid[0], lc = hc.pop(), li = hid.pop();
+    if (hc.length) { hc[0] = lc; hid[0] = li; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let s = i; if (l < hc.length && hc[l] < hc[s]) s = l; if (r < hc.length && hc[r] < hc[s]) s = r; if (s === i) break; [hc[s], hc[i]] = [hc[i], hc[s]]; [hid[s], hid[i]] = [hid[i], hid[s]]; i = s; } }
+    return id;
+  };
+  for (const key of edges.keys()) { const p = Math.floor(key / nv); push(p, key - p * nv); }
+  const mark = new Int32Array(nv), na = [0, 0, 0], nb = [0, 0, 0], P3 = [0, 0, 0];
+  let live = nt, stampN = 0;
+  const byErr = maxErr < Infinity;  // with an error: on past the target while collapses stay under it
+  while ((live > target || byErr) && live > 4 && hc.length) {
+    const id = pop(), u = ea[id], v = eb[id];
+    if (dead[u] || dead[v] || eva[id] !== ver[u] || evb[id] !== ver[v]) continue;
+    if (costOf[id] > maxErr && live <= target) break;  // the cheapest left already shows: stop below the target (Fred: the frame's prism on 20 or 30 triangles)
+    const c = ep[id];
+    P3[0] = c === 0 ? V[u * 3] : c === 1 ? V[v * 3] : (V[u * 3] + V[v * 3]) / 2; P3[1] = c === 0 ? V[u * 3 + 1] : c === 1 ? V[v * 3 + 1] : (V[u * 3 + 1] + V[v * 3 + 1]) / 2; P3[2] = c === 0 ? V[u * 3 + 2] : c === 1 ? V[v * 3 + 2] : (V[u * 3 + 2] + V[v * 3 + 2]) / 2;
+    // the fold check: corners next to both ends, against the faces on the edge
+    stampN++; let shared = 0, onEdge = 0;
+    for (const t of vt[u]) if (alive[t]) for (let k = 0; k < 3; k++) { const w = T[t * 3 + k]; if (w !== u) mark[w] = stampN; }
+    const seenW = new Set();
+    for (const t of vt[v]) if (alive[t]) { let hasU = false; for (let k = 0; k < 3; k++) if (T[t * 3 + k] === u) hasU = true; if (hasU) onEdge++;
+      for (let k = 0; k < 3; k++) { const w = T[t * 3 + k]; if (w !== v && w !== u && mark[w] === stampN && !seenW.has(w)) { seenW.add(w); shared++; } } }
+    if (shared > onEdge) continue;
+    // the turn-over check, on every face that stays
+    let ok = true;
+    for (const end of [u, v]) { for (const t of vt[end]) { if (!alive[t]) continue;
+      let hasU = false, hasV = false; for (let k = 0; k < 3; k++) { if (T[t * 3 + k] === u) hasU = true; if (T[t * 3 + k] === v) hasV = true; }
+      if (hasU && hasV) continue;
+      nrm(t, na); const o = end * 3, ox = V[o], oy = V[o + 1], oz = V[o + 2]; V[o] = P3[0]; V[o + 1] = P3[1]; V[o + 2] = P3[2]; nrm(t, nb); V[o] = ox; V[o + 1] = oy; V[o + 2] = oz;
+      const la = Math.hypot(na[0], na[1], na[2]), lb = Math.hypot(nb[0], nb[1], nb[2]);
+      if (lb <= la * 1e-3 || na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] < 0.2 * la * lb) { ok = false; break; } }
+      if (!ok) break; }
+    if (!ok) continue;
+    // collapse u into v
+    dead[u] = 1; V[v * 3] = P3[0]; V[v * 3 + 1] = P3[1]; V[v * 3 + 2] = P3[2];
+    for (let k = 0; k < 10; k++) Q[v * 10 + k] += Q[u * 10 + k];
+    for (const t of vt[u]) { if (!alive[t]) continue;
+      let hasV = false; for (let k = 0; k < 3; k++) if (T[t * 3 + k] === v) hasV = true;
+      if (hasV) { alive[t] = 0; live--; continue; }
+      for (let k = 0; k < 3; k++) if (T[t * 3 + k] === u) T[t * 3 + k] = v;
+      vt[v].push(t); }
+    vt[u] = []; vt[v] = vt[v].filter((t) => alive[t]); ver[v]++;
+    const nb2 = new Set(); for (const t of vt[v]) for (let k = 0; k < 3; k++) { const w = T[t * 3 + k]; if (w !== v) nb2.add(w); }
+    for (const w of nb2) push(v, w);
+  }
+  const keep = new Int32Array(nv).fill(-1), sum = [], tris = [], src = [];
+  for (let t = 0; t < nt; t++) if (alive[t]) { for (let k = 0; k < 3; k++) { const w = T[t * 3 + k]; if (keep[w] < 0) { keep[w] = sum.length / 4; sum.push(V[w * 3], V[w * 3 + 1], V[w * 3 + 2], 1); } tris.push(keep[w]); } src.push(m.src[t]); }
+  return { sum, tris, src };
+}
+
+// chunk16 (0.75): over 65 536 corners, the level goes in chunks of at most 65 536 corners, each with 2-byte indices
+// from its own first corner (out.chunks: [[nv, nt], ...]); else 4-byte indices
+// err (0.76): stop simplifying once a collapse would move the surface more than this, in board units (half the
+// box's height; the board shows a unit as min(w / 1.44, h / 2) * 0.96 * zoom pixels): below `target` if the shape
+// allows (Fred: "le prisme du cadre pourrait tenir sur 20 ou 30 triangles"); 0, by the count alone
+export function meshLevel(positions, indices, target = Infinity, faceColor = null, frame = null, chunk16 = false, err = 0, sketch = false) {
+  const P = positions, nP = Math.floor(P.length / 3);
+  const I = indices ?? Uint32Array.from({ length: nP - nP % 3 }, (_, i) => i);
+  const { lo, hi } = frame ?? meshFrame(P, I);
+  const ctr = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9);
+  const sc = 16000 / Math.max((hi[0] - lo[0]) / 1.44, (hi[1] - lo[1]) / 2, 1e-9);
+  const q = (c, k) => Math.max(-32767, Math.min(32767, Math.round((c - ctr[k]) * sc)));
+  const merge = (cells) => {  // corners on a grid of `cells` along the longest side (Infinity: the same quantized corner); flat and twice-met triangles go
+    const map = new Map(), sum = [], tris = [], seen = new Set(), src = [];
+    const at = (vi) => {
+      const x = P[vi * 3], y = P[vi * 3 + 1], z = P[vi * 3 + 2];
+      const key = cells === Infinity ? ((q(x, 0) + 32768) * 65536 + q(y, 1) + 32768) * 65536 + q(z, 2) + 32768 : (Math.floor((x - lo[0]) / size * cells) * 8192 + Math.floor((y - lo[1]) / size * cells)) * 8192 + Math.floor((z - lo[2]) / size * cells);
+      let n = map.get(key);
+      if (n === undefined) { n = sum.length / 4; map.set(key, n); sum.push(0, 0, 0, 0); }
+      sum[n * 4] += x; sum[n * 4 + 1] += y; sum[n * 4 + 2] += z; sum[n * 4 + 3]++;
+      return n;
+    };
+    const vid = new Map(), node = (vi) => { let n = vid.get(vi); if (n === undefined) { n = at(vi); vid.set(vi, n); } return n; };
+    for (let i = 0; i + 2 < I.length; i += 3) {
+      const a = node(I[i]), b = node(I[i + 1]), c = node(I[i + 2]);
+      if (a === b || b === c || a === c) continue;
+      const s3 = [a, b, c].sort((u, w) => u - w), key = (s3[0] * 4194304 + s3[1]) * 4194304 + s3[2];
+      if (cells !== Infinity) { if (seen.has(key)) continue; seen.add(key); }
+      tris.push(a, b, c); src.push(i / 3);
+    }
+    return { sum, tris, src };
+  };
+  // sketch (0.79, Fred: "an even simpler model at first, so there's almost never a no-model screen"): corners on a
+  // coarse grid, the cells fewer until about `target` triangles; a rough shape in tens of milliseconds, where the
+  // edge collapses below took 0.6-2.8 s on B-spline's pieces and stalled near 2 700 triangles
+  if (sketch) {
+    let cells = 24, m = merge(cells);
+    while (m.tris.length / 3 > target * 1.3 && cells > 3) { cells = Math.max(3, Math.floor(cells * Math.sqrt(target / (m.tris.length / 3)))); m = merge(cells); }
+    return pack(m);
+  }
+  let m = merge(Infinity);
+  // 0.76 (Fred: "il y a des trous dans le cadre", "l'arriere est aussi moins complexe plus lisse"): edge collapses
+  // that cost the least shape go first, so flat backs, walls and frame faces keep few triangles and the relief
+  // the rest; a collapse that would turn a face over is refused. The grid clustering before it streaked tall walls
+  if (m.tris.length / 3 > target || err > 0) m = meshSimplify(m, Math.min(target, m.tris.length / 3), faceColor, err > 0 ? (err * 16000 / sc) ** 2 : Infinity);
+  return pack(m);
+  function pack(m) {
+  const nv0 = m.sum.length / 4, V = new Int16Array(nv0 * 3);
+  for (let n = 0; n < nv0; n++) for (let k = 0; k < 3; k++) V[n * 3 + k] = q(m.sum[n * 4 + k] / m.sum[n * 4 + 3], k);
+  const nt = m.tris.length / 3, spread = (x) => { x = (x | (x << 8)) & 0x00FF00FF; x = (x | (x << 4)) & 0x0F0F0F0F; x = (x | (x << 2)) & 0x33333333; return (x | (x << 1)) & 0x55555555; };
+  const order = Array.from({ length: nt }, (_, i) => i), mort = new Uint32Array(nt);
+  for (let i = 0; i < nt; i++) {
+    let cx = 0, cy = 0; for (let k = 0; k < 3; k++) { cx += V[m.tris[i * 3 + k] * 3]; cy += V[m.tris[i * 3 + k] * 3 + 1]; }
+    const gx = Math.min(1023, Math.max(0, Math.floor((cx / 3 + 32768) / 64))), gy = Math.min(1023, Math.max(0, Math.floor((cy / 3 + 32768) / 64)));
+    mort[i] = (spread(gx) | (spread(gy) << 1)) >>> 0;
+  }
+  order.sort((a, b) => mort[a] - mort[b]);
+  const chunked = chunk16 && nv0 > 65536, renum = new Int32Array(nv0).fill(-1), v = [], T = new (nv0 <= 65536 || chunked ? Uint16Array : Uint32Array)(nt * 3);
+  let nv = 0, base = 0, t0 = 0, stamp = new Int32Array(nv0).fill(-1);
+  const chunks = [];
+  order.forEach((ti, j) => {
+    if (chunked) {  // a new chunk when this triangle's new corners would pass 65 536 (its corners are copied into it)
+      let fresh = 0; for (let k = 0; k < 3; k++) if (stamp[m.tris[ti * 3 + k]] !== chunks.length) fresh++;
+      if (nv - base + fresh > 65536) { chunks.push([nv - base, j - t0]); base = nv; t0 = j; }
+      for (let k = 0; k < 3; k++) { const o = m.tris[ti * 3 + k]; if (stamp[o] !== chunks.length) { stamp[o] = chunks.length; renum[o] = nv++ - base; v.push(V[o * 3], V[o * 3 + 1], V[o * 3 + 2]); } T[j * 3 + k] = renum[o]; }
+      return;
+    }
+    for (let k = 0; k < 3; k++) { const o = m.tris[ti * 3 + k]; if (renum[o] < 0) { renum[o] = nv++; v.push(V[o * 3], V[o * 3 + 1], V[o * 3 + 2]); } T[j * 3 + k] = renum[o]; }
+  });
+  const out = { v: Int16Array.from(v), t: T, nv, nt };
+  if (chunked) { chunks.push([nv - base, nt - t0]); out.chunks = chunks; }
+  if (faceColor) { out.c = new Uint8Array(nt); order.forEach((ti, j) => { out.c[j] = faceColor[m.src[ti]] ?? 0; }); }
+  return out;
+  }
+}
+
+// zoomCut (0.73, moved out 0.75): what one view shows of the piece, half again each way, as a level in the piece's
+// own frame; box: the model's [w, h] on the board. Runs in the cutting worker (or here without one)
+function zoomWin(P, frame, pose, box) {  // which corners one view sees, half again each way, as the board turns the piece
+  const nP0 = Math.floor(P.length / 3);
+  const lo = frame.lo, hi = frame.hi, ctr = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2);
+  const sc = 16000 / Math.max((hi[0] - lo[0]) / 1.44, (hi[1] - lo[1]) / 2, 1e-9);
+  const yaw = pose.yaw * Math.PI / 180, pitch = pose.pitch * Math.PI / 180, cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const [bw, bh] = box;
+  const s = Math.min(bw / 1.44, bh / 2) * 0.96 * pose.zoom, hx = bw * 0.5 / s * 1.5, hy = bh * 0.5 / s * 1.5;  // the window seen, half again
+  const win = [pose.x - hx, pose.y - hy, pose.x + hx, pose.y + hy];
+  const inWin = new Uint8Array(nP0);
+  for (let i = 0; i < nP0; i++) {  // as the board turns it: yaw, then pitch (Mesh3D)
+    const x = (P[i * 3] - ctr[0]) * sc / 16000, y = (P[i * 3 + 1] - ctr[1]) * sc / 16000, z = (P[i * 3 + 2] - ctr[2]) * sc / 16000;
+    const x1 = x * cy + z * sy, z1 = -x * sy + z * cy, y2 = y * cp - z1 * sp;
+    inWin[i] = x1 >= win[0] && x1 <= win[2] && y2 >= win[1] && y2 <= win[3] ? 1 : 0;
+  }
+  return { inWin, win, s, sc };
+}
+// the part of the piece one zoomed view sees, for an app that makes it finer (o.zoomMesh, 0.80 client): the box of the
+// input's corners in the window (piece units) and the size of a board pixel there (piece units)
+function zoomRegion(P, frame, pose, box) {
+  const { inWin, s, sc } = zoomWin(P, frame, pose, box), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < inWin.length; i++) if (inWin[i]) for (let k = 0; k < 3; k++) { const v = P[i * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+  return lo[0] === Infinity ? null : { lo, hi, pixel: 16000 / (sc * s) };
+}
+export function zoomCut(P, I, FC, frame, pose, box, budget, chunk16, errPx = 0) {
+  const nP0 = Math.floor(P.length / 3); I = I ?? Uint32Array.from({ length: nP0 - nP0 % 3 }, (_, i) => i);
+  const { inWin, win, s } = zoomWin(P, frame, pose, box);
+  const keep = [], fc = [];
+  for (let t = 0; t + 2 < I.length; t += 3) if (inWin[I[t]] || inWin[I[t + 1]] || inWin[I[t + 2]]) { keep.push(I[t], I[t + 1], I[t + 2]); if (FC) fc.push(FC[t / 3]); }
+  if (!keep.length) return null;
+  const L = meshLevel(P, Uint32Array.from(keep), budget, FC ? fc : null, frame, chunk16, errPx / s);
+  L.win = win.map((v) => Math.round(v * 1e4) / 1e4);
+  return L;
+}
+
+// lightPart (0.76, Fred: "et si le grossier n'avait juste pas de cadre", "et pas d'epaisseur non plus"): the
+// triangles an app's lightMask keeps (one flag a triangle of the input), with their colours, for the light level
+export function lightPart(P, I, FC, mask) {
+  const nP = Math.floor(P.length / 3); I = I ?? Uint32Array.from({ length: nP - nP % 3 }, (_, i) => i);
+  if (!mask) return { I, FC };
+  const keep = [], fc = [];
+  for (let t = 0; t + 2 < I.length; t += 3) if (mask[t / 3]) { keep.push(I[t], I[t + 1], I[t + 2]); if (FC) fc.push(FC[t / 3]); }
+  return keep.length ? { I: Uint32Array.from(keep), FC: FC ? fc : null } : { I, FC };
+}
+
+// The cutting (0.75, B-spline: cutting the levels on the page froze it 0.8-3 s): in a worker made from these very
+// functions, so the page keeps running; where a worker can't start (Node, a strict CSP), here, as before.
+// cutter.level(id, src | null, target, chunk16, err) and cutter.zoom(id, pose, box, budget, chunk16, errPx) -> Promise<level>
+export function makeCutter() {
+  let w = null, n = 0;
+  const wait = new Map(), local = new Map();
+  try {
+    if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+      const code = [meshFrame, meshSimplify, meshLevel, zoomWin, zoomRegion, zoomCut, lightPart].map(String).join('\n') + `
+const src = new Map();
+onmessage = (e) => {
+  const q = e.data;
+  try {
+    if (q.src) src.set(q.id, { ...q.src, frame: meshFrame(q.src.P, q.src.I), part: q.src.mask ? lightPart(q.src.P, q.src.I, q.src.FC, q.src.mask) : null });
+    const s = src.get(q.id);
+    const r = !s ? null : q.op === 'region' ? zoomRegion(s.P, s.frame, q.pose, q.box) : q.op === 'zoom' ? (q.fine ? zoomCut(q.fine.P, q.fine.I, q.fine.FC, s.frame, q.pose, q.box, q.budget, q.chunk16, q.errPx) : zoomCut(s.P, s.I, s.FC, s.frame, q.pose, q.box, q.budget, q.chunk16, q.errPx)) : q.masked && s.part ? meshLevel(s.P, s.part.I, q.target, s.part.FC, s.frame, q.chunk16, q.err, q.sketch) : meshLevel(s.P, s.I, q.target, s.FC, s.frame, q.chunk16, q.err, q.sketch);
+    postMessage({ n: q.n, r }, r?.v ? [r.v.buffer, r.t.buffer, ...(r.c ? [r.c.buffer] : [])] : []);
+  } catch (err) { postMessage({ n: q.n, err: String(err) }); }
+};`;
+      w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+      w.onmessage = (e) => { const p = wait.get(e.data.n); wait.delete(e.data.n); if (p) e.data.err ? p.reject(new Error(e.data.err)) : p.resolve(e.data.r); };
+      w.onerror = (e) => { console.warn('espPanel: the cutting worker failed; cutting here', e.message ?? e); w = null; for (const p of wait.values()) p.reject(new Error('worker')); wait.clear(); };
+    }
+  } catch (e) { w = null; }
+  const ask = (q) => new Promise((resolve, reject) => { q.n = ++n; wait.set(q.n, { resolve, reject }); w.postMessage(q); });
+  const here = (id, src) => { if (src) local.set(id, { ...src, frame: meshFrame(src.P, src.I), part: src.mask ? lightPart(src.P, src.I, src.FC, src.mask) : null }); return local.get(id); };
+  return {
+    async level(id, src, target, chunk16, err = 0, masked = false, sketch = false) {
+      if (w) { try { return await ask({ op: 'level', id, src, target, chunk16, err, masked, sketch }); } catch (e) { if (w) throw e; } }
+      const s = here(id, src); await new Promise((r) => setTimeout(r, 0)); if (!s) return null;
+      return masked && s.part ? meshLevel(s.P, s.part.I, target, s.part.FC, s.frame, chunk16, err, sketch) : meshLevel(s.P, s.I, target, s.FC, s.frame, chunk16, err, sketch);
+    },
+    async zoom(id, pose, box, budget, chunk16, errPx = 0, fine = null) {  // fine: {P, I, FC}, the app's finer mesh of the view
+      if (w) { try { return await ask({ op: 'zoom', id, pose, box, budget, chunk16, errPx, fine }); } catch (e) { if (w) throw e; } }
+      const s = local.get(id); if (!s) return null;
+      return fine ? zoomCut(fine.P, fine.I, fine.FC, s.frame, pose, box, budget, chunk16, errPx) : zoomCut(s.P, s.I, s.FC, s.frame, pose, box, budget, chunk16, errPx);
+    },
+    async region(id, pose, box) {
+      if (w) { try { return await ask({ op: 'region', id, pose, box }); } catch (e) { if (w) throw e; } }
+      const s = local.get(id); return s ? zoomRegion(s.P, s.frame, pose, box) : null;
+    },
+  };
+}
+
 export function createPanelLink(opts) {
   const app = opts.app;
   // panels: a list, or a function giving the current list (an app whose panes bring their own panels)
@@ -257,6 +573,9 @@ export function createPanelLink(opts) {
 
   let state = 'off';         // off | connecting | linked | lost | version
   let transport = null;      // { kind, send(text): Promise, close() }
+  let helloOwed = false;  // this app said hello on this link and waits for the board's (0.86)
+  let boardUpd = null;  // the board updating itself: its share (0-100), shown in the visible words (phones have no tooltips)
+  let side = null, sideChain = Promise.resolve(), sideRetry = 0;  // the side link for big parts (0.82, openSide)
   let device = null;         // the device's hello
   let rev = 0;
   const values = {};         // every value the app has set: resent after each layout
@@ -357,7 +676,7 @@ export function createPanelLink(opts) {
     if (s !== 'off' && s !== 'lost') awayCheck.seen = true; // it answered (or is answering): it is on
     redrawControls();
     awayKick();
-    onStatusCb({ state: s, message, device: device?.device ?? null, transport: transport?.kind ?? null });
+    onStatusCb({ state: s, message, device: device?.device ?? null, transport: transport?.kind ?? null, side: side?.kind ?? null });
   }
 
   // ---- sending ----
@@ -368,6 +687,175 @@ export function createPanelLink(opts) {
     const t = transport;
     chain = chain.then(() => t.send(text)).catch((e) => { console.warn('espPanel: send failed', e); });
     return chain;
+  }
+  // the big parts (meshes, pictures) go over the side link when there is one (0.82, see openSide), else the link
+  function sendBulk(obj) {
+    if (!side) return sendNow(obj);
+    const text = JSON.stringify(obj) + '\n', s = side;
+    sideChain = sideChain.then(() => s.send(text)).catch((e) => { console.warn('espPanel: send failed (side link)', e); });
+    return sideChain;
+  }
+
+  // model(id, {positions, indices}, {light, full}) (0.59): a 3D piece for a "model" widget; the board turns it
+  // under a finger, zooms with two, and sends "pose" events. positions: x y z flat (a three.js
+  // BufferGeometry's position array; indices: its index, or none). The board shows x right, y up, z toward
+  // the viewer: a relief lying in x y with its height in z faces you. Two levels go, light first: `light`
+  // triangles (default 5000), shown while the full one is on its way (and under a finger with turn "smooth"),
+  // then `full` (default: all of it, Bluetooth too: ~11 KB/s, a 1 MB piece in about a minute and a half). Send it once; again only when the piece
+  // changes (a new layout keeps it). A newer call stops an older one still sending. Resolves with the board's
+  // "meshed" answer for the full level, or null.
+  const modelTok = new Map(), meshWait = new Map();
+  // zoom detail (0.73, Fred: "3 et 4x pour quand on zoom"): model() keeps the app's mesh; when the piece comes to
+  // rest zoomed in (pose final, zoom >= 1.5), the part seen, with a margin, goes to the board as the "zoom"
+  // level, cut from that mesh at up to o.zoomTriangles (60 000). Give model() the finest mesh you have (4x).
+  const modelSrc = new Map(), modelBox = new Map(), zoomTok = new Map();
+  const cutter = makeCutter();
+  async function zoomDetail(id, pose) {
+    const src = modelSrc.get(id);
+    if (!src || !fwAtLeast('0.73') || state !== 'linked' || !(pose.zoom >= 1.5)) return;
+    const tok = (zoomTok.get(id) ?? 0) + 1; zoomTok.set(id, tok);
+    await new Promise((r) => setTimeout(r, 400));  // the finger may come back
+    if (zoomTok.get(id) !== tok || src.busy) return;
+    let L = null, fine = null;
+    const box = modelBox.get(id) ?? [240, 240];
+    // finer than the piece (0.80 client, Fred: "16 is fine, I just want more detail"): the app makes the part the view
+    // sees again, finer (o.zoomMesh(region) -> {positions, indices, faceColor} | null, in the piece's units, colours
+    // as indices into the same colours); region: {lo, hi} the box seen, pixel: the size of a board pixel there
+    if (src.zoomMesh) {
+      try {
+        const region = await cutter.region(id, pose, box);
+        const m = region && zoomTok.get(id) === tok ? await src.zoomMesh({ ...region, pose: { yaw: pose.yaw, pitch: pose.pitch, zoom: pose.zoom, x: pose.x, y: pose.y } }) : null;
+        if (m) fine = { P: m.positions ?? m.position ?? m, I: m.indices ?? m.index ?? null, FC: src.FC ? (m.faceColor ?? null) : null };
+      } catch (e) { console.warn('espPanel: the app\'s zoomMesh', e); }
+      if (zoomTok.get(id) !== tok) return;
+    }
+    try { L = await cutter.zoom(id, pose, box, src.budget, fwAtLeast('0.75'), src.errPx, fine); } catch (e) { console.warn('espPanel: zoom cut', e); }
+    if (!L || zoomTok.get(id) !== tok) return;
+    const head = { nv: L.nv, nt: L.nt, ix: L.t.BYTES_PER_ELEMENT, ...(L.chunks ? { chunks: L.chunks } : {}), ...(src.key ? { key: src.key } : {}), ...(L.c ? { fc: true, pal: src.pal } : {}),
+      view: { yaw: pose.yaw, pitch: pose.pitch, zoom: pose.zoom, x: pose.x, y: pose.y }, win: L.win };
+    await sendLevel(id, 'zoom', L, head, () => zoomTok.get(id) === tok && state === 'linked');
+  }
+  async function sendLevel(id, level, L, head, live) {  // one level in parts; false if cut short
+    const max = device?.max ?? 15360;
+    const bytes = new Uint8Array(L.v.byteLength + L.t.byteLength + (L.c ? L.c.length : 0));
+    bytes.set(new Uint8Array(L.v.buffer, L.v.byteOffset, L.v.byteLength), 0);
+    bytes.set(new Uint8Array(L.t.buffer, L.t.byteOffset, L.t.byteLength), L.v.byteLength);
+    if (L.c) bytes.set(L.c, L.v.byteLength + L.t.byteLength);
+    // the first part also carries the level's head (nv, nt, key, colours, a zoom level's view and window), so
+    // it gets that much less data: a first part over hello.max was dropped by the board (bad-mesh after)
+    const stepFor = (extra) => Math.max(3, Math.floor((max - 160 - id.length - extra) * 3 / 4 / 3) * 3);
+    for (let i = 0; i < bytes.length;) {
+      if (!live()) return false;
+      const step = stepFor(i === 0 ? JSON.stringify(head).length : 0);
+      let bin = ''; const part = bytes.subarray(i, i + step);
+      for (let j = 0; j < part.length; j += 0x8000) bin += String.fromCharCode(...part.subarray(j, j + 0x8000));
+      await sendBulk({ t: 'mesh', id, level, ...(i === 0 ? head : {}), data: btoa(bin), ...(i + step < bytes.length ? { more: true } : {}) });
+      i += step;
+    }
+    return true;
+  }
+  let bleSlow = false;  // Bluetooth: answered writes only (after a garbled message, 0.62)
+  // o.key (Palette 0.65): the app's content key for this piece (a hash of positions and indices, plus
+  // colours later). The board keeps each app's last pieces with their keys over a reload, another app, a
+  // dropped link (link.kept lists them after hello); a call with the same key then shows the kept piece at
+  // once, nothing sent ({have: true} in the answer).
+  const keptOnBoard = {};
+  const fwAtLeast = (v) => { const a = String(device?.device?.fw ?? '0').split('.').map(Number), b = v.split('.').map(Number); for (let i = 0; i < Math.max(a.length, b.length); i++) { if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0); } return true; };
+  // Install a version over Bluetooth (0.78, SPEC 8.5) or the board's USB cable (0.81): bin is the app image (an ArrayBuffer, firmware.bin), with its
+  // sha256 (64 hex) and version. The board asks on its screen first; the person next to it says yes there. Parts of
+  // 16 KB, each answered before the next. Resolves {done: true} (the board restarts into it), or throws (Cancel on
+  // the board, Stop, a link that dropped, a wrong image): the running version stays as it was.
+  let otaWait = null;
+  async function installFirmware(bin, { sha256, version = '', onProgress } = {}) {
+    const usb = transport?.kind === 'usb';  // the board's USB cable too (0.81): someone is at the board either way
+    if (state !== 'linked' || !(usb || transport?.kind === 'bluetooth')) throw new Error('installing needs the board linked over Bluetooth or USB');
+    if (!fwAtLeast(usb ? '0.81' : '0.78')) throw new Error(`this board installs over ${usb ? 'USB from 0.81' : 'Bluetooth from 0.78'} on: let it update over Wi-Fi once first`);
+    if (otaWait) throw new Error('an install is on its way');
+    const bytes = new Uint8Array(bin), PART = 16384;
+    const next = (ms) => new Promise((ok, no) => {
+      const t = setTimeout(() => { otaWait = null; no(new Error('the board did not answer')); }, ms);
+      otaWait = (m) => { clearTimeout(t); otaWait = null; if (m.t === 'error') no(new Error(m.msg ?? m.code)); else if (m.no) no(new Error('cancelled on the board')); else ok(m); };
+    });
+    const b64 = (u) => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+    try {
+      let w = next(120000);  // the person answers on the board: 2 min
+      onProgress?.({ phase: 'asking', got: 0, size: bytes.length });
+      sendNow({ t: 'ota', size: bytes.length, sha256: String(sha256 ?? '').toLowerCase(), version: String(version) });
+      await w;
+      for (let at = 0; at < bytes.length; at += PART) {
+        const end = Math.min(bytes.length, at + PART);
+        w = next(20000);
+        sendNow({ t: 'otapart', data: b64(bytes.subarray(at, end)), more: end < bytes.length });
+        const m = await w;
+        onProgress?.({ phase: m.done ? 'done' : 'sending', got: end, size: bytes.length });
+        if (m.done) return { done: true };
+      }
+      throw new Error('the board did not finish the install');
+    } finally { otaWait = null; }
+  }
+  async function model(id, mesh, o = {}) {
+    if (state !== 'linked') return null;
+    const tok = (modelTok.get(id) ?? 0) + 1; modelTok.set(id, tok);
+    const key = o.key ? String(o.key).slice(0, 64) : '';
+    if (key && fwAtLeast('0.65')) {
+      const asked = new Promise((resolve) => meshWait.set(`${id}:have`, resolve));
+      await sendBulk({ t: 'mesh', id, key, use: true });
+      const have = await Promise.race([asked, new Promise((r) => setTimeout(() => r(null), 5000))]);
+      meshWait.delete(`${id}:have`);
+      if (have?.have) { keptOnBoard[id] = key; return have; }
+      if (modelTok.get(id) !== tok || state !== 'linked') return null;
+    }
+    // levels: light (first, quick), full, and since 0.72 fine (Fred: "3 version"): with a board on 0.72+ and an input
+    // finer than full (100 000 triangles unless o.full says), the whole input goes last as "fine", drawn when the
+    // piece is still. Older boards: full is the whole piece (Fred, 0.63), Bluetooth too
+    const three = fwAtLeast('0.72');
+    const full = o.full ?? (three ? 100000 : Infinity), light = Math.min(o.light ?? 5000, full), fine = three ? Math.min(o.fine ?? 0, 250000) : 0;  // fine: none by default from 0.76 (Fred: "2 min c'est enorme", the zoom detail shows the close-ups); o.fine asks for one; a level is at most 4 MB on the board
+    const P = mesh.positions ?? mesh.position ?? mesh, I = mesh.indices ?? mesh.index ?? null;
+    // colours (0.67): o.colors (or mesh.colors), up to 256 '#rrggbb' (or 0xrrggbb), and o.faceColor (or
+    // mesh.faceColor), one index into them for each triangle of the input. Put them in the key too.
+    const colors = o.colors ?? mesh.colors ?? null, FC = colors ? (o.faceColor ?? mesh.faceColor ?? null) : null;
+    const pal = colors && FC ? colors.slice(0, 256).map((c) => { const n = typeof c === 'number' ? c : parseInt(String(c).replace('#', ''), 16) || 0; return ((n >> 19 & 31) << 11) | ((n >> 10 & 63) << 5) | (n >> 3 & 31); }) : null;
+    // cut in the worker (0.75), each level while the one before goes out; over 65 536 corners in 2-byte chunks (0.75)
+    // o.lightMask (or mesh.lightMask, 0.76): one flag a triangle of the input, true for those the light level shows: a
+    // relief's face alone, say, without its frame, walls and back, which come with the full level
+    const lightMask = o.lightMask ?? mesh.lightMask ?? null;
+    const FCx = pal ? FC : null, chunk16 = fwAtLeast('0.75'), nIn = I ? Math.floor(I.length / 3) : Math.floor(P.length / 9);
+    const src = { P, I, FC: FCx, pal, key, budget: o.zoomTriangles ?? 30000, busy: true, zoomMesh: typeof o.zoomMesh === 'function' ? o.zoomMesh : null };  // 30 000 from 0.76: ~25 s over Bluetooth (Fred: "Ok")
+    modelSrc.set(id, src); zoomTok.set(id, (zoomTok.get(id) ?? 0) + 1);  // a zoom level on its way stops: another piece
+    const want = nIn <= light ? [['full', light]] : [['light', light], ['full', full]];
+    // a sketch first (0.76, Fred: "instead of no model there could be a very simple one instantly"): about `sketch`
+    // triangles as the light level, which the board shows at once and swaps for the real light one when that's whole.
+    // From a coarse grid (0.79, Fred: "an even simpler model at first"): 20-50 ms to cut and ~4 KB, where the edge
+    // collapses took 0.6-2.8 s and gave ~2 600 broken triangles (~35 KB, 3 s over Bluetooth) on B-spline's pieces
+    const sketch = o.sketch ?? 300;
+    if (fwAtLeast('0.76') && sketch > 0 && want[0][0] === 'light' && light > sketch * 2) want.unshift(['light', sketch, 'sketch']);
+    if (fine > full && nIn > full) want.push(['fine', fine]);
+    let sent = false;
+    // the full and finer levels stop at errorPx (1) pixel off the input at zoom 1 in the model's box, below their
+    // count when the shape allows; light goes by its count. Fred chose 1 px from pictures at 0.25-4 px (frame piece:
+    // 128k in, 27k out, ~4 % of pixels a shade off); the zoom level keeps the same pixels at its zoom, so finer
+    const box = modelBox.get(id) ?? [240, 280], pxUnit = Math.min(box[0] / 1.44, box[1] / 2) * 0.96, errPx = o.errorPx ?? 1;
+    src.errPx = errPx;
+    // the sketch takes the whole piece, not lightMask's part: a grid that coarse breaks a relief's face into pieces
+    const cut = (t, k) => { const lt = want[k][0] === 'light', sk = want[k][2] === 'sketch', r = cutter.level(id, sent ? null : { P, I, FC: FCx, mask: lightMask }, t, chunk16, lt ? 0 : errPx / pxUnit, lt && !sk, sk); sent = true; return r; };
+    let next = cut(want[0][1], 0), prev = null, last = null;
+    for (let k = 0; k < want.length; k++) {
+      let L;
+      try { L = await next; } catch (e) { console.warn('espPanel: cutting the model', e); return null; }
+      if (modelTok.get(id) !== tok || state !== 'linked') return null;
+      if (k + 1 < want.length) next = cut(want[k + 1][1], k + 1);  // the next level cuts while this one goes
+      const level = want[k][0];
+      if (!L || (prev && L.nt <= prev.nt)) continue;  // no finer than the one before: not sent
+      prev = L;
+      const done = new Promise((resolve) => meshWait.set(`${id}:${level}`, resolve));
+      const head = { nv: L.nv, nt: L.nt, ix: L.t.BYTES_PER_ELEMENT, ...(L.chunks ? { chunks: L.chunks } : {}), ...(key ? { key } : {}), ...(L.c ? { fc: true, pal } : {}) };
+      if (!await sendLevel(id, level, L, head, () => modelTok.get(id) === tok && state === 'linked')) { meshWait.get(`${id}:${level}`)?.(null); return null; }
+      last = await Promise.race([done, new Promise((r) => setTimeout(() => r(null), 60000))]);
+      meshWait.delete(`${id}:${level}`);
+      if (!last) return null;
+    }
+    src.busy = false;
+    return last;
   }
 
   // ---- pictures (SPEC 4.8): the app's canvas or render on the device ----
@@ -392,16 +880,18 @@ export function createPanelLink(opts) {
   async function sendPicture(id, jpg) {
     const max = device?.max ?? 15360;
     const idb = new TextEncoder().encode(id);
-    if (transport?.sendBin) {  // Wi-Fi: binary parts [id length][id][more][bytes]
+    const bt = side ?? transport;  // the side link (cloud) when there is one
+    if (bt?.sendBin) {  // Wi-Fi, cloud: binary parts [id length][id][more][bytes]
       const step = max - idb.length - 16;
+      let c = side ? sideChain : chain;
       for (let i = 0; i < jpg.length; i += step) {
         const part = jpg.subarray(i, i + step), buf = new Uint8Array(2 + idb.length + part.length);
         buf[0] = idb.length; buf.set(idb, 1); buf[1 + idb.length] = i + step < jpg.length ? 1 : 0; buf.set(part, 2 + idb.length);
-        const t = transport;
         lastTx = Date.now();
-        chain = chain.then(() => t.sendBin(buf)).catch((e) => { console.warn('espPanel: send failed', e); });
+        c = c.then(() => bt.sendBin(buf)).catch((e) => { console.warn('espPanel: send failed', e); });
       }
-      return chain;
+      if (bt === side) sideChain = c; else chain = c;
+      return c;
     }
     const step = Math.floor((max - 120 - idb.length) * 3 / 4 / 3) * 3;  // Bluetooth: JSON, base64 parts
     for (let i = 0; i < jpg.length; i += step) {
@@ -507,7 +997,39 @@ export function createPanelLink(opts) {
   // title, and labels { connect, stop, disconnect, takeOver, bluetooth } to rename the buttons.
   // It takes the app's own font and colours (inherit / currentColor); style it with the .esp-connect classes.
   const wsOk = () => typeof location === 'undefined' || location.protocol !== 'https:'; // https pages cannot open ws:// (mixed content)
+  // ---- the cloud link (Palette 0.64, SPEC 8.8): the board keeps a connection to the hub on Fred's worker;
+  // an app pairs ONCE with the 6-digit code on the board's waiting screen (per site: kept in this origin's
+  // storage, shared by every app on it) and then reaches the board from anywhere, the iPad and the https live
+  // sites included, at Wi-Fi speed. Keyed on the board and the pairing, never on a project's name.
+  const CLOUD = (opts.cloud ?? 'https://projects-dansemur.dansemur.workers.dev').replace(/\/+$/, '');
+  const cloudKey = 'espPanel.cloud';
+  const cloudPairing = () => { try { return JSON.parse(storage?.getItem(cloudKey) || 'null'); } catch { return null; } };
+  async function pairCloud(code) {
+    const r = await fetch(`${CLOUD}/panel/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: String(code ?? ''), app: app.id }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.token) throw new Error(j.error ?? `pairing failed (${r.status})`);
+    try { storage?.setItem(cloudKey, JSON.stringify({ board: j.board, name: j.name, token: j.token })); } catch (e) { report(`storage write failed: ${e.message}`); }
+    return { board: j.board, name: j.name };
+  }
+  function forgetCloud() { try { storage?.removeItem?.(cloudKey); } catch (e) { console.warn('espPanel: storage', e); } }
+  // ask for the code (the app may give its own dialog: opts.askCode() -> the code, or null to cancel)
+  async function askAndPair(o = {}) {
+    const ask = o.askCode ?? opts.askCode ?? (() => (typeof prompt === 'function' ? prompt('Cloud code shown on the board (6 digits):') : null));
+    for (let i = 0; i < 3; i++) {
+      const code = await ask();
+      if (!code) { status('off', 'no cloud code given'); return false; }
+      try { await pairCloud(code); return true; } catch (e) { report(e.message); if (/too many/.test(e.message)) { status('off', e.message); return false; } }
+    }
+    status('off', 'cloud code refused'); return false;
+  }
   const bleOk = () => typeof navigator !== 'undefined' && !!navigator.bluetooth;
+  // USB (0.80, Fred: "je veux android usb"): the board's own USB port (Espressif 0x303A). Android Chrome: WebUSB on the
+  // board's CDC data interface (Web Serial there lists only wired ports the phone exposes, mostly none); a computer:
+  // Web Serial (Windows keeps the CDC interface for its own driver, so WebUSB can't claim it there)
+  const ESP_USB = 0x303a;
+  const onAndroid = () => typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent ?? '');
+  const usbWay = () => typeof navigator === 'undefined' ? null : onAndroid() ? (navigator.usb ? 'webusb' : null) : navigator.serial ? 'serial' : navigator.usb ? 'webusb' : null;
+  const usbOk = () => !!usbWay();
   // ---- is the board on? (controls with hideWhenAway) ----
   // A quick check, every 3 s while the board is not seen (every 10 s after 2 minutes of nothing), eased
   // off the moment it answers (then a slow re-check to notice it going off: 10 s on Wi-Fi, 60 s on
@@ -523,6 +1045,9 @@ export function createPanelLink(opts) {
   const onVisible = () => { if (!document.hidden) awayKick(); };
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
   async function boardAnswers(o) {
+    if (load('kind', '') === 'cloud' && cloudPairing()) {  // the hub says if the board is on it
+      try { const r = await fetch(`${CLOUD}/panel/status?token=${cloudPairing().token}`, { cache: 'no-store' }); return r.ok ? !!(await r.json()).online : null; } catch { return null; }
+    }
     if (wsOk()) {
       const u = new URL((o.url ?? load('ws', '') ?? '') || `ws://${o.host ?? 'esp32-lab.local'}:82/panel`);
       const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 4000); // the first lookup of a .local name can be slow
@@ -608,12 +1133,33 @@ export function createPanelLink(opts) {
   // A user's Connect TAKES the board (Fred, 2026-12-20: a warning, not a refusal): if another app has
   // it, that app is told "taken" (its panels come back on its screen) and this one says whose it was.
   // Reconnects by themselves (autoConnect, retries) never take: two open apps never fight over it.
-  function connectAuto(o = {}) {  // from a user click: Bluetooth's picker needs one
+  // From a user click, in Fred's order ("USB first, Wi-Fi then Bluetooth", 0.80): an allowed board on a USB cable
+  // (no chooser: a first USB board comes from the USB button), then Wi-Fi (ws:// on an http page, the cloud when
+  // paired on https), then Bluetooth's chooser (which needs the click: the USB check takes a few ms, well inside it)
+  function connectAuto(o = {}) {
+    if ((o.via ?? 'auto') === 'auto' && o.usb !== false && usbOk()) {
+      awayCheck.asked = true; takeNext = true; holder = null; retry = 0;
+      status('connecting', 'USB?');
+      usbAllowed().then(async (has) => { if (!has || !(await connectUsb(false))) connectRest(o); });
+      return true;
+    }
+    return connectRest(o);
+  }
+  function connectRest(o = {}) {
     awayCheck.asked = true;
     takeNext = true; holder = null; retry = 0;
     const via = o.via ?? 'auto';
     const url = o.url ?? `ws://${o.host ?? 'esp32-lab.local'}:82/panel`;
+    if (via === 'usb') { connectUsb(true); return true; }
     if (via === 'wifi' || (via === 'auto' && wsOk())) { save('kind', 'websocket'); connectWebSocket(url); return true; }
+    // the cloud: asked for, or paired already (Wi-Fi speed from anywhere), or no Bluetooth here (the iPad). Otherwise
+    // Bluetooth, which on a 0.77 board hands over to the cloud by itself (below: cloudcode)
+    if (via === 'cloud' || (via === 'auto' && (cloudPairing() || !bleOk()))) {
+      if (cloudPairing()) { connectCloud(); return true; }
+      status('connecting', 'cloud: the code on the board');
+      askAndPair(o).then((ok) => { if (ok) connectCloud(); });
+      return true;
+    }
     if (!bleOk()) {
       status('off', wsOk() ? 'this browser has no Bluetooth (use Chrome or Edge)'
                            : 'this page reaches the board by Bluetooth only, and this browser has none: use Chrome or Edge on a computer or Android');
@@ -635,7 +1181,7 @@ export function createPanelLink(opts) {
   // Any number of them may be on the page: they all follow the same link.
   function connectControl(container, o = {}) {
     const compact = !!o.compact;
-    const L = { connect: 'Connect', stop: 'Stop', disconnect: 'Disconnect', takeOver: 'Take over', bluetooth: 'Bluetooth',
+    const L = { connect: 'Connect', stop: 'Stop', disconnect: 'Disconnect', takeOver: 'Take over', bluetooth: 'Bluetooth', usb: 'USB',
                 connecting: 'Connecting…', lost: 'Retrying…', ...(o.labels ?? {}) };
     const title = o.title ?? 'Board';
     if (L.linked === undefined) L.linked = title;
@@ -664,9 +1210,10 @@ export function createPanelLink(opts) {
       }
       const dot = document.createElement('span');
       dot.className = 'esp-connect-dot';
-      const via = transport?.kind === 'bluetooth' ? 'Bluetooth' : transport?.kind === 'websocket' ? 'Wi-Fi' : '';
+      const via = (transport?.kind === 'bluetooth' ? 'Bluetooth' : transport?.kind === 'websocket' ? 'Wi-Fi' : transport?.kind === 'cloud' ? 'cloud' : transport?.kind === 'usb' ? 'USB' : '') + (side ? ' + cloud' : '');
       const who = holder?.app?.name ?? holder?.app?.id ?? 'another app';
       const words = state === 'linked' ? `${title}: linked${via ? ` (${via})` : ''}`
+        : state === 'connecting' && boardUpd !== null ? `${title}: ${boardUpd >= 100 ? 'board restarting…' : `board updating ${boardUpd} %`}`
         : state === 'connecting' ? `${title}: connecting…`
         : state === 'lost' ? `${title}: lost, retrying…`
         : state === 'busy' ? `${title}: in use by ${who}`
@@ -675,6 +1222,7 @@ export function createPanelLink(opts) {
         : `${title}: off`;
       if (compact) {
         const [word, act, hint] = state === 'linked' ? [L.linked, o.onLinkedClick ? () => o.onLinkedClick() : () => disconnect(), o.onLinkedClick ? '' : 'click to disconnect']
+          : state === 'connecting' && boardUpd !== null ? [boardUpd >= 100 ? 'Restarting…' : `Updating ${boardUpd} %`, () => disconnect(), 'click to stop']
           : state === 'connecting' ? [L.connecting, () => disconnect(), 'click to stop']
           : state === 'lost' ? [L.lost, () => disconnect(), 'click to stop']
           : state === 'taken' ? [L.connect, take, 'click to take it back']
@@ -689,6 +1237,7 @@ export function createPanelLink(opts) {
           ic.innerHTML = BOARD_ICON;
           b.setAttribute('aria-label', word);
           b.append(ic, dot);
+          if (state === 'connecting' && boardUpd !== null) b.append(w);  // the board updating: the share in sight
         } else b.append(dot, w);
         b.title = [words, lastMsg && state !== 'version' && lastMsg !== 'turned off' ? lastMsg : '', hint].filter(Boolean).join(' · ');
         if (!act) b.disabled = true;
@@ -705,7 +1254,8 @@ export function createPanelLink(opts) {
       else if (state === 'busy' || state === 'taken') root.append(btn('esp-connect-button', L.connect, take)); // Connect takes it
       else if (state !== 'version') {
         root.append(btn('esp-connect-button', L.connect, () => connectAuto(o)));
-        if ((o.via ?? 'auto') === 'auto' && wsOk() && bleOk()) root.append(btn('esp-connect-alt', L.bluetooth, () => connectAuto({ ...o, via: 'bluetooth' })));
+        if ((o.via ?? 'auto') === 'auto' && bleOk() && (wsOk() || cloudPairing())) root.append(btn('esp-connect-alt', L.bluetooth, () => connectAuto({ ...o, via: 'bluetooth' })));
+        if ((o.via ?? 'auto') === 'auto' && usbOk() && o.usb !== false) root.append(btn('esp-connect-alt', L.usb, () => connectAuto({ ...o, via: 'usb' })));
         if (state === 'off' && lastMsg && lastMsg !== 'turned off') { const m = document.createElement('span'); m.className = 'esp-connect-msg'; m.textContent = lastMsg; root.append(m); }
       }
     };
@@ -905,7 +1455,12 @@ export function createPanelLink(opts) {
     try { m = JSON.parse(line); } catch (e) { report(`unreadable message from the device: ${line.slice(0, 80)}`); return; }
     switch (m.t) {
       case 'hello':
+        // only an answer to this app's own hello on this link (0.86): on Bluetooth every tab of the browser hears the
+        // board's hello for another tab, and taking it, this one sent its layout without a hello of its own
+        if (!helloOwed) break;
+        helloOwed = false;
         taking = false;
+        boardUpd = null;
         clearTimeout(helloTimer);
         device = m;
         if (m.v !== PROTO_V) {
@@ -915,35 +1470,75 @@ export function createPanelLink(opts) {
           return;
         }
         retry = 0;
-        {
-          const from = m.took?.app?.name ?? '';  // this connect took the board from that app
-          status('linked', from ? `took the board from ${from}` : '');
-          if (awayCheck.asked) toast(from ? `Took the board from ${from}` : 'Board connected', 'ok');  // a connect the user asked for
-          awayCheck.asked = false;
+        // Bluetooth hands over to the cloud (0.77, Fred: "le bluetooth prouve que je suis la", "quand j'ai pas de
+        // wifi on bascule sur bluetooth"): the board gives its cloud code over Bluetooth alone; with the board on the
+        // cloud, this pairs and goes there (meshes 4-5 times faster); else, or after 2 s, it stays on Bluetooth
+        // From 0.82 (Fred: "un lien pour un aspect et un autre pour un autre aspect"): Bluetooth stays the link
+        // (touches, values, the view: quick), and the cloud opens beside it for the meshes and pictures (openSide)
+        if (transport?.kind === 'bluetooth' && (opts.preferCloud ?? true) && fwAtLeast('0.82') && Date.now() - cloudFailAt > 60000) {
+          askSide();
+          linkedOn(m);
+          break;
         }
-        sync();
-        if (motionRate) sendNow({ t: 'motion', rate: motionRate }); // tilt was on: on again after a reconnect
+        if (transport?.kind === 'bluetooth' && (opts.preferCloud ?? true) && fwAtLeast('0.77') && Date.now() - cloudFailAt > 60000) {
+          sendNow({ t: 'cloudcode' });
+          clearTimeout(cloudTry); cloudTry = setTimeout(() => { cloudTry = 0; linkedOn(m); }, 2000);
+          break;
+        }
+        linkedOn(m);
         break;
+      case 'cloudcode': {
+        if (!cloudTry) break;
+        clearTimeout(cloudTry); cloudTry = 0;
+        if (fwAtLeast('0.82')) { if (m.up && m.code) openSide(m.code); break; }
+        const hello = device;
+        if (!m.up || !m.code) { linkedOn(hello); break; }
+        (async () => {
+          try { await pairCloud(m.code); } catch (e) { report(`cloud pairing over Bluetooth: ${e.message}`); linkedOn(hello); return; }
+          const t = transport; transport = null; device = null;  // Bluetooth let go quietly (its drop sees no transport)
+          try { t?.close(); } catch {}
+          takeNext = true; save('kind', 'cloud'); connectCloud();
+        })();
+        break;
+      }
       case 'motion': try { motionCb?.(m); } catch (e) { console.error('espPanel: motion callback', e); } break;
       case 'need': sendIcons(m.icons ?? []); break;
-      case 'sizes': for (const [id, wh] of Object.entries(m.images ?? {})) imgBox.set(id, wh); break;
+      case 'sizes': for (const [id, wh] of Object.entries(m.images ?? {})) imgBox.set(id, wh); for (const [id, wh] of Object.entries(m.models ?? {})) modelBox.set(id, wh); break;
       case 'shown': imageDone(m.id, m); break;
+      case 'meshed': meshWait.get('have' in m ? `${m.id}:have` : `${m.id}:${m.level}`)?.(m); break;
+      case 'kept': for (const k of Object.keys(keptOnBoard)) delete keptOnBoard[k]; Object.assign(keptOnBoard, m.models ?? {}); break;
       case 'event':
         if (m.rev !== rev && m.kind !== 'up') return; // from an older layout (SPEC 4.2); an "up" always counts: a jog must stop
         // the board shows this value already: keep it as the one to send with the next layout, so a resend never
         // brings back an older one (the app's answer goes on top if it changes it)
         if (m.kind === 'value' && 'value' in m && m.id in values) mergeInto(values, { [m.id]: { value: m.value } });
+        // a model's pose too (B-spline, Fred: "when I rotate the view it jumps back before following again"): kept, not
+        // sent, so an app never echoes it with set(). An echo landed after the release, behind mesh parts over
+        // Bluetooth, and snapped the board back to that pose while the finger had already started the next turn
+        if (m.kind === 'pose' && m.final) mergeInto(values, { [m.id]: Object.fromEntries(['yaw', 'pitch', 'zoom', 'x', 'y'].filter((k) => k in m).map((k) => [k, m[k]])) });
+        if (m.kind === 'pose' && m.final && opts.zoomDetail !== false) zoomDetail(m.id, m);  // 0.73
         onEvent(m);
         break;
       case 'page': if (m.id) save('page', m.id); break;
       case 'ping': sendNow({ t: 'pong', n: m.n }); break;
       case 'pong': break;
+      case 'ota': otaWait?.(m); break;
+      // the board updating itself from the site (0.81, Fred: "it looks frozen"): every 2 %, then it restarts and the
+      // link comes back by itself; meanwhile the app shows it (state connecting, the words say so) and sends nothing
+      case 'updating':
+        if (m.pct < 0) { boardUpd = null; if (state === 'connecting') status('linked', 'the board\'s update failed: it runs as before'); break; }
+        boardUpd = m.pct;
+        status('connecting', m.pct >= 100 ? 'the board restarts into its update' : `the board is updating: ${m.pct} %`);
+        break;
       case 'error':
+        if (m.about === 'ota' || m.about === 'otapart') { otaWait?.(m); break; }
         if ((m.code === 'busy' || m.code === 'taken') && m.for && m.for !== app.id) break; // meant for another app on a shared Bluetooth link
         if (m.code === 'busy' && taking) break; // the "busy" sent on connect, before our take-over hello landed
         if (m.code === 'taken') { takenBy = m.by?.app?.name ?? (m.msg ?? '').replace(/^taken over by /, ''); toast(`${takenBy || 'Another app'} took the board`, 'info'); }
         if (m.code === 'busy' || m.code === 'taken') { refused(m.code, m.msg ?? '', m.holder ?? null); break; }
         if (m.code === 'bad-image') for (const id of imgQ.keys()) imageDone(id, null);
+        if (m.code === 'bad-mesh' || m.code === 'too-big') for (const r of meshWait.values()) r(null);
+        if (m.code === 'bad-json' && transport?.kind === 'bluetooth' && !bleSlow) { bleSlow = true; console.warn('espPanel: Bluetooth writes without an answer garbled a message: back to answered writes'); }
         onStatusCb({ state, message: `device: ${m.code} ${m.msg ?? ''}`, device: device?.device ?? null, transport: transport?.kind ?? null }); break;
       default: if (m.t?.startsWith('_')) onEvent(m); // dev-only answers (SPEC 8.2), for tests
     }
@@ -961,11 +1556,13 @@ export function createPanelLink(opts) {
 
   // ---- link up / down ----
   function linkUp(t) {
+    closeSide();  // a new link: any side link belonged to the old one
     transport = t;
     rxBuf = '';
     lastRx = Date.now();
     status('connecting', 'saying hello');
     taking = takeNext; takeNext = false;
+    helloOwed = true;
     sendNow(taking ? { t: 'hello', v: PROTO_V, role: 'app', app, take: true } : { t: 'hello', v: PROTO_V, role: 'app', app });
     clearTimeout(helloTimer);
     helloTimer = setTimeout(() => { if (state === 'connecting') linkGone('the device did not answer'); }, 4000);
@@ -986,8 +1583,76 @@ export function createPanelLink(opts) {
     status(code, msg);
   }
 
+  async function allowedBle() {  // the board's Bluetooth device this browser already allowed (no picker), if any
+    if (bleDev) return bleDev;
+    const id = load('ble', '');
+    if (!id || !navigator.bluetooth?.getDevices) return null;
+    try { return (await navigator.bluetooth.getDevices()).find((d) => d.id === id) ?? null; } catch { return null; }
+  }
+  // the link is up (after hello, or after a Bluetooth link that stayed): the app's status, then its panels
+  function linkedOn(m) {
+    {
+      const from = m.took?.app?.name ?? '';  // this connect took the board from that app
+      status('linked', from ? `took the board from ${from}` : '');
+      if (awayCheck.asked) toast(from ? `Took the board from ${from}` : 'Board connected', 'ok');  // a connect the user asked for
+      awayCheck.asked = false;
+    }
+    sync();
+    if (motionRate) sendNow({ t: 'motion', rate: motionRate }); // tilt was on: on again after a reconnect
+  }
+  let cloudTry = 0, cloudFailAt = 0;  // a Bluetooth hello waiting for the cloud code (0.77); when the cloud last failed
+  // The side link (0.82): on Bluetooth, the board's cloud code (asked over Bluetooth: someone is at the board)
+  // pairs, and a second cloud connection says hello with "side": true. From then on the meshes and pictures go
+  // there, 4-5 times faster, while touches, values and the view stay on Bluetooth. The cloud failing changes
+  // nothing: Bluetooth carries everything, as before
+  function askSide() {
+    sendNow({ t: 'cloudcode' });
+    clearTimeout(cloudTry); cloudTry = setTimeout(() => { cloudTry = 0; }, 3000);
+  }
+  function closeSide() {
+    clearTimeout(sideRetry);
+    const s = side; side = null;
+    try { s?.close(); } catch {}
+  }
+  async function openSide(code) {
+    if (side || transport?.kind !== 'bluetooth') return;
+    const main = transport;
+    try { await pairCloud(code); } catch (e) { report(`cloud beside Bluetooth: ${e.message}`); cloudFailAt = Date.now(); return; }
+    const p = cloudPairing();
+    if (!p || transport !== main) return;
+    let ws, up = false, done = false;
+    try { ws = new WebSocket(`${CLOUD.replace(/^http/, 'ws')}/panel/app?token=${p.token}`); } catch (e) { return; }
+    ws.binaryType = 'arraybuffer';
+    const s = { kind: 'cloud', send: async (text) => ws.send(text), sendBin: async (buf) => ws.send(buf), close: () => { done = true; try { ws.close(); } catch {} } };
+    const drop = () => {
+      if (done) return; done = true;
+      try { ws.close(); } catch {}
+      if (side === s) { side = null; redrawControls(); }
+      if (!up) { cloudFailAt = Date.now(); return; }
+      clearTimeout(sideRetry);  // it was up: try again in 20 s while Bluetooth stays
+      sideRetry = setTimeout(() => { if (transport === main && !side && state === 'linked') askSide(); }, 20000);
+    };
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: PROTO_V, role: 'app', app, side: true }) + '\n');
+    ws.onmessage = (e) => {
+      if (typeof e.data !== 'string') return;
+      if (e.data.startsWith('{"t":"_cloud"')) { try { if (JSON.parse(e.data).ev === 'closed') drop(); } catch {} return; }
+      for (const raw of e.data.split('\n')) {
+        const line = raw.trim();
+        if (!line.startsWith('{')) continue;
+        if (!up) {  // the board's first answer: {"t":"side","ok":true}, or a refusal
+          let m = {}; try { m = JSON.parse(line); } catch {}
+          if (m.t === 'side' && m.ok && transport === main && !side) { up = true; side = s; redrawControls(); } else drop();
+          continue;
+        }
+        if (transport === main) handle(line);  // its answers (meshed, shown) are the board's like any other
+      }
+    };
+    ws.onclose = drop;
+  }
   function linkGone(why) {
-    clearTimeout(helloTimer);
+    clearTimeout(helloTimer); clearTimeout(cloudTry); cloudTry = 0;
+    closeSide();
+    otaWait?.({ t: 'error', msg: `the link dropped: ${why}` });
     const t = transport;
     transport = null;
     device = null;
@@ -997,7 +1662,9 @@ export function createPanelLink(opts) {
     showOnScreen(); // the panels come back at once (SPEC 8.7)
     if (!want) { status('off', why); return; }
     status('lost', why);
-    const delay = Math.min(4000, 1000 * 2 ** retry++); // at most 4 s: the board shows up fast once it is on
+    // at most 4 s: the board shows up fast once it is on; 15 s while the hub says the board is not on it
+    const delay = offlineWait ? 15000 : Math.min(4000, 1000 * 2 ** retry++);
+    offlineWait = false;
     clearTimeout(retryTimer);
     retryTimer = setTimeout(reconnect, delay);
   }
@@ -1028,7 +1695,19 @@ export function createPanelLink(opts) {
       kind: 'bluetooth',
       async send(text) {
         const bytes = enc.encode(text);
-        for (let i = 0; i < bytes.length; i += BLE_WRITE) await rx.writeValueWithResponse(bytes.slice(i, i + BLE_WRITE));
+        // 0.62: packets of mtu - 3 (at most 512), one in 8 answered: several go in one connection event instead of
+        // one write and its answer per event, and none is split by the phone (512-byte writes on Android's 256
+        // MTU were two packets and two answers each). All unanswered lost packets: the board's Bluetooth stack
+        // drops what it can't buffer; one answer in 8 paces it. Measured from Windows (MTU 517, ble_speed_test.py):
+        // 3 KB/s answered, 11 KB/s one in 8, 13-18 one in 16. A garbled message (bad-json) puts this link back
+        // on answered 512-byte writes.
+        const fast = !bleSlow && rx.properties?.writeWithoutResponse && device?.mtu > 23;
+        const step = fast ? Math.min(512, device.mtu - 3) : BLE_WRITE;
+        for (let i = 0, k = 0; i < bytes.length; i += step, k++) {
+          const part = bytes.slice(i, i + step);
+          if (fast && k % 8 !== 7 && i + step < bytes.length) await rx.writeValueWithoutResponse(part);
+          else await rx.writeValueWithResponse(part);
+        }
       },
       close() { if (dev.gatt.connected) dev.gatt.disconnect(); },
     });
@@ -1056,6 +1735,132 @@ export function createPanelLink(opts) {
     }
   }
 
+  let offlineWait = false;
+  function connectCloud() {
+    const p = cloudPairing();
+    if (!p) { status('off', 'not paired with a board on the cloud'); return; }
+    want = true;
+    save('kind', 'cloud');
+    save('auto', '1');
+    status('connecting', `cloud: ${p.name ?? p.board}`);
+    let ws, why = '';
+    try { ws = new WebSocket(`${CLOUD.replace(/^http/, 'ws')}/panel/app?token=${p.token}`); } catch (e) { linkGone(e.message); return; }
+    ws.binaryType = 'arraybuffer';
+    // the hub closes with a notice first ({t:'_cloud', ev:'closed', code, why}): close on it at once
+    const shut = (code, reason) => {
+      if (why) return;
+      why = reason || 'cloud link closed';
+      if (code === 4003) { forgetCloud(); want = false; why = 'the cloud pairing is no longer valid: connect again with the code on the board'; }
+      if (code === 4004) offlineWait = true;
+      if (state !== 'linked' || code === 4004) cloudFailAt = Date.now();  // never linked, or the board left the hub: Bluetooth next
+      try { ws.close(); } catch {}
+      if (transport?.kind === 'cloud' || state === 'connecting') linkGone(why);
+    };
+    ws.onopen = () => linkUp({ kind: 'cloud', send: async (text) => ws.send(text), sendBin: async (buf) => ws.send(buf), close: () => ws.close() });
+    ws.onmessage = (e) => {
+      if (typeof e.data !== 'string') return;
+      if (e.data.startsWith('{"t":"_cloud"')) { try { const m = JSON.parse(e.data); if (m.ev === 'closed') shut(m.code, m.why); } catch {} return; }
+      received(e.data + (e.data.endsWith('\n') ? '' : '\n'));
+    };
+    ws.onclose = (e) => shut(e.code, e.reason);
+  }
+
+  // an allowed USB board plugged in now (no chooser): Web Serial and WebUSB list only those present
+  async function usbAllowed() {
+    if (opts.usb === false) return false;
+    const way = usbWay();
+    try {
+      if (way === 'serial') return (await navigator.serial.getPorts()).some((p) => p.getInfo?.().usbVendorId === ESP_USB);
+      if (way === 'webusb') return (await navigator.usb.getDevices()).some((d) => d.vendorId === ESP_USB);
+    } catch (e) { /* a policy or an old browser: no USB */ }
+    return false;
+  }
+  // the quiet ways after USB, in order (no chooser): the cloud when paired, else the Bluetooth board already allowed
+  async function quietOther(why) {
+    if (cloudPairing() && (opts.preferCloud ?? true)) { connectCloud(); return true; }
+    const dev = await allowedBle();
+    if (dev) { want = true; save('kind', 'bluetooth'); try { await bleOpen(dev); } catch (e) { linkGone(e.message); } return true; }
+    want = false; status('off', why); return false;
+  }
+  // an allowed board plugged in while linked another way (or not at all, the app wanting a link): USB takes over
+  // (Fred: "USB first, Wi-Fi then Bluetooth")
+  if (typeof navigator !== 'undefined' && opts.usb !== false) {
+    const plugged = async (e) => {
+      const vid = e?.device?.vendorId ?? e?.target?.getInfo?.()?.usbVendorId ?? e?.port?.getInfo?.()?.usbVendorId;
+      if (vid !== undefined && vid !== ESP_USB) return;
+      if (transport?.kind === 'usb' || load('auto', '1') === '0' || !(await usbAllowed())) return;
+      const t = transport; transport = null; device = null; clearTimeout(cloudTry); cloudTry = 0;  // the old link let go quietly
+      try { t?.close(); } catch {}
+      clearTimeout(retryTimer); takeNext = true; connectUsb(false);
+    };
+    try { if (usbWay() === 'webusb') navigator.usb.addEventListener('connect', plugged); else if (usbWay() === 'serial') navigator.serial.addEventListener('connect', plugged); } catch {}
+  }
+  // pick: show the browser's chooser when no board was allowed yet (a user's click); false: an allowed one only.
+  // One attempt at a time (B-spline: a Connect during the quiet USB reconnect on load found the port's stream
+  // locked by the first and ended "lost"): a second call gets the one in flight, and a linked USB stays
+  let usbBusy = null;
+  function connectUsb(pick = true) {
+    if (transport?.kind === 'usb') return Promise.resolve(true);
+    if (!usbBusy) usbBusy = openUsb(pick).finally(() => { usbBusy = null; });
+    return usbBusy;
+  }
+  async function openUsb(pick) {
+    const way = usbWay();
+    if (!way) { status('off', 'this browser has no USB for pages (Chrome on Android or a computer)'); return false; }
+    want = true;
+    save('kind', 'usb');
+    save('auto', '1');
+    status('connecting', 'USB');
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    let gone = false;
+    const lost = (why) => { if (gone) return; gone = true; if (transport?.kind === 'usb' || state === 'connecting') linkGone(why); };
+    try {
+      if (way === 'serial') {
+        let port = (await navigator.serial.getPorts()).find((p) => p.getInfo?.().usbVendorId === ESP_USB);
+        if (!port && pick) port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESP_USB }] });
+        if (!port) { want = false; status('off', 'no USB board allowed yet: Connect, then USB'); return false; }
+        if (!port.readable) await port.open({ baudRate: 115200, bufferSize: 1 << 16 });
+        const writer = port.writable.getWriter(), reader = port.readable.getReader();
+        port.ondisconnect = () => lost('USB unplugged');
+        linkUp({ kind: 'usb', send: async (text) => writer.write(enc.encode(text)),
+          close: async () => { gone = true; try { await reader.cancel(); } catch {} try { reader.releaseLock(); writer.releaseLock(); } catch {} try { await port.close(); } catch {} } });
+        (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) break; received(dec.decode(value, { stream: true })); } } catch (e) { /* unplugged or closed */ } lost('USB closed'); })();
+        return true;
+      }
+      let dev = (await navigator.usb.getDevices()).find((d) => d.vendorId === ESP_USB);
+      if (!dev && pick) dev = await navigator.usb.requestDevice({ filters: [{ vendorId: ESP_USB }] });
+      if (!dev) { want = false; status('off', 'no USB board allowed yet: Connect, then USB'); return false; }
+      if (!dev.opened) await dev.open();
+      if (!dev.configuration) await dev.selectConfiguration(1);
+      // the CDC data interface (class 10): one bulk endpoint each way. No line-control request: on this chip some
+      // DTR/RTS changes reset it (that's how esptool restarts it)
+      let ifc = null, epIn = 0, epOut = 0;
+      for (const i of dev.configuration.interfaces) {
+        const alt = i.alternates[0];
+        if (alt.interfaceClass !== 10) continue;
+        for (const e of alt.endpoints) if (e.type === 'bulk') { if (e.direction === 'in') epIn = e.endpointNumber; else epOut = e.endpointNumber; }
+        if (epIn && epOut) { ifc = i.interfaceNumber; break; }
+      }
+      if (ifc === null) throw new Error('no serial data interface on that USB device');
+      await dev.claimInterface(ifc);
+      const onGone = (e) => { if (e.device === dev) { navigator.usb.removeEventListener('disconnect', onGone); lost('USB unplugged'); } };
+      navigator.usb.addEventListener('disconnect', onGone);
+      linkUp({ kind: 'usb',
+        async send(text) { const b = enc.encode(text); for (let i = 0; i < b.length; i += 16384) await dev.transferOut(epOut, b.subarray(i, i + 16384)); },
+        close: async () => { gone = true; navigator.usb.removeEventListener('disconnect', onGone); try { await dev.releaseInterface(ifc); } catch {} try { await dev.close(); } catch {} } });
+      (async () => {
+        try { for (;;) { const r = await dev.transferIn(epIn, 16384); if (r.status !== 'ok' || !r.data) { if (r.status === 'stall') await dev.clearHalt('in', epIn); continue; } received(dec.decode(r.data, { stream: true })); } }
+        catch (e) { /* unplugged or closed */ }
+        lost('USB closed');
+      })();
+      return true;
+    } catch (e) {
+      if (e.name === 'NotFoundError') { want = false; status('off', 'no device chosen'); return false; }
+      linkGone(`USB: ${e.message}`);
+      return false;
+    }
+  }
+
   function connectWebSocket(url) {
     want = true;
     save('ws', url);
@@ -1075,6 +1880,9 @@ export function createPanelLink(opts) {
   async function autoConnect() {
     if (load('auto', '1') === '0') return false;
     if (transport || state === 'connecting') return true; // already linking (two callers: one link)
+    if (await usbAllowed()) { connectUsb(false); return true; }  // USB first (0.80)
+    if (load('kind', '') === 'usb') return quietOther('the USB board is not plugged in');
+    if (load('kind', '') === 'cloud' && cloudPairing()) { connectCloud(); return true; }
     const ws = load('ws', '');
     if (load('kind', '') === 'websocket' && ws) { connectWebSocket(ws); return true; }
     const id = load('ble', '');
@@ -1087,6 +1895,15 @@ export function createPanelLink(opts) {
 
   async function reconnect() {
     if (!want || transport) return;
+    if (await usbAllowed()) { connectUsb(false); return; }  // USB first, while it is plugged in
+    if (load('kind', '') === 'usb') { quietOther('USB unplugged'); return; }  // unplugged: the cloud, else Bluetooth
+    if (load('kind', '') === 'cloud') {
+      // the cloud failed just now (no Wi-Fi on the board, Fred: "quand j'ai pas de wifi on bascule sur bluetooth"):
+      // the Bluetooth board this browser already allowed, no picker; it comes back to the cloud by itself (cloudcode)
+      const dev = Date.now() - cloudFailAt < 30000 && (opts.preferCloud ?? true) ? await allowedBle() : null;
+      if (dev) { offlineWait = false; try { await bleOpen(dev); } catch (e) { linkGone(e.message); } return; }
+      connectCloud(); return;
+    }
     if (bleDev) { try { await bleOpen(bleDev); } catch (e) { linkGone(e.message); } }
     else { const ws = load('ws', ''); if (ws) connectWebSocket(ws); }
   }
@@ -1113,9 +1930,15 @@ export function createPanelLink(opts) {
 
   return {
     connectBluetooth: async () => { save('kind', 'bluetooth'); return connectBluetooth(); },
+    installFirmware,                          // installFirmware(bin, {sha256, version, onProgress}): a version over Bluetooth (0.78)
     connectWebSocket: (url) => { save('kind', 'websocket'); connectWebSocket(url); },
+    connectUsb: () => connectUsb(true),        // the board on a USB cable (0.80): Android Chrome (WebUSB) or a computer (Web Serial)
     autoConnect,
-    connect: connectAuto,                     // connect({via, host, url}) from a user click: Wi-Fi on http pages, Bluetooth on https
+    connectCloud: (o = {}) => connectAuto({ ...o, via: 'cloud' }),  // the cloud link: asks for the board's code the first time (o.askCode)
+    pairCloud,                                // pairCloud(code) -> {board, name}: pair with the 6 digits on the board's waiting screen
+    forgetCloud,                              // forget the pairing (the next cloud connect asks for a code)
+    get cloudPaired() { const p = cloudPairing(); return p ? { board: p.board, name: p.name } : null; },
+    connect: connectAuto,                     // connect({via, host, url, askCode}) from a user click: Wi-Fi on http pages; on https the cloud when paired or without Bluetooth (the iPad), else Bluetooth
     connectControl,                           // connectControl(el, {title, via, host, labels}): the ready-made dot + text + button
     connectButton,                            // connectButton(el, {title, via, host, labels, onLinkedClick}): the compact one for a header
     disconnect,
@@ -1132,6 +1955,8 @@ export function createPanelLink(opts) {
     get holder() { return holder; }, // after 'busy': { app: {id, name}, via, for_s }
     placementControl,
     image,                                    // image(id, canvas | bitmap | img | jpeg Blob, {fit, quality, background}) -> Promise<shown | null>
+    model,                                    // model(id, {positions, indices}, {light, full, key}) -> Promise<meshed | null> (0.59; key 0.65: a kept piece shows at once)
+    get kept() { return { ...keptOnBoard }; }, // the pieces the board keeps for this app: model id -> key (0.65, after hello)
     imageSize: (id) => imgBox.get(id) ?? null, // [w, h] of an image widget's box on the device, to render to fit
     get state() { return state; },
     get device() { return device; },
