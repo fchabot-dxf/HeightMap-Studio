@@ -1,7 +1,8 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **c56d6ebf490a2cd7d477787d6d1a7adc2deca0f6** (c56d6eb, 2026-12-22: "Palette 0.87: PWR is key 2"). Since
+folder `panel/clients/js/`) at commit **25a76b6900ced62b045920cd873b98ac7298b05c** (25a76b6, 2026-12-22: "a Stop during the USB probe or open ends
+the connect"; before it c56d6eb, "Palette 0.87: PWR is key 2"). Since
 d5663a0 the client gained: one Connect (USB, then Wi-Fi / the cloud hub, then Bluetooth) and a USB button; the cloud link
 (paired once with the code on the board) and a side link beside Bluetooth for meshes and pictures; installFirmware over
 Bluetooth or USB; "board updating N %"; a side field in onStatus; the model widget; layoutPicture; and (901c2de, Palette
@@ -17,7 +18,7 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | 28295d01b6a1374890591fd8e203beb721cbd6569ff7343da97ea3278a78feb5 |
+| espPanel.js | d584c2a16399690c808dfbf473b29714d2892294502dfd9f37b7c8754a230dd7 |
 | panelProfile.js | 82e0d3c8fde9b95f3f92c0dbf21063888b115b34e3414e1ceaf73af6033a8e9e |
 
 `tests/esp-panel.test.js` checks these hashes.

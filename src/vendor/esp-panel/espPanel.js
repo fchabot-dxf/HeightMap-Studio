@@ -573,7 +573,10 @@ export function createPanelLink(opts) {
 
   let state = 'off';         // off | connecting | linked | lost | version
   let transport = null;      // { kind, send(text): Promise, close() }
-  let helloOwed = false;  // this app said hello on this link and waits for the board's (0.86)
+  let helloOwed = false;
+  // Stop / destroy count (Sketch Studio: a Stop during the USB probe, ~1.7 s in a headless browser, still went on to
+  // Wi-Fi and said hello): each connect remembers it, and a probe or open that comes back after a Stop goes no further
+  let stopN = 0;  // this app said hello on this link and waits for the board's (0.86)
   let boardUpd = null;  // the board updating itself: its share (0-100), shown in the visible words (phones have no tooltips)
   let side = null, sideChain = Promise.resolve(), sideRetry = 0;  // the side link for big parts (0.82, openSide)
   let device = null;         // the device's hello
@@ -1140,7 +1143,8 @@ export function createPanelLink(opts) {
     if ((o.via ?? 'auto') === 'auto' && o.usb !== false && usbOk()) {
       awayCheck.asked = true; takeNext = true; holder = null; retry = 0;
       status('connecting', 'USB?');
-      usbAllowed().then(async (has) => { if (!has || !(await connectUsb(false))) connectRest(o); });
+      const n = stopN;
+      usbAllowed().then(async (has) => { if (n !== stopN) return; if (!has || !(await connectUsb(false))) { if (n === stopN) connectRest(o); } });
       return true;
     }
     return connectRest(o);
@@ -1805,6 +1809,7 @@ export function createPanelLink(opts) {
     return usbBusy;
   }
   async function openUsb(pick) {
+    const n0 = stopN;  // a Stop while it opens ends it (stopN)
     const way = usbWay();
     if (!way) { status('off', 'this browser has no USB for pages (Chrome on Android or a computer)'); return false; }
     want = true;
@@ -1820,6 +1825,7 @@ export function createPanelLink(opts) {
         if (!port && pick) port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESP_USB }] });
         if (!port) { want = false; status('off', 'no USB board allowed yet: Connect, then USB'); return false; }
         if (!port.readable) await port.open({ baudRate: 115200, bufferSize: 1 << 16 });
+        if (n0 !== stopN) { try { await port.close(); } catch {} return false; }  // stopped while it opened
         const writer = port.writable.getWriter(), reader = port.readable.getReader();
         port.ondisconnect = () => lost('USB unplugged');
         linkUp({ kind: 'usb', send: async (text) => writer.write(enc.encode(text)),
@@ -1843,6 +1849,7 @@ export function createPanelLink(opts) {
       }
       if (ifc === null) throw new Error('no serial data interface on that USB device');
       await dev.claimInterface(ifc);
+      if (n0 !== stopN) { try { await dev.close(); } catch {} return false; }  // stopped while it opened
       const onGone = (e) => { if (e.device === dev) { navigator.usb.removeEventListener('disconnect', onGone); lost('USB unplugged'); } };
       navigator.usb.addEventListener('disconnect', onGone);
       linkUp({ kind: 'usb',
@@ -1880,7 +1887,10 @@ export function createPanelLink(opts) {
   async function autoConnect() {
     if (load('auto', '1') === '0') return false;
     if (transport || state === 'connecting') return true; // already linking (two callers: one link)
-    if (await usbAllowed()) { connectUsb(false); return true; }  // USB first (0.80)
+    const n = stopN;
+    const usbHere = await usbAllowed();
+    if (n !== stopN) return false;  // stopped meanwhile
+    if (usbHere) { connectUsb(false); return true; }  // USB first (0.80)
     if (load('kind', '') === 'usb') return quietOther('the USB board is not plugged in');
     if (load('kind', '') === 'cloud' && cloudPairing()) { connectCloud(); return true; }
     const ws = load('ws', '');
@@ -1895,7 +1905,9 @@ export function createPanelLink(opts) {
 
   async function reconnect() {
     if (!want || transport) return;
-    if (await usbAllowed()) { connectUsb(false); return; }  // USB first, while it is plugged in
+    const usbHere = await usbAllowed();
+    if (!want || transport) return;  // stopped (or linked) meanwhile
+    if (usbHere) { connectUsb(false); return; }  // USB first, while it is plugged in
     if (load('kind', '') === 'usb') { quietOther('USB unplugged'); return; }  // unplugged: the cloud, else Bluetooth
     if (load('kind', '') === 'cloud') {
       // the cloud failed just now (no Wi-Fi on the board, Fred: "quand j'ai pas de wifi on bascule sur bluetooth"):
@@ -1921,6 +1933,7 @@ export function createPanelLink(opts) {
   }
 
   function disconnect() {
+    stopN++;
     want = false;
     awayCheck.asked = false;
     save('auto', '0');  // turned off on purpose: stays off when the app opens again
