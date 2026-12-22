@@ -14,8 +14,11 @@
 // Board | Screen switch IS the flip: on, at the Heightmap step the board shows the relief alone and every setting comes
 // back to the screen; off, the board shows the pages placed there. PWR on the board (key 2, Palette 0.87, link.keys) flips it
 // (Fred, 2026-12-22: "un button press pour basculer les deux ecrans"; B-spline swaps the same way). At the Photo step
-// there is no relief: the board keeps its controls. The mesh is the 3D view's own (app.js reliefMesh), sent after a
-// quiet moment and keyed by its content, so a kept piece shows at once and an unchanged one is never sent again.
+// there is no relief: the board keeps its controls. The relief goes as a height map (Palette 0.91 `heights`; Fred: "les
+// maps de hauteur au lieu d'un modele 3D"): the STL's own grid and heights (app.js reliefMap, heightmap.js
+// reliefHeightMap), cut-outs as a mask (0.92); the board builds the 3D and its zoom detail from it, and the client sends
+// an older board a mesh. Sent after a quiet moment and keyed by its content, so a kept piece shows at once and an
+// unchanged one is never sent again.
 import { mountPanelProfile } from './vendor/esp-panel/panelProfile.js';
 import { icon } from './icons.js';
 
@@ -312,20 +315,24 @@ function syncScreen() {
 }
 
 // ---------- the relief on the board ----------
-// The content key of a mesh (Palette 0.65 kept pieces): two 32-bit hashes of its bytes and its length. The board shows
-// a piece it kept under this key at once; the same key is never sent twice in a row.
-export function meshKey(tris) {
-  const u = new Uint32Array(tris.buffer, tris.byteOffset, tris.length);
-  let a = 0x811c9dc5, b = 0x9e3779b9 ^ u.length;
-  for (let i = 0; i < u.length; i++) { a = Math.imul(a ^ u[i], 0x01000193); b = Math.imul(b ^ u[i], 0x5bd1e995); b ^= b >>> 15; }
-  return `hm-${u.length.toString(36)}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+// The content key of the relief's map (Palette 0.65 kept pieces): two 32-bit hashes of its heights, mask, size and base.
+// The board shows a piece it kept under this key at once; the same key is never sent twice in a row.
+export function reliefKey(map) {
+  let a = 0x811c9dc5, b = 0x9e3779b9 ^ map.w ^ (map.h << 16);
+  const mix = (v) => { a = Math.imul(a ^ v, 0x01000193); b = Math.imul(b ^ v, 0x5bd1e995); b ^= b >>> 15; };
+  const f = new Float32Array([...map.size, map.base ?? -1]), u = new Uint32Array(f.buffer);
+  for (let i = 0; i < u.length; i++) mix(u[i]);
+  const d = new Uint32Array(map.data.buffer, map.data.byteOffset, map.data.length);
+  for (let i = 0; i < d.length; i++) mix(d[i]);
+  if (map.mask) for (let i = 0; i < map.mask.length; i++) mix(map.mask[i] + i);
+  return `hm-${map.w.toString(36)}x${map.h.toString(36)}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
 }
 const RELIEF_QUIET_MS = 400; // a drag sends nothing: the relief goes once the controls are still
 
 // ---------- mounting ----------
 const INTRO_KEY = 'hm-esp-intro';
-// reliefMesh() -> the 3D view's triangles (Float32Array, x y z mm, x right, y up, z out of the relief), or null
-export function mountEspPanel({ reliefMesh = null } = {}) {
+// reliefMap() -> the relief as a height map (heightmap.js reliefHeightMap: {w, h, data mm, size, base | walls, mask?}), or null
+export function mountEspPanel({ reliefMap = null } = {}) {
   // Web Bluetooth is how a live (https) page reaches the board; without it (iPhone, iPad, Firefox) there is no button.
   if (location.protocol === 'https:' && !navigator.bluetooth) return null;
   const modal = $('esp-modal');
@@ -356,14 +363,14 @@ export function mountEspPanel({ reliefMesh = null } = {}) {
   function sendRelief() {
     clearTimeout(reliefTimer);
     reliefTimer = setTimeout(() => {
-      if (link.state !== 'linked' || !get('board.3d') || !reliefMesh) return;
-      const tris = reliefMesh();
-      if (!tris?.length) return;
-      const key = meshKey(tris);
+      if (link.state !== 'linked' || !get('board.3d') || !reliefMap) return;
+      const map = reliefMap();
+      if (!map) return;
+      const key = reliefKey(map);
       if (key === sentKey) return;
       sentKey = key;
       // null: cut short (a newer piece, the link dropped): this one may go again
-      Promise.resolve(link.model(RELIEF, { positions: tris }, { key })).then((r) => { if (!r && sentKey === key) sentKey = null; },
+      Promise.resolve(link.heights(RELIEF, map, { key })).then((r) => { if (!r && sentKey === key) sentKey = null; },
         (e) => { console.warn('ESP board: the relief', e); if (sentKey === key) sentKey = null; });
     }, RELIEF_QUIET_MS);
   }

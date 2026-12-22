@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROFILE, text, NAMED_KEYS, meshKey } from '../src/esp-panel.js';
+import { PROFILE, text, NAMED_KEYS, reliefKey } from '../src/esp-panel.js';
 import { ICONS, iconFile } from '../src/icons.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -64,12 +64,21 @@ ok(text('  2× = 5 AI runs\n   · 45°  ') === '2× = 5 AI runs · 45°', 'text(
 ok(text('a\u2009b\u00a0c') === 'a b c', 'text() turns other spaces into plain ones');
 
 // 4b. The relief's content key (the board keeps a piece under it, Palette 0.65): the same mesh, the same key; any
-// change, another key; at most 64 characters (the client cuts longer ones, and two pieces could then share one).
+// change (a height, the mask, the size, the base, the shape), another key; at most 64 characters (the client cuts longer
+// ones, and two pieces could then share one).
 {
-  const a = new Float32Array(9 * 1000).map((_, i) => Math.sin(i) * 50);
-  const b = a.slice(); b[4321] += 0.001;
-  const k = meshKey(a);
-  ok(k === meshKey(a.slice()) && k !== meshKey(b) && k !== meshKey(a.subarray(0, 8991)) && k.length <= 64, `meshKey: content key ${k}`);
+  const w = 360, h = 293, data = new Float32Array(w * h).map((_, i) => Math.abs(Math.sin(i)) * 6);
+  const map = { w, h, data, size: [120, 97.7], base: 2 };
+  const k = reliefKey(map);
+  const other = [
+    { ...map, data: data.map((v, i) => (i === 4321 ? v + 0.001 : v)) },
+    { ...map, mask: new Uint8Array(w * h).fill(1).fill(0, 0, 10) },
+    { ...map, size: [121, 97.7] },
+    { ...map, base: 3 },
+    { ...map, base: undefined, walls: false },
+    { ...map, w: h, h: w },
+  ].map(reliefKey);
+  ok(k === reliefKey({ ...map, data: data.slice() }) && new Set([k, ...other]).size === 7 && k.length <= 64, `reliefKey: content key ${k}`);
 }
 
 // 5. Icons (src/icons.js): every role used has a file, every file is a copied Lucide SVG with its licence comment.

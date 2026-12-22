@@ -378,6 +378,7 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
     motion: link.motion,                     // motion(rate, cb): tilt readings {x, y, z, roll, pitch}; motion(0) stops (0.39; on the profile from 0.48)
     imageSize: link.imageSize,               // [w, h] of that box on the board, to render to fit
     model: link.model,                       // model(id, {positions, indices}, {light, full}): a 3D piece the board turns itself (Palette 0.59; on the profile from 0.62)
+    heights: link.heights,                   // heights(id, {data, w, h, size, colors | rgba}, {key}): a relief as a height map (Palette 0.91)
     set: link.set,                           // set({id: {...}}): send values now, e.g. a model's view {yaw, pitch, zoom} (props update() does not diff)
     get state() { return link.state; },
     get device() { return link.device; },

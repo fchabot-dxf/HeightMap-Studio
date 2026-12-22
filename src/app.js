@@ -1,7 +1,7 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
 import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject } from './projects.js';
-import { reliefSizeMm } from './heightmap.js';
+import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
 import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
 import { fillIcons, iconsReady } from './icons.js';
@@ -1464,5 +1464,8 @@ getProject('__autosave__').then((rec) => {
 // The ESP Panel touch board (src/esp-panel.js): loaded on its own, after the app, so the app never waits for it or fails
 // with it. window.__esp is its handle (link, open, close), for tests and the console.
 // Its 3D page gets the 3D view's own mesh (the same options and grid), at the Heightmap step only.
-const boardRelief = () => (raw && stageMode === 'preview' ? heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)).tris : null);
-import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel({ reliefMesh: boardRelief }); }).catch((err) => console.warn('ESP board: not loaded', err));
+// The ESP board's 3D page: the relief as a height map, 360 points on the long side (16 bits: ~210 KB, ~20 s over Bluetooth,
+// a 128-point map shown first); the board makes its own zoom detail from it.
+const BOARD_MAP_SIDE = 360;
+const boardRelief = () => (raw && stageMode === 'preview' ? reliefHeightMap(raw, srcW, srcH, reliefOptions(BOARD_MAP_SIDE)) : null);
+import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel({ reliefMap: boardRelief }); }).catch((err) => console.warn('ESP board: not loaded', err));

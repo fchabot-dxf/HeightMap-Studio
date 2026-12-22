@@ -877,6 +877,115 @@ export function createPanelLink(opts) {
     return last;
   }
 
+  // heights(id, map, o) (board 0.91; Fred: "les maps de hauteur au lieu d'un modele 3D", "certaines apps ont aussi de
+  // la couleur a mapper"): a relief as a height map; the board makes the 3D, its levels and its zoom detail itself.
+  //   map: {data, w, h, size: [width, depth, top], base, walls, colors, colorIndex, rgba, mask, empty}
+  //     data: w * h heights, row 0 at the top (far): Uint16Array (16 bits), Uint8Array (8 bits): size[2] is the height
+  //           of the top value; or Float32Array / numbers: heights in size's unit (size[2] not needed; the bottom of
+  //           the span is 0, or the lowest height when one is below 0)
+  //     no material (board 0.92; HeightMap's cut-outs, B-spline's outline and window): NaN in float data, or `empty`
+  //           (a height that means none), or `mask` (w * h, 0 = none). A triangle is kept when its 3 corners have
+  //           material; the board walls the outline and the holes down to the base
+  //     size: the map's width and depth (and top), any one unit (default: a point = 1)
+  //     base: the slab under the lowest point (default 3 % of the larger side); walls: false for the face alone
+  //     colours: colors (up to 256 '#rrggbb' or 0xrrggbb) with colorIndex (w * h, one a point), or rgba (w * h * 4,
+  //           an ImageData's data, the same size as the map): cut to 256 colours here
+  //   o: {key, light (5000), full (100000), preview (true: a 128-point map first, shown in a second)}
+  // A board before 0.91 gets the mesh made here (model()). Resolves with the board's "meshed" answer, or null.
+  function hmBits(map) {  // the map as 8 or 16 bits, the height of the top value, and where there is material (or null)
+    const d = map.data, sz = map.size ?? [map.w - 1, map.h - 1], n = map.w * map.h;
+    let solid = null;
+    const none = (i) => { if (!solid) solid = new Uint8Array(n).fill(1); solid[i] = 0; };
+    if (map.mask) for (let i = 0; i < n; i++) if (!map.mask[i]) none(i);
+    if (map.empty != null) for (let i = 0; i < n; i++) if (d[i] === map.empty) none(i);
+    if (d instanceof Uint8Array || d instanceof Uint16Array) return { q: d, bits: d instanceof Uint8Array ? 8 : 16, top: sz[2] ?? 0.1 * Math.max(map.w, map.h), lo: 0, solid };
+    for (let i = 0; i < n; i++) if (Number.isNaN(+d[i])) none(i);
+    // heights keep their height above 0 (HeightMap: the lowest point above the slab), unless some are below it
+    let lo = 0, hi = -Infinity; for (let i = 0; i < n; i++) { if (solid && !solid[i]) continue; const v = +d[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    const span = hi > lo ? hi - lo : 1, q = new Uint16Array(n);
+    for (let i = 0; i < n; i++) q[i] = solid && !solid[i] ? 0 : Math.round((+d[i] - lo) / span * 65535);
+    return { q, bits: 16, top: span, lo, solid };
+  }
+  function hmColours(map) {  // -> {pal: [rgb565], ci: Uint8Array} | null
+    const n = map.w * map.h, to565 = (c) => { const v = typeof c === 'number' ? c : parseInt(String(c).replace('#', ''), 16) || 0; return ((v >> 19 & 31) << 11) | ((v >> 10 & 63) << 5) | (v >> 3 & 31); };
+    if (map.colors && map.colorIndex) return { pal: map.colors.slice(0, 256).map(to565), ci: Uint8Array.from(map.colorIndex.subarray ? map.colorIndex.subarray(0, n) : map.colorIndex.slice(0, n)) };
+    if (!map.rgba) return null;
+    const px = map.rgba, cnt = new Uint32Array(4096), sum = new Float64Array(4096 * 3), bin = new Uint16Array(n);
+    for (let i = 0; i < n; i++) { const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2], k = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4); bin[i] = k; cnt[k]++; sum[k * 3] += r; sum[k * 3 + 1] += g; sum[k * 3 + 2] += b; }
+    const used = [...cnt.keys()].filter((k) => cnt[k]).sort((a, b) => cnt[b] - cnt[a]), top = used.slice(0, 256);
+    const rgb = top.map((k) => [sum[k * 3] / cnt[k], sum[k * 3 + 1] / cnt[k], sum[k * 3 + 2] / cnt[k]]), of = new Int16Array(4096).fill(-1);
+    top.forEach((k, i) => { of[k] = i; });
+    for (const k of used) if (of[k] < 0) {  // a rarer colour: the nearest kept one
+      const c = [sum[k * 3] / cnt[k], sum[k * 3 + 1] / cnt[k], sum[k * 3 + 2] / cnt[k]]; let best = 0, bd = Infinity;
+      rgb.forEach((p, i) => { const dd = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2; if (dd < bd) { bd = dd; best = i; } }); of[k] = best;
+    }
+    const ci = new Uint8Array(n); for (let i = 0; i < n; i++) ci[i] = of[bin[i]];
+    return { pal: rgb.map(([r, g, b]) => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)), ci };
+  }
+  function hmSmaller(map, most) {  // the map at most `most` points a side (nearest point), for the quick first one
+    const f = Math.max(map.w, map.h) / most; if (f <= 1) return map;
+    const w = Math.max(2, Math.round(map.w / f)), h = Math.max(2, Math.round(map.h / f)), at = (x, y) => Math.round(y * (map.h - 1) / (h - 1)) * map.w + Math.round(x * (map.w - 1) / (w - 1));
+    const pick = (a) => { const o = new a.constructor(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o[y * w + x] = a[at(x, y)]; return o; };
+    return { ...map, w, h, data: pick(map.data), ...(map.colorIndex ? { colorIndex: pick(map.colorIndex) } : {}), ...(map.ci ? { ci: pick(map.ci) } : {}), ...(map.solid ? { solid: pick(map.solid) } : {}) };
+  }
+  function heightsMesh(map, hb, col) {  // a board before 0.91: the relief's face as a mesh, for model()
+    const { w, h } = map, sz = map.size ?? [w - 1, h - 1], P = new Float32Array(w * h * 3), I = new Uint32Array((w - 1) * (h - 1) * 6), dz = hb.top / (hb.bits === 8 ? 255 : 65535);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; P[k * 3] = i * sz[0] / (w - 1); P[k * 3 + 1] = (h - 1 - j) * sz[1] / (h - 1); P[k * 3 + 2] = hb.q[k] * dz; }
+    const fc = col ? new Uint8Array((w - 1) * (h - 1) * 2) : null; let t = 0;
+    const S = (k) => !hb.solid || hb.solid[k];  // a triangle with material at its 3 corners
+    for (let j = 0; j + 1 < h; j++) for (let i = 0; i + 1 < w; i++) {
+      const a = j * w + i, b = a + w;
+      for (const tr of [[a, b, a + 1], [a + 1, b, b + 1]]) if (tr.every(S)) { I.set(tr, t * 3); if (fc) fc[t] = col.ci[a]; t++; }
+    }
+    return { positions: P, indices: I.subarray(0, t * 3), ...(col ? { colors: col.pal.map((c) => ((c >> 11 & 31) << 19) | ((c >> 5 & 63) << 10) | ((c & 31) << 3)), faceColor: fc } : {}) };
+  }
+  async function heights(id, map, o = {}) {
+    if (state !== 'linked') return null;
+    if (!(map?.w >= 2 && map?.h >= 2 && map.data?.length >= map.w * map.h)) throw new Error('heights: a map needs w, h (2 or more) and w * h heights in data');
+    const hb = hmBits(map), col = hmColours(map);
+    if (!fwAtLeast('0.91')) return model(id, heightsMesh(map, hb, col), o);
+    const tok = (modelTok.get(id) ?? 0) + 1; modelTok.set(id, tok);
+    modelSrc.delete(id); zoomTok.set(id, (zoomTok.get(id) ?? 0) + 1);  // the board makes the zoom level from the map
+    const key = o.key ? String(o.key).slice(0, 64) : '';
+    const live = () => modelTok.get(id) === tok && state === 'linked';
+    if (key) {
+      const asked = new Promise((resolve) => meshWait.set(`${id}:have`, resolve));
+      await sendBulk({ t: 'mesh', id, key, use: true });
+      const have = await Promise.race([asked, new Promise((r) => setTimeout(() => r(null), 5000))]);
+      meshWait.delete(`${id}:have`);
+      if (have?.have) { keptOnBoard[id] = key; return have; }
+      if (!live()) return null;
+    }
+    const sz = map.size ?? [map.w - 1, map.h - 1];
+    if (hb.solid && !fwAtLeast('0.92')) return model(id, heightsMesh(map, hb, col), o);  // a 0.91 board has no mask: the mesh
+    const one = async (m, q, ci, k, solid) => {
+      const n = m.w * m.h, nh = n * (hb.bits / 8), nm = solid ? Math.ceil(n / 8) : 0, bytes = new Uint8Array(nh + nm + (ci ? n : 0));
+      bytes.set(new Uint8Array(q.buffer, q.byteOffset, nh), 0);  // little-endian, as the board reads it
+      if (solid) for (let i = 0; i < n; i++) if (solid[i]) bytes[nh + (i >> 3)] |= 1 << (i & 7);  // 1 bit a point, LSB first
+      if (ci) bytes.set(ci, nh + nm);
+      const head = { w: m.w, h: m.h, bits: hb.bits, size: [sz[0], sz[1], hb.top], ...(solid ? { mask: true } : {}), ...(map.base != null ? { base: map.base } : {}), ...(map.walls === false ? { walls: false } : {}),
+        ...(ci ? { fc: true, pal: col.pal } : {}), ...(o.light ? { light: o.light } : {}), ...(o.full ? { full: o.full } : {}), ...(k ? { key: k } : {}) };
+      const max = device?.max ?? 15360, done = new Promise((resolve) => meshWait.set(`${id}:full`, resolve));
+      for (let i = 0; i < bytes.length;) {
+        if (!live()) { meshWait.delete(`${id}:full`); return null; }
+        const step = Math.max(3, Math.floor((max - 160 - id.length - (i === 0 ? JSON.stringify(head).length : 0)) * 3 / 4 / 3) * 3);
+        let bin = ''; const part = bytes.subarray(i, i + step);
+        for (let j = 0; j < part.length; j += 0x8000) bin += String.fromCharCode(...part.subarray(j, j + 0x8000));
+        await sendBulk({ t: 'heights', id, ...(i === 0 ? head : {}), data: btoa(bin), ...(i + step < bytes.length ? { more: true } : {}) });
+        i += step;
+      }
+      const r = await Promise.race([done, new Promise((res) => setTimeout(() => res(null), 60000))]);
+      meshWait.delete(`${id}:full`);
+      return r;
+    };
+    // the quick one first (Fred: 1024 in 16 bits is ~3 min over Bluetooth): 128 points a side, under a second
+    if (o.preview !== false && Math.max(map.w, map.h) > 160) {
+      const s = hmSmaller({ ...map, data: hb.q, ci: col?.ci, solid: hb.solid }, 128);
+      if (!await one(s, s.data, s.ci ?? null, key ? `${key}~` : '', s.solid ?? null) || !live()) return null;
+    }
+    return one(map, hb.q, col?.ci ?? null, key, hb.solid);
+  }
+
   // ---- pictures (SPEC 4.8): the app's canvas or render on the device ----
   // image(id, source): source is a canvas, an ImageBitmap, an <img> or a JPEG Blob. It is drawn to fit the
   // device's box (from "sizes"), sent as JPEG in parts no bigger than hello.max, one picture in flight per
@@ -1964,37 +2073,58 @@ export function createPanelLink(opts) {
   // tab shows the connect control, a tile per mode (layoutPicture), per type "On the board" and "Off the app" boxes
   // (a box changed by hand makes the mode Custom), the alternate the swap flips to, and what BOOT and PWR do. Kept per
   // app and device. The app puts the pages on the board (pushContext, panels) and hides what offSite names:
-  // onChange({mode, board, offSite, alt, onAlt, keys}) each time something changes, and once at the start.
-  //   types:   [{id, label, glyph?: '<svg..>' (Lucide), site?: {x, y, w, h} (0-100: where the app's window shows it)}]
-  //   modes:   [{id, label, title?, board: [type ids], offSite?: [type ids]}]   default: a mode id (else the first)
-  //   actions: [{id, label, run()}]: more choices for the keys (the swap, the board's next page and nothing are built in)
-  //   keys:    {1: 'next', 2: 'swap'} by default (1 = BOOT, 2 = PWR, Palette 0.87); the user picks in the tab
+  // onChange({mode, board, offSite, partOff, alt, onAlt, keys, swapped?, app?}) each time something changes, and once
+  // at the start.
+  //   types:    [{id, label, glyph?: '<svg..>' (Lucide), site?: {x, y, w, h} (0-100: where the app's window shows it)}]
+  //   modes:    [{id, label, title?, board: [type ids], offSite?: [type ids], partOff?: [type ids]}]
+  //   default:  a mode id (else the first)
+  //   actions:  [{id, label, run()}]: more choices for the keys (the swap, the board's next page and nothing are built in)
+  //   keys:     {1: 'next', 2: 'swap'} by default (1 = BOOT, 2 = PWR, Palette 0.87); the user picks in the tab. A key
+  //             on 'swap' with no alternate does the board's own job (BOOT: the next page) until one is picked
+  //   snapshot: () => any JSON: the app's own set beyond board / offSite (B-spline: a role, its exact switches), kept
+  //             when the swap leaves the main set and handed back as onChange({swapped: 'back', app})
+  // partOff (B-spline, 2026-12-22): types only partly off the app (one of a type's switches), drawn as a half box;
+  // any makes the mode Custom. The alternate is a mode id, or a set of its own {board, offSite, partOff?, label?, app?}
+  // ("Swap with: This set now" saves one, with the snapshot). The tab returns {state, swap, setMode, set, destroy}:
+  // set({board, offSite, partOff, alt}) takes a change made elsewhere in the app (its own switches), without onChange
   function boardSettings(container, spec = {}) {
     const doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
     if (!doc) return null;
     const types = spec.types ?? [], modes = spec.modes ?? [], actions = spec.actions ?? [];
     const inOrder = (a) => types.map((t) => t.id).filter((id) => (a ?? []).includes(id));
     const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-    const modeOf = (b, o) => modes.find((m) => same(inOrder(m.board), b) && same(inOrder(m.offSite), o))?.id ?? 'custom';
+    const modeOf = (b, o, p = []) => p.length ? 'custom' : modes.find((m) => same(inOrder(m.board), b) && same(inOrder(m.offSite), o) && !inOrder(m.partOff).length)?.id ?? 'custom';
     const def = modes.find((m) => m.id === spec.default) ?? modes[0];
-    const fresh = { board: inOrder(def?.board), offSite: inOrder(def?.offSite), alt: '', onAlt: false, saved: null, keys: { 1: 'next', 2: 'swap', ...(spec.keys ?? {}) } };
+    const fresh = { board: inOrder(def?.board), offSite: inOrder(def?.offSite), partOff: inOrder(def?.partOff), alt: '', onAlt: false, saved: null, keys: { 1: 'next', 2: 'swap', ...(spec.keys ?? {}) } };
     let st;
     try { st = { ...fresh, ...JSON.parse(load('boardSettings', '') || '{}') }; } catch { st = { ...fresh }; }
-    st.board = inOrder(st.board); st.offSite = inOrder(st.offSite);
+    const tidy = () => { st.board = inOrder(st.board); st.offSite = inOrder(st.offSite); st.partOff = inOrder(st.partOff).filter((id) => !st.offSite.includes(id)); };
+    tidy();
     const keep = () => save('boardSettings', JSON.stringify(st));
-    const state = () => ({ mode: modeOf(st.board, st.offSite), board: [...st.board], offSite: [...st.offSite], alt: st.alt, onAlt: st.onAlt, keys: { ...st.keys } });
-    const tell = () => { try { spec.onChange?.(state()); } catch (e) { console.error('espPanel: boardSettings onChange', e); } };
-    const useMode = (id) => { const m = modes.find((x) => x.id === id); if (m) { st.board = inOrder(m.board); st.offSite = inOrder(m.offSite); } };
-    function swap() {  // the main set <-> the alternate mode; back to the set the swap left
-      if (!st.alt || !modes.some((m) => m.id === st.alt)) return;
-      if (!st.onAlt) { st.saved = { board: st.board, offSite: st.offSite }; useMode(st.alt); st.onAlt = true; }
-      else { if (st.saved) { st.board = inOrder(st.saved.board); st.offSite = inOrder(st.saved.offSite); } st.onAlt = false; }
-      keep(); draw(); tell();
+    const copy = (v) => v == null ? v : JSON.parse(JSON.stringify(v));
+    const altSet = () => typeof st.alt === 'object' && st.alt ? st.alt : modes.find((m) => m.id === st.alt) ?? null;  // the set the swap goes to
+    const state = () => ({ mode: modeOf(st.board, st.offSite, st.partOff), board: [...st.board], offSite: [...st.offSite], partOff: [...st.partOff], alt: copy(st.alt), onAlt: st.onAlt, keys: { ...st.keys } });
+    const tell = (extra) => { try { spec.onChange?.({ ...state(), ...extra }); } catch (e) { console.error('espPanel: boardSettings onChange', e); } };
+    const useSet = (m) => { if (m) { st.board = inOrder(m.board); st.offSite = inOrder(m.offSite); st.partOff = inOrder(m.partOff); tidy(); } };
+    const useMode = (id) => useSet(modes.find((x) => x.id === id));
+    function swap() {  // the main set <-> the alternate; back to the set the swap left, with the app's own snapshot
+      const a = altSet();
+      if (!a) return;
+      if (!st.onAlt) {
+        let app = null;
+        try { app = copy(spec.snapshot?.() ?? null); } catch (e) { console.error('espPanel: boardSettings snapshot', e); }
+        st.saved = { board: st.board, offSite: st.offSite, partOff: st.partOff, app };
+        useSet(a); st.onAlt = true; keep(); draw(); tell({ swapped: 'to', app: copy(a.app ?? null) });
+      } else {
+        const back = st.saved; useSet(back); st.onAlt = false; keep(); draw(); tell({ swapped: 'back', app: copy(back?.app ?? null) });
+      }
     }
-    const runFor = (choice) => choice === 'next' ? null : choice === 'swap' ? swap : choice === 'none' ? () => {} : actions.find((a) => a.id === choice)?.run ?? null;
+    // a key on 'swap' with no alternate does the board's own job (null), and is wired again when the alternate changes
+    const runFor = (choice) => choice === 'next' ? null : choice === 'swap' ? (altSet() ? swap : null) : choice === 'none' ? () => {} : actions.find((a) => a.id === choice)?.run ?? null;
     const wireKeys = () => {
       keyFns = {};
-      for (const k of ['1', '2']) { const run = runFor(st.keys[k]); if (run) keyFns[k] = (kind) => { if (kind === 'press') run(); }; }
+      // 'none' on PWR leaves the key alone: the board does nothing with key 2 unless a page asks for it (B-spline)
+      for (const k of ['1', '2']) { if (k === '2' && st.keys[k] === 'none') continue; const run = runFor(st.keys[k]); if (run) keyFns[k] = (kind) => { if (kind === 'press') run(); }; }
       refresh();
     };
     const root = doc.createElement('div');
@@ -2007,7 +2137,7 @@ export function createPanelLink(opts) {
     container.append(root);
     function draw() {
       body.replaceChildren();
-      const now = modeOf(st.board, st.offSite);
+      const now = modeOf(st.board, st.offSite, st.partOff);
       body.append(el('div', 'esp-settings-label', 'Mode'));
       const tiles = el('div', 'esp-settings-tiles');
       tiles.setAttribute('role', 'radiogroup');
@@ -2020,7 +2150,7 @@ export function createPanelLink(opts) {
         const off = inOrder(m.offSite);
         pic.innerHTML = layoutPicture({ board: glyphs, site: types.filter((t) => t.site).map((t) => ({ ...t.site, leaves: off.includes(t.id) })), width: 64 });
         b.append(pic, el('span', 'esp-settings-name', m.label));
-        b.addEventListener('click', () => { useMode(m.id); st.onAlt = false; keep(); draw(); tell(); });
+        b.addEventListener('click', () => { useMode(m.id); st.onAlt = false; keep(); draw(); wireKeys(); tell(); });
         tiles.append(b);
       }
       body.append(tiles);
@@ -2030,7 +2160,9 @@ export function createPanelLink(opts) {
       for (const t of types) {
         const box = (list, key) => {
           const c = el('input'); c.type = 'checkbox'; c.checked = list.includes(t.id); c.setAttribute('aria-label', `${t.label}: ${key === 'board' ? 'on the board' : 'off the app'}`);
+          if (key === 'offSite' && st.partOff.includes(t.id)) { c.indeterminate = true; c.title = 'Partly off the app'; }  // a click makes it all off
           c.addEventListener('change', () => {
+            st.partOff = st.partOff.filter((x) => x !== t.id);
             const cur = new Set(st[key]); if (c.checked) cur.add(t.id); else cur.delete(t.id);
             st[key] = inOrder([...cur]);
             if (key === 'board' && !c.checked) st.offSite = st.offSite.filter((x) => x !== t.id);  // off the board: back in the app
@@ -2047,26 +2179,46 @@ export function createPanelLink(opts) {
         const s = el('select'); for (const [v, l] of options) { const o = el('option', null, l); o.value = v; s.append(o); }
         s.value = value; s.addEventListener('change', () => onPick(s.value)); row.append(s); return row;
       };
-      body.append(sel('Swap with', st.alt, [['', 'None'], ...modes.map((m) => [m.id, m.label])], (v) => { st.alt = v; st.onAlt = false; keep(); draw(); tell(); }));
+      const own = typeof st.alt === 'object' && st.alt;
+      const altOpts = [['', 'None'], ...modes.map((m) => [m.id, m.label]), ...(own ? [['=own', own.label ?? 'Custom']] : []), ['=now', 'This set now']];
+      body.append(sel('Swap with', own ? '=own' : st.alt, altOpts, (v) => {
+        if (v === '=own') return;
+        if (v === '=now') {  // the set on screen now, with the app's own snapshot, becomes the alternate
+          let app = null;
+          try { app = copy(spec.snapshot?.() ?? null); } catch (e) { console.error('espPanel: boardSettings snapshot', e); }
+          st.alt = { board: [...st.board], offSite: [...st.offSite], partOff: [...st.partOff], label: 'Custom', app };
+        } else st.alt = v;
+        st.onAlt = false; keep(); draw(); wireKeys(); tell();
+      }));
       body.append(el('div', 'esp-settings-label', 'Board buttons'));
       const choices = (k) => [...(k === '1' ? [['next', 'Next page']] : []), ['swap', 'Swap mode'], ...actions.map((a) => [a.id, a.label]), ['none', 'Nothing']];
       body.append(sel('BOOT, short press', st.keys['1'], choices('1'), (v) => { st.keys['1'] = v; keep(); wireKeys(); tell(); }));
       body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); wireKeys(); tell(); }));
-      if (st.keys['1'] === 'swap' || st.keys['2'] === 'swap') if (!st.alt) body.append(el('div', 'esp-settings-note', 'Pick a mode to swap with, or the button does nothing'));
+      if (st.keys['1'] === 'swap' || st.keys['2'] === 'swap') if (!altSet()) body.append(el('div', 'esp-settings-note', 'Until you pick what to swap with, the button does its usual job'));
     }
     draw(); wireKeys(); tell();
     return {
       get state() { return state(); },
       swap,
-      setMode(id) { useMode(id); st.onAlt = false; keep(); draw(); tell(); },
+      setMode(id) { useMode(id); st.onAlt = false; keep(); draw(); wireKeys(); tell(); },
+      set(p = {}) {  // a change made elsewhere in the app: kept and drawn, no onChange (the app made it); the swap's way back stays
+        for (const k of ['board', 'offSite', 'partOff']) if (Array.isArray(p[k])) st[k] = p[k];
+        if ('alt' in p) st.alt = copy(p.alt) ?? '';
+        tidy(); keep(); draw(); wireKeys();
+      },
       destroy() { keyFns = {}; refresh(); connCtl?.remove?.(); root.remove(); },
     };
   }
 
   return {
-    boardSettings,                            // boardSettings(el, {types, modes, default, actions, keys, onChange}): the shared ESP tab
+    boardSettings,                            // boardSettings(el, {types, modes, default, actions, keys, snapshot, onChange}): the shared ESP tab
     keys(map) { keyFns = { ...map }; refresh(); },  // keys({1: fn | null, 2: fn | null}): the board's BOOT / PWR to the app (press, hold)
     connectBluetooth: async () => { save('kind', 'bluetooth'); return connectBluetooth(); },
+    restartBoard() {                          // restarts the board (0.89): over Bluetooth or USB only, no password (someone is at it)
+      if (state !== 'linked' || !['bluetooth', 'usb'].includes(transport?.kind)) throw new Error('a restart needs the board linked over Bluetooth or USB');
+      if (!fwAtLeast('0.89')) throw new Error('this board restarts from here from 0.89 on');
+      sendNow({ t: 'restart' });
+    },
     installFirmware,                          // installFirmware(bin, {sha256, version, onProgress}): a version over Bluetooth (0.78)
     connectWebSocket: (url) => { save('kind', 'websocket'); connectWebSocket(url); },
     connectUsb: () => connectUsb(true),        // the board on a USB cable (0.80): Android Chrome (WebUSB) or a computer (Web Serial)
@@ -2093,6 +2245,7 @@ export function createPanelLink(opts) {
     placementControl,
     image,                                    // image(id, canvas | bitmap | img | jpeg Blob, {fit, quality, background}) -> Promise<shown | null>
     model,                                    // model(id, {positions, indices}, {light, full, key}) -> Promise<meshed | null> (0.59; key 0.65: a kept piece shows at once)
+    heights,                                  // heights(id, {data, w, h, size, base, walls, colors, colorIndex | rgba, mask | empty | NaN}, {key}) -> Promise<meshed | null>: a relief as a height map (board 0.91)
     get kept() { return { ...keptOnBoard }; }, // the pieces the board keeps for this app: model id -> key (0.65, after hello)
     imageSize: (id) => imgBox.get(id) ?? null, // [w, h] of an image widget's box on the device, to render to fit
     get state() { return state; },

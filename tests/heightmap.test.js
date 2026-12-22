@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD, reliefHeightMap } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -600,5 +600,32 @@ for (let y = 0; y < txH; y++) {
 }
 const txRes = textureShadingDepth(txRgba, txW, txH);
 ok(txRes.data[16 * txW + 7] > txRes.data[16 * txW + 5] + 0.5, 'textureShadingDepth raises bright stone edge above dark mortar');
+
+// reliefHeightMap: the ESP board's height map (heights in mm over the base, row 0 far); a mask only when cut out, grown so
+// every triangle the STL keeps has 3 material corners (the board keeps a triangle only then)
+{
+  const mw = 20, mh = 14, mraw = new Float32Array(mw * mh);
+  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) mraw[y * mw + x] = (x >= 5 && x <= 9 && y >= 4 && y <= 8) || (x === 15 && y === 3) ? 0.3 + 0.05 * x : 0;
+  const o = { widthMm: 40, depthMm: 6, smooth: 0, maxSide: mw };
+  const grid = processDepthGrid(mraw, mw, mh, o);
+  const slab = reliefHeightMap(mraw, mw, mh, { ...o, baseMm: 2 });
+  ok(slab.w === mw && slab.h === mh && slab.base === 2 && !slab.mask && slab.size[0] === 40 && Math.abs(slab.size[1] - 28) < 1e-9, 'reliefHeightMap: base 2, Holes off: the whole map, no mask, size in mm');
+  ok(slab.data.every((v, i) => Math.abs(v - grid.data[i] * 6) < 1e-5), 'reliefHeightMap: heights are the mesh\'s, in mm above the base');
+  ok(reliefHeightMap(mraw, mw, mh, { ...o, solid: false }).walls === false, 'reliefHeightMap: Surface mode is the face alone');
+  for (const cut of [{ baseMm: 0 }, { baseMm: 2, holes: true }]) {
+    const m = reliefHeightMap(mraw, mw, mh, { ...o, ...cut });
+    ok(m.mask && m.mask.includes(0), `reliefHeightMap ${JSON.stringify(cut)}: cut out, so a mask`);
+    const mat = (i, j) => grid.data[j * mw + i] > 0, has = (i, j) => m.mask[j * mw + i] === 1;
+    let bad = 0;
+    for (let j = 0; j + 1 < mh; j++) for (let i = 0; i + 1 < mw; i++) {
+      for (const t of [[[i, j], [i, j + 1], [i + 1, j + 1]], [[i, j], [i + 1, j + 1], [i + 1, j]]]) {
+        const keptBySTL = cut.holes ? mat(i, j) || mat(i + 1, j) || mat(i, j + 1) || mat(i + 1, j + 1) : t.some(([a, b]) => mat(a, b));
+        if (keptBySTL && !t.every(([a, b]) => has(a, b))) bad++;
+      }
+    }
+    ok(bad === 0, `reliefHeightMap ${JSON.stringify(cut)}: every triangle the STL keeps has 3 material corners on the board`);
+    ok(!has(0, 0) && !has(mw - 1, mh - 1) && has(4, 3) && !has(3, 3), `reliefHeightMap ${JSON.stringify(cut)}: grown by one point, no more`);
+  }
+}
 
 console.log(`heightmap.test.js: ${checks} checks passed`);

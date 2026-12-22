@@ -337,6 +337,36 @@ function keptTriangles(data, W, H, { zeroEmpty, holes, joinCorners }) {
 }
 
 /**
+ * The relief as a height map, for a board that builds the 3D itself (ESP Panel `heights`, Palette 0.91+): the same grid,
+ * heights and size as heightmapToMesh, without the triangles. `data`: W x H heights in mm above the base (Float32Array),
+ * row 0 at the far edge (+y), as the mesh's y; `size`: [width, depth] in mm; `base`: the slab in mm (solid), or
+ * `walls: false` (Surface mode: the face alone).
+ * `mask` (Uint8Array W x H, 0 = no material) is there only when the relief is cut out (base 0, or Holes): the points with
+ * material grown by one point over their 8 neighbours. The board keeps a triangle when all 3 of its corners have
+ * material, the STL when any one has (keptTriangles), and a cell's two triangles pair corners across its diagonal: grown
+ * this way, every triangle the STL keeps has 3 material corners, its 0 corners on the floor as in the STL. A gap of 2
+ * points between two raised areas shows a bit of floor the STL lacks; the STL's corner joins are not marked. A preview.
+ */
+export function reliefHeightMap(raw, srcW, srcH, opts = {}) {
+  const { widthMm = 120, depthMm = 12, baseMm = 0, solid = true, holes = false, maxSide = MAX_GRID_SIDE } = opts;
+  const { W, H, data: grid } = processDepthGrid(raw, srcW, srcH, { ...opts, maxSide });
+  const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, { widthMm, depthMm });
+  const isSolid = solid !== false;
+  const data = new Float32Array(W * H);
+  for (let i = 0; i < data.length; i++) data[i] = grid[i] * zMm;
+  const map = { w: W, h: H, data, size: [wMm, hMm], ...(isSolid ? { base: Math.max(0, Number(baseMm) || 0) } : { walls: false }) };
+  if (!(zeroIsEmpty({ solid, baseMm }) || holes)) return map;
+  const mask = new Uint8Array(W * H);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      if (!(grid[j * W + i] > 0)) continue;
+      for (let y = Math.max(0, j - 1); y <= Math.min(H - 1, j + 1); y++) mask.fill(1, y * W + Math.max(0, i - 1), y * W + Math.min(W - 1, i + 1) + 1);
+    }
+  }
+  return mask.includes(0) ? { ...map, mask } : map; // nothing cut out: no mask (a 0.91 board takes the map as is)
+}
+
+/**
  * Convert processed heightmap grid [0..1] into a Float32Array triangle mesh (9 floats/tri).
  * Top: today's grid triangles at `z = baseMm + height * depthMm`, minus the ones that carry no material (see keptTriangles:
  * `holes` cuts cells whose 4 corners are 0; base 0 cuts every triangle whose 3 corners are 0).

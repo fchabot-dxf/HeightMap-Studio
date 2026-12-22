@@ -292,6 +292,8 @@ async function main() {
       sockets: [], rx: [], meshHead: {},
       // a 3D piece's levels (SPEC 4.9): the first part of each, with its head (nv, nt, key); the bytes are not kept
       meshes() { return this.rx.filter((m) => m.t === 'mesh' && m.nv !== undefined); },
+      // a relief as a height map (SPEC 4.10, 0.91): the first part of each map, with its head (w, h, bits, size, mask, key)
+      maps() { return this.rx.filter((m) => m.t === 'heights' && m.w !== undefined); },
       get socket() { return this.sockets.at(-1); },
       layouts() { return this.rx.filter((m) => m.t === 'layout'); },
       layout() { return this.layouts().at(-1); },
@@ -328,7 +330,13 @@ async function main() {
             const h = window.__board.meshHead[m.id];
             if (!m.more) this.reply({ t: 'meshed', id: m.id, level: m.level, nv: h.nv, nt: h.nt });
           }
-          if (m.t === 'hello') this.reply({ t: 'hello', v: 1, role: 'device', device: { name: 'Fake board', kind: 'esp32', board: 'test', fw: 'test' },
+          if (m.t === 'mesh' && m.use) this.reply({ t: 'meshed', id: m.id, key: m.key, have: false });  // keeps no piece: send it
+          if (m.t === 'heights') {  // a map's part: the board answers the last one once it has built the levels
+            if (m.w !== undefined) window.__board.meshHead[m.id] = m;
+            m.data = m.data.length;
+            if (!m.more) this.reply({ t: 'meshed', id: m.id, level: 'full', nv: 1, nt: 1, heights: true, key: window.__board.meshHead[m.id].key });
+          }
+          if (m.t === 'hello') this.reply({ t: 'hello', v: 1, role: 'device', device: { name: 'Fake board', kind: 'esp32', board: 'test', fw: '0.92' },
             screen: { w: 240, h: 320, shape: 'rect', touch: true }, inputs: ['touch'], icon: { size: 32, format: 'a4' }, max: 15360 });
         }
       }
@@ -1571,21 +1579,34 @@ async function main() {
     await linkBoard();
     eq(await pages(), ['tune'], 'Tune on the board');
     eq(await ev(`__board.layout().pages[0].items.filter((it) => it.type === 'key').map(({ id, key }) => [id, key])`), [['esp.key2', 2]], 'PWR (key 2) on the page (link.keys)');
-    eq(await ev(`__board.meshes().length`), 0, 'no relief sent while the board shows settings');
+    eq(await ev(`__board.maps().length`), 0, 'no relief sent while the board shows settings');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'PWR: the relief alone on the board');
     eq(await ev(`(({ type, id, fill, yaw, pitch, zoom }) => ({ type, id, fill, yaw, pitch, zoom }))(__board.layout().pages[0].items[0])`),
       { type: 'model', id: 'relief', fill: true, yaw: -17, pitch: 12, zoom: 1 }, 'the model widget, standing in a three-quarter turn');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting back on the screen');
-    await waitFor(`__board.meshes().length > 0`, 'the relief goes to the board');
-    const first = await ev(`(({ id, key, nt }) => ({ id, key, nt }))(__board.meshes()[0])`);
-    if (first.id !== 'relief' || !/^hm-/.test(first.key) || !(first.nt > 0)) throw new Error(`relief mesh head: ${JSON.stringify(first)}`);
-    const keys = () => ev(`[...new Set(__board.meshes().map((m) => m.key))]`);
+    // a height map (Fred: "les maps de hauteur au lieu d'un modele 3D"), never a mesh: the STL's grid (the test photo is
+    // 120 x 80, under the 160 points that would send a quick 128-point map first), its size in mm, the base under it
+    await waitFor(`__board.maps().some((m) => !m.key.endsWith('~'))`, 'the relief goes to the board as a height map');
+    const heads = await ev(`__board.maps().map(({ id, key, w, h, bits, size, base, walls }) => ({ id, key, w, h, bits, size, base, walls }))`);
+    const width = Number(await ev(`document.getElementById('in-width').value`));
+    if (heads.length !== 1 || heads[0].id !== 'relief' || !/^hm-/.test(heads[0].key) || heads[0].w !== 120 || heads[0].h !== 80 || heads[0].bits !== 16
+      || heads[0].base !== 0 || heads[0].walls !== undefined || Math.abs(heads[0].size[0] - width) > 1e-6 || !(heads[0].size[2] > 0))
+      throw new Error(`relief map heads: ${JSON.stringify(heads)} (width ${width})`);
+    eq(await ev(`__board.meshes().length`), 0, 'no mesh: the board builds the 3D from the map');
+    const keys = () => ev(`[...new Set(__board.maps().map((m) => m.key.replace(/~$/, '')))]`);
     await ev(`__t.setSlider('in-brush', 30)`);
     await new Promise((r) => setTimeout(r, 1200));
     eq((await keys()).length, 1, 'a change that leaves the relief as it is sends nothing');
     await ev(`__t.setSlider('in-contrast', 180)`);
-    await waitFor(`new Set(__board.meshes().map((m) => m.key)).size === 2`, 'a new relief once the slider is still');
+    await waitFor(`new Set(__board.maps().map((m) => m.key.replace(/~$/, ''))).size === 2`, 'a new relief once the slider is still');
+    // cut-outs (Holes): the map says where there is no material (0.92); a whole slab: no mask
+    const lastHead = () => ev(`(({ base, mask }) => ({ base, mask }))(__board.maps().at(-1))`);
+    await ev(`(() => { const b = document.getElementById('in-base'); b.value = '2'; b.dispatchEvent(new Event('input')); b.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`__board.maps().at(-1).base === 2`, 'base 2 on the board');
+    eq(await lastHead(), { base: 2 }, 'base 2, Holes off: the whole slab, no mask');
+    await ev(`__t.setSlider('in-cut', 60)`); await ev(`__t.click('in-holes')`);
+    await waitFor(`__board.maps().at(-1).mask === true`, 'Holes: the cut-outs go as a mask');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR again: the settings back on the board');
     eq((await onScreen()).placed, ['edit-pane-tune'], 'Tune left the screen again');
