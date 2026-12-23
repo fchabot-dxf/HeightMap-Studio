@@ -298,6 +298,7 @@ async function main() {
       meshes() { return this.rx.filter((m) => m.t === 'mesh' && m.nv !== undefined); },
       // a relief as a height map (SPEC 4.10, 0.91): the first part of each map, with its head (w, h, bits, size, mask, key)
       maps() { return this.rx.filter((m) => m.t === 'heights' && m.w !== undefined); },
+      pictures() { return this.rx.filter((m) => m.t === 'picture' && !m.more); },
       get socket() { return this.sockets.at(-1); },
       layouts() { return this.rx.filter((m) => m.t === 'layout'); },
       layout() { return this.layouts().at(-1); },
@@ -324,7 +325,13 @@ async function main() {
     window.WebSocket = class FakeBoard {
       constructor(url) { this.url = String(url); this.readyState = 0; window.__board.sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.({}); }, 0); }
       send(text) {
-        if (typeof text !== 'string') return;
+        if (typeof text !== 'string') {  // a picture's part over Wi-Fi: [id length][id][more][JPEG bytes]; the last one is shown
+          const b = text instanceof ArrayBuffer ? new Uint8Array(text) : new Uint8Array(text.buffer, text.byteOffset, text.byteLength);
+          const n = b[0], id = new TextDecoder().decode(b.subarray(1, 1 + n)), more = b[1 + n] === 1;
+          window.__board.rx.push({ t: 'picture', id, more, size: b.length - 2 - n, jpeg: b[2 + n] === 0xff && b[3 + n] === 0xd8 });
+          if (!more) this.reply({ t: 'shown', id });
+          return;
+        }
         for (const line of text.split('\\n')) {
           if (!line.trim()) continue;
           const m = JSON.parse(line); m.bytes = line.length; window.__board.rx.push(m);
@@ -1668,6 +1675,7 @@ async function main() {
 
   await test('ESP7 3D on the board: PWR flips between the relief and the settings; the relief goes once still, never twice', async () => {
     await toHeightmap();
+    await ev(`document.querySelector('#view-switch [data-mode="3d"]').click()`); // the Canvas follows the screen's 2D / 3D
     await ev(`__esp.link.setPlacement('tune', 'device')`);
     await linkBoard();
     eq(await pages(), ['tune'], 'Tune on the board');
@@ -1753,6 +1761,29 @@ async function main() {
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: Tune on the board (View its drawer)');
     eq([await drawers(), (await onScreen()).tabs], [['drawer.view'], ['size', 'sculpt', 'export']], 'Tune left the screen, View is the drawer');
+  });
+
+  await test('ESP9 the Canvas follows the 2D / 3D switch: the flat map as a picture in 2D, the relief in 3D, each sent once', async () => {
+    await toHeightmap();
+    await ev(`__esp.link.setPlacement('tune', 'device')`);
+    await linkBoard();
+    eq(await ev(`document.querySelector('#view-switch [aria-pressed="true"]').dataset.mode`), '2d', 'the screen in 2D');
+    await ev(`__board.event('esp.key2', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'PWR: the Canvas on the board');
+    eq(await ev(`__board.layout().pages[0].items.filter((it) => it.type !== 'key').map(({ type, id, fill }) => ({ type, id, fill }))`),
+      [{ type: 'image', id: 'map2d', fill: true }], 'in 2D the Canvas is the flat map (an image widget filling the page)');
+    await waitFor(`__board.pictures().length === 1`, 'the 2D map goes to the board as a picture');
+    eq(await ev(`[__board.pictures()[0].id, __board.pictures()[0].jpeg, __board.maps().length]`), ['map2d', true, 0], 'a JPEG of the 2D view, no height map');
+    await ev(`__t.setSlider('in-brush', 30)`);
+    await new Promise((r) => setTimeout(r, 1000));
+    eq(await ev(`__board.pictures().length`), 1, 'a change that leaves the map as it is sends nothing');
+    await ev(`__t.setSlider('in-contrast', 180)`);
+    await waitFor(`__board.pictures().length === 2`, 'a new map once the slider is still');
+    await ev(`document.querySelector('#view-switch [data-mode="3d"]').click()`);
+    await waitFor(`__board.layout().pages[0].items.some((it) => it.type === 'model') && __board.maps().some((m) => !m.key.endsWith('~'))`, '3D: the relief to turn, as a height map');
+    eq(await ev(`__board.pictures().length`), 2, 'no picture in 3D');
+    await ev(`document.querySelector('#view-switch [data-mode="2d"]').click()`);
+    await waitFor(`__board.layout().pages[0].items.some((it) => it.type === 'image') && __board.pictures().length === 3`, 'back to 2D: the map again');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

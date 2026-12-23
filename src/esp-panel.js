@@ -57,6 +57,9 @@ const NAMED = {
   'light.el': () => Math.round(Number($('light-disc').dataset.el) || 0),
   // the board shows the 3D relief instead of its controls (the '3d' page placed there, at the Heightmap step)
   'board.3d': () => onBoard(PAGE_3D) && stage() === 'preview',
+  // the Canvas follows the screen's 2D / 3D switch (Fred, 2026-12-23): the flat map as a picture in 2D, the relief to turn
+  // in 3D and Split (where the screen shows the 3D too)
+  'board.2d': () => get('group:view-switch') === '2d',
   // the View controls are a drawer on every board page while another page is on the board with them (see PROFILE)
   'view.asDrawer': () => !NAMED['board.3d']() && onBoard('view') && stageIs(VIEW_WHEN) && controlsOnBoard('view'),
 };
@@ -149,7 +152,7 @@ const undoRow = (page) => ({ type: 'row', items: [
 
 // The Canvas page ('3d', its id since before the Canvas name: the old Board | Screen choice carries over). PWR flips the
 // board to it and back by default (flip3d, an action of the Board menu).
-const PAGE_3D = '3d', RELIEF = 'relief';
+const PAGE_3D = '3d', RELIEF = 'relief', MAP2D = 'map2d';
 // The relief's first view on the board: standing, a slight three-quarter turn (B-spline's start pose).
 const START_POSE = { yaw: -17, pitch: 12, zoom: 1 };
 // A settings page: `step` is when its step shows it; it steps aside while the board shows the relief.
@@ -289,7 +292,10 @@ export const PROFILE = {
       // The relief, drawn and turned by the board itself (its pose stays on the board: the app's own 3D view is not
       // tied to it). Its "On the board" box is the flip; PWR flips it too.
       id: PAGE_3D, title: 'Canvas', when: 'board.3d',
-      items: [{ type: 'model', id: RELIEF, fill: true, ...START_POSE }],
+      items: [
+        { type: 'image', id: MAP2D, fill: true, when: 'board.2d' },
+        { type: 'model', id: RELIEF, fill: true, ...START_POSE, when: { not: 'board.2d' } },
+      ],
     },
   ],
   // The tab: on the bottom edge, at the right, keeping its strip free (reserve, Palette 0.48: room after the last
@@ -394,6 +400,14 @@ export function reliefKey(map) {
   if (map.mask) for (let i = 0; i < map.mask.length; i++) mix(map.mask[i] + i);
   return `hm-${map.w.toString(36)}x${map.h.toString(36)}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
 }
+// The 2D view's content key: its size and a hash of its pixels (a 640 px map hashes in a few ms).
+export function pictureKey(canvas) {
+  const { width: w, height: h } = canvas, d = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+  const u = new Uint32Array(d.buffer, d.byteOffset, d.length >> 2);
+  let a = 0x811c9dc5 ^ w ^ (h << 16);
+  for (let i = 0; i < u.length; i++) a = Math.imul(a ^ u[i], 0x01000193);
+  return `${w}x${h}-${(a >>> 0).toString(36)}`;
+}
 const RELIEF_QUIET_MS = 400; // a drag sends nothing: the relief goes once the controls are still
 
 // ---------- mounting ----------
@@ -425,11 +439,18 @@ export function mountEspPanel({ reliefMap = null } = {}) {
     },
     onLayoutChange(next, off) { onDevice = new Set(next); offScreen = new Set(off ?? next); syncScreen(); if (onDevice.has(PAGE_3D)) sendRelief(); },
   };
-  let sentKey = null, reliefTimer = 0;
+  // The Canvas on the board, after a quiet moment, only while the board shows it: in 2D the screen's own 2D view as a
+  // picture (the client fits it to the board's box and sends it as JPEG parts, latest wins), else the relief's height
+  // map. Each is keyed by its content and never sent twice in a row; a switch between them sends the other again.
+  let sentKey = null, sentPic = null, sentFlat = null, reliefTimer = 0;
   function sendRelief() {
     clearTimeout(reliefTimer);
     reliefTimer = setTimeout(() => {
-      if (link.state !== 'linked' || !get('board.3d') || !reliefMap) return;
+      if (link.state !== 'linked' || !get('board.3d')) return;
+      const flat = get('board.2d');
+      if (flat !== sentFlat) { sentFlat = flat; sentKey = null; sentPic = null; }
+      if (flat) { sendPicture(); return; }
+      if (!reliefMap) return;
       const map = reliefMap();
       if (!map) return;
       const key = reliefKey(map);
@@ -439,6 +460,19 @@ export function mountEspPanel({ reliefMap = null } = {}) {
       Promise.resolve(link.heights(RELIEF, map, { key })).then((r) => { if (!r && sentKey === key) sentKey = null; },
         (e) => { console.warn('ESP board: the relief', e); if (sentKey === key) sentKey = null; });
     }, RELIEF_QUIET_MS);
+  }
+  function sendPicture() {
+    const src = $('view-2d');
+    if (!src?.width || !src.height) return;
+    const key = pictureKey(src);
+    if (key === sentPic) return;
+    sentPic = key;
+    // a copy: the screen redraws its canvas while the picture is still being made
+    const copy = Object.assign(document.createElement('canvas'), { width: src.width, height: src.height });
+    copy.getContext('2d').drawImage(src, 0, 0);
+    const background = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#0f1115';
+    Promise.resolve(link.image(MAP2D, copy, { background })).then((r) => { if (!r && sentPic === key) sentPic = null; },
+      (e) => { console.warn('ESP board: the 2D map', e); if (sentPic === key) sentPic = null; });
   }
   const link = boardLink = mountPanelProfile(PROFILE, adapter, {
     storage: localStorage,
