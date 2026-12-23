@@ -1570,13 +1570,23 @@ export function createPanelLink(opts) {
     const sheet = asSheet || (win?.innerWidth ?? 800) < 600;
     const m = el('div', 'esp-menu' + (sheet ? ' esp-menu-sheet' : ''));
     m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', o.title ?? 'Board'); m.tabIndex = -1;
-    // the app's own colours: its text colour, and the first background that shows, up from the button
+    // the app's own colours: the first background that shows, up from the button, and the text colour of the element
+    // that paints it (Sketch Studio: its footer button is dim on purpose, text-slate-400, and the whole menu took that
+    // grey from the button); else the page's. Too little contrast with the background: near-black or near-white.
+    // o.menuColors { bg, fg } sets them outright
     const cs = (e) => win.getComputedStyle(e);
-    let bg = '';
-    for (let e = anchor; e && !bg; e = e.parentElement) { const c = cs(e).backgroundColor; if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)/.test(c)) bg = c; }
-    m.style.setProperty('--esp-menu-bg', bg || '#fff'); m.style.setProperty('--esp-menu-fg', cs(anchor).color || '#222');
-    { const n = (bg || 'rgb(255,255,255)').match(/[\d.]+/g)?.map(Number) ?? [255, 255, 255];
-      m.style.colorScheme = 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2] < 128 ? 'dark' : 'light'; }
+    let bg = '', owner = null;
+    for (let e = anchor; e && !bg; e = e.parentElement) { const c = cs(e).backgroundColor; if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)/.test(c)) { bg = c; owner = e; } }
+    bg = o.menuColors?.bg || bg || '#fff';
+    let fg = o.menuColors?.fg || cs(owner ?? doc.body ?? anchor).color || '#222';
+    const lum = (c) => { const h = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(String(c).trim());
+      const n = h ? (h[1].length === 3 ? [...h[1]].map((x) => parseInt(x + x, 16)) : [0, 2, 4].map((i) => parseInt(h[1].slice(i, i + 2), 16)))
+        : String(c).match(/[\d.]+/g)?.map(Number); if (!n || n.length < 3) return null;
+      const l = n.slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]; };
+    const lb = lum(bg) ?? 1, lf = lum(fg);
+    if (!o.menuColors?.fg && lf !== null && (Math.max(lb, lf) + 0.05) / (Math.min(lb, lf) + 0.05) < 4.5) fg = lb < 0.18 ? '#f2f2f2' : '#1c1c1c';
+    m.style.setProperty('--esp-menu-bg', bg); m.style.setProperty('--esp-menu-fg', fg);
+    m.style.colorScheme = lb < 0.18 ? 'dark' : 'light';
     m.style.fontFamily = cs(anchor).fontFamily;
     const back = sheet ? el('div', 'esp-menu-back') : null;
     const head = el('div', 'esp-menu-sec'); head.style.cssText = 'border:0;padding:0';
