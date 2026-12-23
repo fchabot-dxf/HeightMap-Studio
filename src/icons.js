@@ -15,10 +15,10 @@ export const ICONS = {
   analyze: { lucide: 'sparkles' },
   undo: { lucide: 'undo-2' },
   redo: { lucide: 'redo-2' },
-  'tab-prep': { lucide: 'wand-sparkles' },
+  'tab-prep': { lucide: 'image' }, // the shared panel kinds' icons (esp32-lab PANEL_TYPES: photo, settings; Fred, 2026-12-23)
   'tab-brush': { lucide: 'brush' },
   'tab-size': { lucide: 'ruler' },
-  'tab-tune': { lucide: 'sliders-vertical' },
+  'tab-tune': { lucide: 'sliders-horizontal' },
   'tab-sculpt': { lucide: 'brush' },
   'tab-export': { lucide: 'download' },
   replace: { lucide: 'folder' },
