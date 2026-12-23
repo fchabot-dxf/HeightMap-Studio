@@ -1676,7 +1676,10 @@ export function createPanelLink(opts) {
     place();
     const outside = (e) => { if (!m.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
     const key = (e) => { if (e.key === 'Escape') { closeMenu(); anchor.querySelector('button')?.focus(); } };
-    const gone = () => { if (!sheet) closeMenu(); };
+    // a real resize moves the button: the popover closes. Not a synthetic one (B-spline sends `resize` for its 3D view when
+    // a mode hides a panel, and picking a mode closed the menu): only when the window's size really changed
+    const size0 = [win.innerWidth, win.innerHeight];
+    const gone = () => { if (!sheet && (win.innerWidth !== size0[0] || win.innerHeight !== size0[1])) closeMenu(); };
     doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key); win.addEventListener('resize', gone);
     controls.add(draw); msgListeners.add(onMsg);
     menuOpen = {
@@ -2536,6 +2539,7 @@ export function createPanelLink(opts) {
         tidy(); keep(); redraw(); wireKeys();
       },
       release() { keyFns = {}; refresh(); },
+      redraw() { redraw(); },  // the tab and the menu drawn again (a spec.window that changed: B-spline's Fusion mode landing late)
     };
   }
   // boardSettings(container, spec): the shared ESP tab in the app's settings, as before; the same spec also gives the
@@ -2550,7 +2554,7 @@ export function createPanelLink(opts) {
     const c = bsCtl, view = container ? c.mount(container, { connect: spec.connectControl !== false }) : null;
     return {
       get state() { return c.state; },
-      swap: c.swap, setMode: c.setMode, set: c.set,
+      swap: c.swap, setMode: c.setMode, set: c.set, redraw: c.redraw,
       // a newer boardSettings owns the keys now: an old tab's destroy leaves them (B-spline: a remount's late destroy cleared them)
       destroy() { view?.remove(); if (bsCtl === c) { c.release(); bsCtl = null; if (menuOpen) closeMenu(); } },
     };
