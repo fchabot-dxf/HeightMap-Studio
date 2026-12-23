@@ -1465,7 +1465,7 @@ getProject('__autosave__').then((rec) => {
 }).catch((err) => setStatus(`Could not restore your last session: ${errText(err)}`));
 
 // The ESP Panel touch board (src/esp-panel.js): loaded on its own, after the app, so the app never waits for it or fails
-// with it. window.__esp is its handle (link, open, close), for tests and the console.
+// with it. window.__esp is its handle (link, tab: the Board menu's settings, reliefChanged), for tests and the console.
 // Its 3D page gets the 3D view's own mesh (the same options and grid), at the Heightmap step only.
 // The ESP board's 3D page: the relief as a height map, 360 points on the long side (16 bits: ~210 KB, ~20 s over Bluetooth,
 // a 128-point map shown first); the board makes its own zoom detail from it.

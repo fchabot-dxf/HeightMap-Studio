@@ -12,7 +12,8 @@
 //        set?(key, value, ev)-> write a bound value (widgets with `bind` and no `action`)
 //        icon?(name)         -> SVG markup for an icon name
 //        theme?()            -> { bg, panel, ... } colours, when the app keeps them in JS
-//        onLayoutChange?(onDevice) -> a panel left or came back: resize the main view
+//        onLayoutChange?(onDevice, offScreen) -> a panel left or came back: resize the main view (offScreen: those
+//          of the board's that left the screen: all, unless a boardSettings type keeps one on both)
 //
 //   const link = mountPanelProfile(profile, adapter, { storage: localStorage, onStatus });
 //   link.connectControl(toolbarEl);   // the ready-made connect (or connectButton.onclick = () => link.connect())
@@ -254,7 +255,7 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
     theme: () => readTheme(profile.theme, profile.themeFrom, adapter.theme?.()),
     skin: () => (profile.skin || adapter.skin ? readSkin({ ...profile.theme, ...profile.skin }, profile.skinFrom ?? profile.themeFrom, adapter.skin?.()) : null),
     onStatus: options.onStatus,
-    onLayoutChange: (onDevice) => adapter.onLayoutChange?.(onDevice),
+    onLayoutChange: (onDevice, offScreen) => adapter.onLayoutChange?.(onDevice, offScreen),
     onEvent(ev) {
       if (ev.t !== 'event') { options.onDevMessage?.(ev); return; }
       const it = widgets.get(ev.id);
@@ -307,6 +308,7 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
       for (const p of panels()) p.items(); // learn the new layout's widgets now, so their values go with it
       fronts();  // before the layout goes, so a page brought forward is the one it opens on
       link.refresh();
+      link.redrawSettings();  // the menu's picture and boxes: this step's
     } else fronts();
     const now = valuesNow();
     const diff = {};
@@ -386,6 +388,7 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
     get state() { return link.state; },
     get device() { return link.device; },
     get onDevice() { return link.onDevice; },
+    get offScreen() { return link.offScreen; },
     _send: link._send,
     destroy() { unsub?.(); observer?.disconnect(); link.destroy(); },
   };

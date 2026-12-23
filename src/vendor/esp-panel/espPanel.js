@@ -295,7 +295,7 @@ const glyphOf = (g) => (typeof g === 'string' && Object.hasOwn(PANEL_TYPES, g) ?
 //          default light grey). Draw only the regions that matter; none = a plain window. glyph: the region's icon (as
 //          the board's entries), centred in it and sized to fit, in a dashed one too, so the picture says WHAT is there
 //          or left (Fred, 2026-12-23: "the main display image should have panel type icons too"). Regions with the very
-//          same box show theirs side by side; a box too thin for a readable one shows none.
+//          same box are one block, dashed only when all of them leave, and share it; too thin for a readable icon: none.
 //   window: the app's window as the app draws it (Fred, 2026-12-22: "each app have their own layout for the main
 //          display"): { shape, parts }. shape: 'wide' (a PC window, the default), 'tall' (a side panel: a Fusion
 //          palette) or 'phone' (upright). parts: the regions that never move, { x, y, w, h } like site's (the 3D view,
@@ -347,15 +347,25 @@ export function layoutPicture({ board = [], site = [], window: win = {}, width =
       : r.fill ? `<rect ${box} fill="${esc(r.fill)}"/>` : `<rect ${box} fill="currentColor" opacity="${strength}"/>`;
   };
   const parts = (Array.isArray(win?.parts) ? win.parts : []).map((r) => block({ ...r, leaves: false }, 0.1)).join('');
-  const regions = site.map((r) => block(r, 0.24)).join('');
-  // the regions' icons, over every block: at most the board's own glyph size, those of one box in a row
-  const rows = new Map();
-  for (const r of site) if (inner(glyphOf(r.glyph)).trim()) { const k = boxOf(r).map(f).join(); rows.set(k, [...(rows.get(k) ?? []), r]); }
-  const icons = [...rows.values()].map((rs) => {
-    const [x, y, w, h] = boxOf(rs[0]), gap = 1, s = Math.min(gs, h * 0.95, (w * 0.85 - gap * (rs.length - 1)) / rs.length);
+  // regions with the very same box are one block (a column of tabs: HeightMap's five pages share one): dashed only when
+  // every one of them left. Their icons share it, in whichever grid draws them biggest; one that left a block still there
+  // is faint. At most the board's own glyph size
+  const boxes = new Map();
+  for (const r of site) { const k = boxOf(r).map(f).join(); boxes.set(k, [...(boxes.get(k) ?? []), r]); }
+  const regions = [...boxes.values()].map((rs) => block({ ...rs[0], fill: rs.find((r) => r.fill)?.fill, leaves: rs.every((r) => r.leaves) }, 0.24)).join('');
+  const icons = [...boxes.values()].map((all) => {
+    const rs = all.filter((r) => inner(glyphOf(r.glyph)).trim()), gone = all.every((r) => r.leaves), gap = 0.9;
+    if (!rs.length) return '';
+    const [x, y, w, h] = boxOf(rs[0]);
+    const grid = rs.map((_, i) => { const c = i + 1, l = Math.ceil(rs.length / c); return { c, l, s: Math.min(gs, (w * 0.85 - gap * (c - 1)) / c, (h * 0.95 - gap * (l - 1)) / l) }; })
+      .reduce((best, g) => (g.s > best.s + 0.01 ? g : best));
+    const { c, l, s } = grid;
     if (s < 1.8) return '';
-    const x0 = x + (w - s * rs.length - gap * (rs.length - 1)) / 2;
-    return rs.map((r, i) => `<g class="esp-pic-icon" transform="translate(${f(x0 + i * (s + gap))} ${f(y + (h - s) / 2)}) scale(${(s / 24).toFixed(4)})" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="${r.leaves ? 0.55 : 0.75}">${inner(glyphOf(r.glyph))}</g>`).join('');
+    return rs.map((r, i) => {
+      const row = Math.floor(i / c), inRow = Math.min(c, rs.length - row * c);
+      const gx = x + (w - inRow * s - gap * (inRow - 1)) / 2 + (i % c) * (s + gap), gy = y + (h - l * s - gap * (l - 1)) / 2 + row * (s + gap);
+      return `<g class="esp-pic-icon" transform="translate(${f(gx)} ${f(gy)}) scale(${(s / 24).toFixed(4)})" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="${!r.leaves ? 0.75 : gone ? 0.55 : 0.3}">${inner(glyphOf(r.glyph))}</g>`;
+    }).join('');
   }).join('');
   const chrome = phone
     ? `<rect x="${f(sx + sw / 2 - 2.5)}" y="${f(sy + 0.9)}" width="5" height="1" rx="0.5" fill="currentColor" opacity="0.45"/>`
@@ -732,6 +742,7 @@ export function createPanelLink(opts) {
   const iconSrc = new Map(); // icon id -> svg (tinted a4), or {thumb} (a colour thumbnail)
   const iconIdOf = new Map(); // svg -> icon id
   let onDevice = new Set();  // panel ids shown on the device now
+  let offScreen = new Set();  // of those, the ones that left the screen (all of them, unless a boardSettings type keeps one)
   let styled = false;
   function hideStyle() {  // one rule for every app: an element on the board is not shown on screen
     if (styled || typeof document === 'undefined') return;
@@ -794,7 +805,7 @@ export function createPanelLink(opts) {
 :where(.esp-settings-tiles){display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px}
 :where(.esp-settings-seg){display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--esp-fill)}
 :where(.esp-settings-tile){font:inherit;font-size:.9em;color:inherit;background:transparent;border:0;border-radius:7px;padding:6px 8px;cursor:pointer;flex:1 1 0;min-width:0;text-align:center;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  white-space:normal;line-height:1.2;overflow-wrap:break-word}
 :where(.esp-settings-tile:hover){background:var(--esp-fill)}
 :where(.esp-settings-tile.on){background:var(--esp-menu-bg,Canvas);box-shadow:0 1px 2px rgba(0,0,0,.25);font-weight:600}
 :where(.esp-settings-pic){display:inline-flex}
@@ -1268,8 +1279,12 @@ export function createPanelLink(opts) {
 
   // ---- panels: where they are ----
   // nothing moves to the board unless the user chose it (Fred, 2026-12-19); opts.placement sets an app default
-  const placement = (id) => load('place.' + id, opts.placement?.[id] ?? 'screen');
+  // A panel that a boardSettings type names (`panels`) follows that type's boxes instead: on the board, and off the screen
+  // only when "Off the app" is ticked. Any other panel on the board leaves the screen, as always
+  const placement = (id) => bsCtl?.placeOf(id)?.where ?? load('place.' + id, opts.placement?.[id] ?? 'screen');
+  const leavesScreen = (id) => bsCtl?.placeOf(id)?.off ?? true;  // asked of a panel on the board
   function setPlacement(id, where) {
+    if (bsCtl?.placeOf(id)) { bsCtl.place(id, where === 'screen' ? 'screen' : 'device'); redrawControls(); return; }
     save('place.' + id, where === 'screen' ? 'screen' : 'device');
     if (state === 'linked') refresh(); else showOnScreen();
     redrawControls();
@@ -1793,12 +1808,13 @@ export function createPanelLink(opts) {
     for (const p of knownPanels.values()) {
       if (!p.element) continue;
       // an attribute, not style.display: the app may set display itself (views, tabs) and the two must not fight
-      if (next.has(p.id)) { hideStyle(); p.element.setAttribute('data-esp-placed', 'device'); }
+      if (next.has(p.id)) { hideStyle(); p.element.setAttribute('data-esp-placed', leavesScreen(p.id) ? 'device' : 'both'); }  // 'both': on the board and still on screen
       else p.element.removeAttribute('data-esp-placed');
     }
-    const changed = next.size !== onDevice.size || [...next].some((i) => !onDevice.has(i));
-    onDevice = next;
-    if (changed) onLayoutChange(new Set(onDevice));
+    const off = new Set([...next].filter(leavesScreen)), differ = (a, b) => a.size !== b.size || [...a].some((i) => !b.has(i));
+    const changed = differ(next, onDevice) || differ(off, offScreen);
+    onDevice = next; offScreen = off;
+    if (changed) onLayoutChange(new Set(onDevice), new Set(offScreen));
   }
   const showOnScreen = () => applyPlacement([]);
 
@@ -2472,6 +2488,12 @@ export function createPanelLink(opts) {
   // app and device. The app puts the pages on the board (pushContext, panels) and hides what offSite names:
   // onChange({mode, board, offSite, partOff, alt, onAlt, keys, swapped?, app?}) each time something changes, and once
   // at the start.
+  //   a type:   panels?: ['ops', 'card.*'], the app's panels it stands for: the client then puts them on the board and
+  //             takes them off the screen by the boxes, with no onChange work. when?: () => bool, drawn only then (the
+  //             app's step or stage; a mode takes one too). site may be a function of { board, offSite }, read at each
+  //             draw (null: no box). onScreen: false: nothing of it on screen, so no "Off the app" box
+  //   initial:  {board, offSite} or a function: the set to start from, before anything is stored (else the Board |
+  //             Screen choices already made for the types' panels, else the default mode)
   //   types:    [{id, kind?: a PANEL_TYPES name (gives the label and the glyph), label, glyph?: '<svg..>' (Lucide), site?: {x, y, w, h} (0-100: where the app's window shows it)}]
   //   modes:    [{id, label, title?, board: [type ids], offSite?: [type ids], partOff?: [type ids]}]
   //   default:  a mode id (else the first)
@@ -2491,23 +2513,43 @@ export function createPanelLink(opts) {
     const typed = (t) => {
       const k = t.kind != null && Object.hasOwn(PANEL_TYPES, t.kind) ? PANEL_TYPES[t.kind] : null;
       if (t.kind != null && !k) console.warn(`espPanel: boardSettings: no panel type "${t.kind}" (PANEL_TYPES)`);
-      return { ...t, label: t.label ?? k?.label ?? t.id, glyph: t.glyph ?? k?.glyph };
+      // over the app's own object, not a copy: a getter (B-spline's `site`) is still read at each draw
+      return Object.create(t, { label: { value: t.label ?? k?.label ?? t.id }, glyph: { value: t.glyph ?? k?.glyph } });
     };
+    const ask = (v, what, ...a) => { try { return typeof v === 'function' ? v(...a) : v; } catch (e) { console.warn(`espPanel: boardSettings ${what}`, e); return undefined; } };
+    // the types and modes that mean something now (the app's step or stage): the others are not drawn, their boxes are kept
+    const shown = (t) => t.when === undefined || !!ask(t.when, `${t.id}: when()`);
     const types = (spec.types ?? []).map(typed), modes = spec.modes ?? [], actions = spec.actions ?? [];
     const inOrder = (a) => types.map((t) => t.id).filter((id) => (a ?? []).includes(id));
+    const canLeave = (a) => inOrder(a).filter((id) => types.find((t) => t.id === id).onScreen !== false);  // onScreen false: nothing of it on screen to take off
     const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-    const modeOf = (b, o, p = []) => p.length ? 'custom' : modes.find((m) => same(inOrder(m.board), b) && same(inOrder(m.offSite), o) && !inOrder(m.partOff).length)?.id ?? 'custom';
+    const modeOf = (b, o, p = []) => p.length ? 'custom' : modes.find((m) => same(inOrder(m.board), b) && same(canLeave(m.offSite), o) && !inOrder(m.partOff).length)?.id ?? 'custom';
     const def = modes.find((m) => m.id === spec.default) ?? modes[0];
     const fresh = { board: inOrder(def?.board), offSite: inOrder(def?.offSite), partOff: inOrder(def?.partOff), alt: '', onAlt: false, saved: null, keys: { 1: 'next', 2: 'swap', ...(spec.keys ?? {}) } };
+    // a type's own panels: `panels: ['ops', 'card.*']` (ids, a trailing * for any ending)
+    const has = (t, id) => (t.panels ?? []).some((p) => p === id || (p.endsWith('*') && id.startsWith(p.slice(0, -1))));
+    // nothing stored yet: the app's own `initial` set, else the Board | Screen choices made before the app had modes (a
+    // type goes to the board when one of its panels was there, and off the screen as it was then), else the default mode
+    const before = () => {
+      const i = ask(spec.initial, 'initial()');
+      if (i) return { board: i.board, offSite: i.offSite ?? [], partOff: i.partOff ?? [] };
+      const ids = new Set(types.flatMap((t) => (t.panels ?? []).filter((p) => !p.endsWith('*'))));
+      for (const p of ask(opts.allPanels ?? (() => []), 'allPanels()') ?? []) ids.add(p.id);
+      const was = [...ids].map((id) => [id, load('place.' + id, null)]).filter(([id, w]) => w && types.some((t) => has(t, id)));
+      if (!was.length) return {};
+      const board = types.filter((t) => was.some(([id, w]) => w === 'device' && has(t, id))).map((t) => t.id);
+      return { board, offSite: board, partOff: [] };
+    };
     let st;
+    if (!load('boardSettings', '')) Object.assign(fresh, before());
     try { st = { ...fresh, ...JSON.parse(load('boardSettings', '') || '{}') }; } catch { st = { ...fresh }; }
-    const tidy = () => { st.board = inOrder(st.board); st.offSite = inOrder(st.offSite); st.partOff = inOrder(st.partOff).filter((id) => !st.offSite.includes(id)); };
+    const tidy = () => { st.board = inOrder(st.board); st.offSite = canLeave(st.offSite); st.partOff = canLeave(st.partOff).filter((id) => !st.offSite.includes(id)); };
     tidy();
     const keep = () => save('boardSettings', JSON.stringify(st));
     const copy = (v) => v == null ? v : JSON.parse(JSON.stringify(v));
     const altSet = () => typeof st.alt === 'object' && st.alt ? st.alt : modes.find((m) => m.id === st.alt) ?? null;  // the set the swap goes to
     const state = () => ({ mode: modeOf(st.board, st.offSite, st.partOff), board: [...st.board], offSite: [...st.offSite], partOff: [...st.partOff], alt: copy(st.alt), onAlt: st.onAlt, keys: { ...st.keys } });
-    const tell = (extra) => { try { spec.onChange?.({ ...state(), ...extra }); } catch (e) { console.error('espPanel: boardSettings onChange', e); } };
+    const tell = (extra) => { if (types.some((t) => t.panels)) refresh(); try { spec.onChange?.({ ...state(), ...extra }); } catch (e) { console.error('espPanel: boardSettings onChange', e); } };
     const useSet = (m) => { if (m) { st.board = inOrder(m.board); st.offSite = inOrder(m.offSite); st.partOff = inOrder(m.partOff); tidy(); } };
     const useMode = (id) => useSet(modes.find((x) => x.id === id));
     function swap() {  // the main set <-> the alternate; back to the set the swap left, with the app's own snapshot
@@ -2556,12 +2598,12 @@ export function createPanelLink(opts) {
       // one preview of the set in use (Fred, 2026-12-22: "instead of many small preview, use only one that changes when
       // changing the mode tile"): the board and the app's window as they are now, Custom included; the tiles are words
       const pic = el('div', 'esp-settings-preview');
-      const glyphs = inOrder(st.board).map((id) => types.find((t) => t.id === id)?.glyph ?? '');
+      const seen = types.filter(shown), glyphs = seen.filter((t) => st.board.includes(t.id)).map((t) => t.glyph ?? '');
       const off = inOrder(st.offSite);
       let win = spec.window;
       try { if (typeof win === 'function') win = win(); } catch (e) { console.warn('espPanel: boardSettings window()', e); win = undefined; }
-      pic.innerHTML = layoutPicture({ board: glyphs, site: types.filter((t) => t.site).map((t) => ({ glyph: t.glyph, ...t.site, leaves: off.includes(t.id) })), window: win, width: 256 });
-      for (const m of modes) {
+      pic.innerHTML = layoutPicture({ board: glyphs, site: seen.map((t) => [t, ask(t.site, `${t.id}: site()`, { board: [...st.board], offSite: [...off] })]).filter(([, r]) => r).map(([t, r]) => ({ glyph: t.glyph, ...r, leaves: off.includes(t.id) })), window: win, width: 256 });
+      for (const m of modes.filter((x) => shown(x) || x.id === now)) {
         const b = el('button', 'esp-settings-tile' + (now === m.id ? ' on' : ''));
         b.type = 'button'; b.title = m.title ?? m.label;
         b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === m.id));
@@ -2589,7 +2631,7 @@ export function createPanelLink(opts) {
       det.addEventListener('toggle', () => { fold.open = det.open; });
       const table = el('div', 'esp-settings-types');
       table.append(el('span', 'esp-settings-head', ''), el('span', 'esp-settings-head', 'On the board'), el('span', 'esp-settings-head', 'Off the app'));
-      for (const t of types) {
+      for (const t of seen) {
         const box = (list, key) => {
           const c = el('input'); c.type = 'checkbox'; c.checked = list.includes(t.id); c.setAttribute('aria-label', `${t.label}: ${key === 'board' ? 'on the board' : 'off the app'}`);
           if (key === 'offSite' && st.partOff.includes(t.id)) { c.indeterminate = true; c.title = 'Partly off the app'; }  // a click makes it all off
@@ -2603,10 +2645,10 @@ export function createPanelLink(opts) {
           });
           return c;
         };
-        table.append(el('span', 'esp-settings-type', t.label), box(st.board, 'board'), box(st.offSite, 'offSite'));
+        table.append(el('span', 'esp-settings-type', t.label), box(st.board, 'board'), t.onScreen === false ? el('span') : box(st.offSite, 'offSite'));
       }
       det.append(table);
-      body.append(det);
+      if (seen.length) body.append(det);
       const sel = (label, value, options, onPick) => {
         const row = el('label', 'esp-settings-row'); row.append(el('span', null, label));
         const s = el('select'); for (const [v, l] of options) { const o = el('option', null, l); o.value = v; s.append(o); }
@@ -2632,6 +2674,17 @@ export function createPanelLink(opts) {
     wireKeys(); tell();
     return {
       spec, views, mount,
+      // a panel of the app -> where its types put it: { where: 'device' | 'screen', off: it leaves the screen }; null: no type's
+      placeOf(id) {
+        const mine = types.filter((t) => has(t, id)), on = mine.filter((t) => st.board.includes(t.id));
+        return mine.length ? { where: on.length ? 'device' : 'screen', off: on.some((t) => st.offSite.includes(t.id)) } : null;
+      },
+      place(id, where) {  // a Board | Screen switch elsewhere (placementControl, the app): its types' boxes, both at once as there
+        const mine = types.filter((t) => has(t, id)).map((t) => t.id), rest = (a) => a.filter((x) => !mine.includes(x));
+        st.board = rest(st.board); st.offSite = rest(st.offSite); st.partOff = rest(st.partOff);
+        if (where === 'device') { st.board.push(...mine); st.offSite.push(...mine); }
+        tidy(); st.onAlt = false; keep(); redraw(); tell();
+      },
       get state() { return state(); },
       swap,
       setMode(id) { useMode(id); st.onAlt = false; keep(); redraw(); wireKeys(); tell(); },
@@ -2705,6 +2758,8 @@ export function createPanelLink(opts) {
     get state() { return state; },
     get device() { return device; },
     get onDevice() { return new Set(onDevice); },
+    get offScreen() { return new Set(offScreen); },  // the panels on the board that left the screen
+    redrawSettings: () => bsCtl?.redraw(),    // the boardSettings tab and menu drawn again (the app's step changed); the profile calls it
     destroy() {
       closeMenu();  // B-spline: an open menu outlived the link
       disconnect(); clearInterval(keepAlive);

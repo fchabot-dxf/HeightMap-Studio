@@ -1491,32 +1491,40 @@ async function main() {
     tabs: [...document.querySelectorAll('#edit-tabs button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.dataset.pane),
     placed: [...document.querySelectorAll('[data-esp-placed="device"]')].map((e) => e.id) }; })()`);
 
-  await test('ESP1 board: header button; linked, nothing moves until a switch is flipped; the board window', async () => {
+  // the Board menu's settings (client boardSettings, Fred 2026-12-23): its page rows, its mode tiles, its picture
+  const menu = () => ev(`(() => { const m = document.querySelector('.esp-menu'); if (!m) return null; const svg = m.querySelector('.esp-settings-preview svg');
+    return { rows: [...m.querySelectorAll('.esp-settings-type')].map((e) => e.textContent), offBoxes: m.querySelectorAll('.esp-settings-types input').length / 1,
+      mode: m.querySelector('.esp-settings-tile.on')?.textContent ?? 'custom', more: !!m.querySelector('.esp-menu-more'),
+      pic: svg && { phone: !!svg.querySelector(':scope > rect[height="0.7"]'), dashed: svg.querySelectorAll('[stroke-dasharray]').length } }; })()`);
+
+  await test('ESP1 board: header button; linked, nothing moves until the user chooses; the Board menu holds the choices', async () => {
     await toHeightmap();
     await linkBoard();
-    eq(await pages(), [], 'nothing on the board until a switch is flipped');
+    eq(await pages(), [], 'nothing on the board until the user chooses');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting still on screen');
-    // the first link opens the Board menu (client c88a037 openMenu) where the switches are: the state, a Board | Screen
-    // switch per page (3D too), and "More settings…" (HeightMap's own board window)
+    // the first link opens the Board menu (client openMenu): the state, the modes, the pages of this step, the keys
     await waitFor(`!!document.querySelector('.esp-menu')`, 'the first link opens the Board menu');
-    eq(await ev(`__t.shown('esp-modal')`), false, 'not the board window');
-    eq(await ev(`[document.querySelector('.esp-menu-title')?.textContent, [...document.querySelectorAll('.esp-menu-row > span:first-child')].map((e) => e.textContent).includes('3D'), !!document.querySelector('.esp-menu-more')]`),
-      ['Linked · Wi-Fi', true, true], 'the menu: linked over Wi-Fi, the 3D switch among the pages, More settings');
+    eq(await ev(`document.querySelector('.esp-menu-title')?.textContent`), 'Linked · Wi-Fi', 'the menu: linked over Wi-Fi');
+    const m = await menu();
+    eq([m.rows, m.offBoxes, m.mode, m.more], [['Size', 'Tune', 'Brush', 'Export', 'View', 'Canvas'], 12, 'Screen', false],
+      'the Heightmap step\'s pages, an "Off the app" box for each (View and Canvas too), Screen mode, no window of our own');
+    eq(await ev(`[...document.querySelectorAll('.esp-menu .esp-settings-row select')].map((s) => s.value)`), ['next', 'canvas', ''], 'BOOT: next page; PWR: Canvas / settings; nothing to swap with');
     eq(await ev(`document.activeElement === document.querySelector('.esp-menu')`), true, 'the menu holds the focus, not Disconnect (Enter must not disconnect)');
     await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     eq(await ev(`!!document.querySelector('.esp-menu')`), false, 'Esc closes it');
     eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
     await ev(`document.querySelector('#esp-connect .esp-connect-button').click()`);
     await waitFor(`!!document.querySelector('.esp-menu')`, 'the header button opens the Board menu');
-    await ev(`document.querySelector('.esp-menu-more').click()`);
-    eq([await ev(`__t.shown('esp-modal')`), await ev(`!!document.querySelector('.esp-menu')`)], [true, false], 'More settings opens the board window and closes the menu');
-    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['3d', 'brush', 'export', 'photo', 'size', 'tune', 'view'], 'the window: one switch per page (3D: the relief instead of the settings)');
-    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
-    eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes the window');
+    await ev(`[...document.querySelectorAll('.esp-menu .esp-settings-tile')].find((b) => b.textContent === 'Settings').click()`);
+    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["size","tune","brush","export"]'`, 'one tap: the settings on the board');
+    eq([(await menu()).mode, (await onScreen()).full], ['Settings', true], 'Settings mode: the preview takes the whole window');
+    await ev(`[...document.querySelectorAll('.esp-menu .esp-settings-tile')].find((b) => b.textContent === 'Screen').click()`);
+    await waitFor(`__board.layout().pages.length === 0`, 'Screen: nothing on the board');
+    await ev(`__esp.link.closeMenu()`);
     await ev(`__esp.link.disconnect()`);
     await linkBoard();
     await new Promise((r) => setTimeout(r, 300));
-    eq([await ev(`!!document.querySelector('.esp-menu')`), await ev(`__t.shown('esp-modal')`)], [false, false], 'the menu opens by itself on the first link only');
+    eq(await ev(`!!document.querySelector('.esp-menu')`), false, 'the menu opens by itself on the first link only');
   });
 
   await test('ESP2 Tune on the board: leaves the screen; a drag is one undo step; changes made on the screen go back to the board', async () => {
@@ -1555,22 +1563,22 @@ async function main() {
   await test('ESP3 all to the board: the preview takes the whole window; pages follow the step; disconnect brings everything back', async () => {
     await toHeightmap();
     await linkBoard();
-    await ev(`__t.click('btn-esp-close')`);
-    await ev(`__t.click('btn-esp-all-board')`);
+    await ev(`__esp.link.closeMenu(); __esp.tab.setMode('all')`);
     await waitFor(`document.querySelector('main').classList.contains('esp-full')`, 'whole window');
     eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages of the Heightmap step');
     eq(await drawers(), ['drawer.view'], 'View is a drawer on every page (other pages are there)');
     eq((await onScreen()).aside, false, 'no side panel');
-    // the board window's layout preview (client layoutPicture, Fred 2026-12-22): every board page's icon (client a8ba583:
-    // the front one big, the others small above it), the settings column dashed while it leaves the screen; follows the switches
-    const picture = () => ev(`(() => { const svg = document.querySelector('#esp-preview svg'); return svg && { pages: svg.querySelectorAll('.esp-pic-page').length, phone: !!svg.querySelector(':scope > rect[height="0.7"]'), dashed: svg.querySelectorAll('[stroke-dasharray]').length, front: svg.querySelectorAll('g.esp-pic-page[opacity="1"] path').length > 0 }; })()`);
-    await ev(`__esp.open()`);
-    eq(await picture(), { pages: 4, phone: true, dashed: 1, front: true }, 'the preview: the 4 pages, the settings column gone (dashed); an upright narrow window is a phone');
-    await ev(`document.querySelector('#esp-place .esp-place-switch[data-panel="size"]').click()`); await frame();
-    eq(await picture(), { pages: 3, phone: true, dashed: 0, front: true }, 'Size back on screen: 3 pages, the column stays');
-    await ev(`document.querySelector('#esp-place .esp-place-switch[data-panel="size"]').click()`); await frame();
-    eq(await picture(), { pages: 4, phone: true, dashed: 1, front: true }, 'and back');
-    await ev(`__esp.close()`);
+    eq(await ev(`['stage-tabs', 'view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`), [true, true, true],
+      'View off the app (All): the step buttons, the view switch and the light leave the screen');
+    // the menu's layout picture (client layoutPicture): the settings column dashed while all of this step's pages left
+    // the screen (one block for the tabbed column), an upright narrow window drawn as a phone; it follows the boxes
+    await ev(`__esp.link.openMenu()`); await frame();
+    eq((await menu()).pic, { phone: true, dashed: 1 }, 'the picture: the settings column gone (dashed); an upright narrow window is a phone');
+    await ev(`__esp.link.setPlacement('size', 'screen')`); await frame();
+    eq([(await menu()).pic, (await menu()).mode], [{ phone: true, dashed: 0 }, 'custom'], 'Size back on screen: the column stays; the mode is Custom');
+    await ev(`__esp.link.setPlacement('size', 'device')`); await frame();
+    eq([(await menu()).pic, (await menu()).mode], [{ phone: true, dashed: 1 }, 'All'], 'and back: All again');
+    await ev(`__esp.link.closeMenu()`);
     eq(await ev(`Math.round(document.getElementById('stage').getBoundingClientRect().width) === innerWidth`), true, 'the preview is as wide as the window');
     eq(await ev(`__board.layouts().every((m) => m.bytes < 15360)`), true, 'each layout fits the board over Wi-Fi too (15360 bytes)');
     await ev(`__board.event('tool-paint', 'tap')`);
@@ -1579,6 +1587,9 @@ async function main() {
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Sculpt Depth', 'the brush page names the step');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
     await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
+    await ev(`__esp.link.openMenu()`); await frame();
+    eq((await menu()).rows, ['Photo', 'Brush', 'View'], 'the menu offers the Photo step\'s pages only');
+    await ev(`__esp.link.closeMenu()`);
     eq(await drawers(), ['drawer.view'], 'the View drawer in the Photo step too');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Photo Brush', 'the brush page follows the step');
     eq((await onScreen()).full, true, 'still the whole window');
@@ -1590,8 +1601,7 @@ async function main() {
   await test('ESP4 board text is the page text as is (the board maps signs since 0.37); icon-only header button on a phone, the header still fits', async () => {
     await toHeightmap();
     await linkBoard();
-    await ev(`__t.click('btn-esp-close')`);
-    await ev(`__t.click('btn-esp-all-board')`);
+    await ev(`__esp.link.closeMenu(); __esp.tab.setMode('settings')`);
     await waitFor(`__board.layout().pages.length === 4`, 'all pages');
     await ev(`document.getElementById('in-unit').value = 'in'; document.getElementById('in-unit').dispatchEvent(new Event('change'))`);
     await waitFor(`__board.values()['in-width']?.unit === 'in'`, 'the width follows the unit, with no new layout');
@@ -1616,6 +1626,11 @@ async function main() {
     await linkBoard();
     eq([await pages(), await drawers()], [['view'], []], 'View alone on the board: its own page, no drawer');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
+    const viewAway = () => ev(`['stage-tabs', 'view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`);
+    eq(await viewAway(), [true, true, true], 'View off the app (Fred, 2026-12-23: "hide them"): the step buttons, the view switch and the light leave the screen');
+    await ev(`__esp.tab.set({ offSite: [] })`);
+    await waitFor(`!document.getElementById('stage-tabs').hasAttribute('data-esp-away')`, 'View on the board only: its buttons back on the screen');
+    eq([await viewAway(), await pages()], [[false, false, false], ['view']], 'on the board and on the screen');
     eq(await ev(`[__board.value('view.step'), __board.value('view.mode')]`), ['preview', '2d'], 'the board shows the step and the view');
     eq(await ev(`__board.values()['view.mode'].options.map((o) => [o.id, o.enabled !== false])`), [['2d', true], ['3d', true], ['split', false]], 'Split greyed where the screen has no Split (narrow window)');
     eq(await ev(`__board.ids('view').includes('light.az')`), false, 'no light controls in 2D');
@@ -1691,9 +1706,26 @@ async function main() {
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR again: the settings back on the board');
     eq((await onScreen()).placed, ['edit-pane-tune'], 'Tune left the screen again');
-    // with no settings on the board, PWR keeps the relief (else the board would be left empty, and no PWR to come back)
+    // the Canvas "Off the app" (Fred, 2026-12-23: "off the app means setting take all space"): the preview leaves the
+    // screen and the settings take it all; PWR brings the preview back, and the choice comes back with the next flip
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'the relief');
+    const canvasOff = () => ev(`(() => { const m = document.querySelector('main'), a = document.querySelector('aside');
+      return [m.classList.contains('esp-canvas-off'), getComputedStyle(document.getElementById('stage')).display === 'none',
+        getComputedStyle(a).display !== 'none' && a.getBoundingClientRect().height >= m.getBoundingClientRect().height - 1]; })()`);
+    eq(await canvasOff(), [false, false, false], 'the Canvas on the board only: the preview stays on the screen');
+    await ev(`__esp.tab.set({ offSite: [...__esp.tab.state.offSite, '3d'] })`);
+    await waitFor(`document.querySelector('main').classList.contains('esp-canvas-off')`, 'the Canvas off the app');
+    eq(await canvasOff(), [true, true, true], 'the preview leaves the screen, the settings take the whole window');
+    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt', 'export'], 'every setting there (the board shows the relief alone)');
+    await ev(`__board.event('esp.key2', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: the settings on the board');
+    eq((await canvasOff())[0], false, 'the preview back on the screen');
+    await ev(`__board.event('esp.key2', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d' && document.querySelector('main').classList.contains('esp-canvas-off')`, 'PWR again: the relief, the preview off the screen again (kept)');
+    await ev(`__esp.tab.set({ offSite: __esp.tab.state.offSite.filter((id) => id !== '3d') })`);
+    await waitFor(`!document.querySelector('main').classList.contains('esp-canvas-off')`, 'the preview back');
+    // with no settings on the board, PWR keeps the relief (else the board would be left empty, and no PWR to come back)
     await ev(`__esp.link.setPlacement('tune', 'screen')`);
     await frame();
     await ev(`__board.event('esp.key2', 'press')`);
@@ -1705,6 +1737,22 @@ async function main() {
     await ev(`__board.event('esp.key2', 'press')`);
     await new Promise((r) => setTimeout(r, 300));
     eq(await ev(`__esp.link.placement('3d')`), 'device', 'PWR at the Photo step does nothing (the 3D switch stays as it was)');
+  });
+
+  await test('ESP8 the Board | Screen switches set before the Board menu carry over once: on the board, off the screen only where they were', async () => {
+    // as the ESP board window left them (client storage, espPanel.<app>.place.<page>): Tune, View and 3D on Board
+    await ev(`for (const id of ['tune', 'view', '3d']) localStorage.setItem('espPanel.heightmap-studio.place.' + id, 'device')`);
+    await S('Page.reload', {});
+    await waitFor(`document.readyState === 'complete' && !!window.__esp?.tab`, 'page load');
+    eq(await ev(`(({ board, offSite }) => ({ board, offSite }))(__esp.tab.state)`), { board: ['tune', 'view', '3d'], offSite: ['tune'] },
+      'Tune on the board and off the screen; View and the Canvas on the board, still on the screen (they left nothing before)');
+    await toHeightmap();
+    await linkBoard();
+    eq(await pages(), ['3d'], 'the Canvas was on: the board shows the relief alone');
+    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt', 'export'], 'every setting on the screen meanwhile');
+    await ev(`__board.event('esp.key2', 'press')`);
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: Tune on the board (View its drawer)');
+    eq([await drawers(), (await onScreen()).tabs], [['drawer.view'], ['size', 'sculpt', 'export']], 'Tune left the screen, View is the drawer');
   });
 
   const failed = results.filter(([, r]) => r === 'FAIL').length;

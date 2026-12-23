@@ -5,22 +5,25 @@
 // finger on the screen does (input while a slider is dragged, change on release), so redraws, undo (one step per drag),
 // autosave and validation all take the app's normal path. Nothing here knows app.js.
 //
-// The board is overflow: every setting stays on the screen until the user flips its Board | Screen switch (the ESP
-// board window, opened from the header button once linked). A page on the board leaves the screen: its side tab goes,
-// and when none of the current step's settings are left on screen the preview takes the whole window. Disconnecting
-// brings them all back.
+// The board is overflow: every setting stays on the screen until the user puts it on the board, in the Board menu (a
+// click on the header Board button): the client's boardSettings (Fred, 2026-12-23), one state behind the menu's Mode
+// tiles (Screen / Settings / All), its layout picture, its boxes page by page ("On the board", "Off the app") and the
+// choice of what BOOT and PWR do. The client places the pages itself (each type names its `panels`) and shows only the
+// current step's (`when`). A page on the board with "Off the app" leaves the screen: its side tab goes, and when none of
+// the step's settings are left on screen the preview takes the whole window. View's "Off the app" hides the step
+// buttons, the view switch and the light from the screen. Disconnecting brings them all back.
 //
-// The 3D relief (Palette 0.59 `model`: the board draws the piece and turns it under a finger) is the '3d' page. Its
-// Board | Screen switch IS the flip: on, at the Heightmap step the board shows the relief alone and every setting comes
-// back to the screen; off, the board shows the pages placed there. PWR on the board (key 2, Palette 0.87, link.keys) flips it
-// (Fred, 2026-12-22: "un button press pour basculer les deux ecrans"; B-spline swaps the same way). At the Photo step
-// there is no relief: the board keeps its controls. The relief goes as a height map (Palette 0.91 `heights`; Fred: "les
-// maps de hauteur au lieu d'un modele 3D"): the STL's own grid and heights (app.js reliefMap, heightmap.js
-// reliefHeightMap), cut-outs as a mask (0.92); the board builds the 3D and its zoom detail from it, and the client sends
-// an older board a mesh. Sent after a quiet moment and keyed by its content, so a kept piece shows at once and an
-// unchanged one is never sent again.
+// The Canvas (the '3d' page: Palette 0.59 `model`, the board draws the relief and turns it under a finger) is the flip:
+// on the board, at the Heightmap step the board shows the relief alone and every setting comes back to the screen;
+// with "Off the app" too, the preview leaves the screen and the settings take it all (Fred, 2026-12-23: "off the app
+// means setting take all space"). PWR on the board (key 2, Palette 0.87) flips it by default: an app action the user can
+// move to BOOT or change (Fred, 2026-12-22: "un button press pour basculer les deux ecrans"). At the Photo step there is
+// no relief: the board keeps its controls. The relief goes as a height map (Palette 0.91 `heights`; Fred: "les maps de
+// hauteur au lieu d'un modele 3D"): the STL's own grid and heights (app.js reliefMap, heightmap.js reliefHeightMap),
+// cut-outs as a mask (0.92); the board builds the 3D and its zoom detail from it, and the client sends an older board a
+// mesh. Sent after a quiet moment and keyed by its content, so a kept piece shows at once and an unchanged one is never
+// sent again.
 import { mountPanelProfile } from './vendor/esp-panel/panelProfile.js';
-import { layoutPicture } from './vendor/esp-panel/espPanel.js';
 import { icon } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
@@ -59,7 +62,7 @@ const NAMED = {
 };
 // Which pages the board shows: the user's Board | Screen switch (the link's placement) and the page's `when`, which
 // here is always about the step ({ bind: 'stage', eq } or { in }; tests/esp-panel.test.js checks that).
-let boardLink = null; // set when the board is mounted
+let boardLink = null, boardTab = null; // set when the board is mounted: the link, its boardSettings (the Board menu's state)
 const onBoard = (id) => boardLink?.placement(id) === 'device';
 const stageIs = (c) => !c || ('eq' in c ? get(c.bind) === c.eq : c.in.includes(get(c.bind)));
 // a settings page (other than `but`) is on the board for this step; `step` is each page's own step condition
@@ -108,14 +111,19 @@ function set(key, v, ev) {
   if (kind === 'group') { const b = groupButtons(ref).find((x) => choiceOf(x) === v); if (b && !b.disabled && b.getAttribute('aria-pressed') !== 'true') b.click(); return; }
   if (kind === 'v' || kind === 'sv') drive(el(ref), v, ev?.final);
 }
-// PWR: the relief or the controls on the board, at the Heightmap step (at the Photo step there is no relief: PWR does
-// nothing, and the 3D switch stays as it was). Back to the controls only when some are placed there for this step:
-// else the board would be left with nothing, and no PWR to come back.
+// PWR (by default): the Canvas or the controls on the board, at the Heightmap step (at the Photo step there is no relief:
+// it does nothing, and the Canvas box stays as it was). Back to the controls only when some are placed there for this
+// step: else the board would be left with nothing, and no key to come back (a key only reaches the app through a page
+// the board shows). Not the client's swap, which keeps neither guard. The Canvas's "Off the app" is kept across flips:
+// off the board the client drops it (and the mode would read Custom), so this device remembers it for the next flip.
+const CANVAS_OFF_KEY = 'hm-esp-canvas-off';
 function flip3d() {
-  if (stage() !== 'preview') return;
-  const to3d = !onBoard(PAGE_3D);
+  if (stage() !== 'preview' || !boardTab) return;
+  const { board, offSite } = boardTab.state, to3d = !board.includes(PAGE_3D);
   if (!to3d && !controlsOnBoard()) return;
-  boardLink.setPlacement(PAGE_3D, to3d ? 'device' : 'screen');
+  const without = (a) => a.filter((id) => id !== PAGE_3D);
+  if (to3d) boardTab.set({ board: [...board, PAGE_3D], offSite: localStorage.getItem(CANVAS_OFF_KEY) === '1' ? [...offSite, PAGE_3D] : offSite });
+  else { localStorage.setItem(CANVAS_OFF_KEY, offSite.includes(PAGE_3D) ? '1' : '0'); boardTab.set({ board: without(board), offSite: without(offSite) }); }
 }
 // A board tap = a click on the app's own button.
 const run = (ref, ev) => { if (ev?.kind !== 'tap') return; const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };
@@ -139,7 +147,8 @@ const undoRow = (page) => ({ type: 'row', items: [
   { type: 'button', id: `${page}.redo`, label: 'Redo', icon: 'redo', action: 'btn-redo', enabled: 'en:btn-redo' },
 ] });
 
-// The 3D page. PWR (key 2) flips the board to it and back: link.keys at the mount (flip3d).
+// The Canvas page ('3d', its id since before the Canvas name: the old Board | Screen choice carries over). PWR flips the
+// board to it and back by default (flip3d, an action of the Board menu).
 const PAGE_3D = '3d', RELIEF = 'relief';
 // The relief's first view on the board: standing, a slight three-quarter turn (B-spline's start pose).
 const START_POSE = { yaw: -17, pitch: 12, zoom: 1 };
@@ -278,8 +287,8 @@ export const PROFILE = {
     },
     {
       // The relief, drawn and turned by the board itself (its pose stays on the board: the app's own 3D view is not
-      // tied to it). Its switch is the flip; PWR flips it too.
-      id: PAGE_3D, title: '3D', when: 'board.3d',
+      // tied to it). Its "On the board" box is the flip; PWR flips it too.
+      id: PAGE_3D, title: 'Canvas', when: 'board.3d',
       items: [{ type: 'model', id: RELIEF, fill: true, ...START_POSE }],
     },
   ],
@@ -296,9 +305,20 @@ const PANE_PANEL = {
   'crop-pane-prep': 'photo', 'crop-pane-brush': 'brush',
   'edit-pane-size': 'size', 'edit-pane-tune': 'tune', 'edit-pane-sculpt': 'brush', 'edit-pane-export': 'export',
 };
-let onDevice = new Set();
+// The View controls' parts on the screen: hidden while View is on the board (a page or the drawer) with "Off the app".
+const VIEW_ON_SCREEN = ['stage-tabs', 'view-switch', 'light-ctl'];
+// onLayoutChange's two lists: the pages the board shows, and those of them that left the screen ("Off the app")
+let onDevice = new Set(), offScreen = new Set();
 function syncScreen() {
-  const away = (pane) => onDevice.has(PANE_PANEL[pane]);
+  const away = (pane) => offScreen.has(PANE_PANEL[pane]);
+  // View has no element of its own (its controls sit in the header and over the 3D view): it is away while the board
+  // shows it, as its page or as the drawer on the other pages, and its "Off the app" box is ticked
+  const viewAway = boardLink?.state === 'linked' && boardTab?.state.offSite.includes('view')
+    && (onDevice.has('view') || (onBoard('view') && get('view.asDrawer')));
+  for (const id of VIEW_ON_SCREEN) $(id)?.toggleAttribute('data-esp-away', !!viewAway);
+  // the Canvas on the board with "Off the app": the preview leaves the screen, the settings take it all (the board shows
+  // the relief alone then, so every setting is back on the screen: never an empty window)
+  document.querySelector('main').classList.toggle('esp-canvas-off', offScreen.has(PAGE_3D));
   for (const [barId, prefix] of [['crop-tabs', 'crop-pane'], ['edit-tabs', 'edit-pane']]) {
     const bar = $(barId), tabs = [...bar.querySelectorAll('button[data-pane]')];
     for (const t of tabs) t.toggleAttribute('data-esp-away', away(`${prefix}-${t.dataset.pane}`));
@@ -315,45 +335,50 @@ function syncScreen() {
   document.querySelector('main').classList.toggle('esp-full', panes.every(away));
 }
 
-// ---------- the layout preview in the ESP board window (Fred, 2026-12-22: "Yes, add the window drawing to HeightMap") ----------
-// The client's layoutPicture: the board with its pages' glyphs, in tab order, beside HeightMap's window. The top bar
-// and the 2D / 3D view never move (parts); the settings column is the site, dashed while it leaves the screen.
-// Drawn from the Board | Screen switches as they are now, linked or not: what the board would show at this step.
-export const PAGE_GLYPH = { photo: 'tab-prep', size: 'tab-size', tune: 'tab-tune', brush: 'tab-brush', export: 'tab-export', view: 'view-drawer', [PAGE_3D]: 'page-3d' };
-// the window's regions (0-100 of it), as index.html lays it out: side by side, or stacked under 780 px wide
+// ---------- the Board menu: the client's boardSettings (Fred, 2026-12-23: "build the menu") ----------
+// One type per board page: its kind gives the shared name and icon (esp32-lab PANEL_TYPES), its panel is the page, and
+// it is offered only at the steps where the page can show (`when`). The menu draws one layout picture of the set in use:
+// the board with its pages' icons beside HeightMap's window, a region dashed while what it holds is off the screen.
+// the window's regions (0-100 of it), as index.html lays it out: side by side, or stacked under 780 px wide. The header
+// never moves (parts); the preview and the settings column can leave (the Canvas's and the settings' "Off the app").
 export const WINDOW_LAYOUT = {
-  side: { parts: [{ x: 0, y: 0, w: 100, h: 8 }, { x: 0, y: 8, w: 75, h: 92 }], site: { x: 75, y: 8, w: 25, h: 92 } },
-  stacked: { parts: [{ x: 0, y: 0, w: 100, h: 12 }, { x: 0, y: 12, w: 100, h: 50 }], site: { x: 0, y: 62, w: 100, h: 38 } },
+  side: { parts: [{ x: 0, y: 0, w: 100, h: 8 }], preview: { x: 0, y: 8, w: 75, h: 92 }, settings: { x: 75, y: 8, w: 25, h: 92 } },
+  stacked: { parts: [{ x: 0, y: 0, w: 100, h: 12 }], preview: { x: 0, y: 12, w: 100, h: 50 }, settings: { x: 0, y: 62, w: 100, h: 38 } },
 };
 const STACKED = '(max-width: 780px)', UPRIGHT_PHONE = '(max-width: 780px) and (orientation: portrait)';
-// a page's `when` (the profile's grammar: a state key, { not }, { all }, { any }, { bind, eq | in }), read now
-const holds = (c, at) => {
-  if (c == null) return true;
-  if (typeof c === 'boolean') return c;
-  if (typeof c === 'string') return !!at(c);
-  if (c.not !== undefined) return !holds(c.not, at);
-  if (c.all) return c.all.every((x) => holds(x, at));
-  if (c.any) return c.any.some((x) => holds(x, at));
-  const v = at(c.bind);
-  return 'eq' in c ? v === c.eq : c.in ? c.in.includes(v) : !!v;
-};
-// The pages the board shows at this step, by the profile's own `when` (before a photo: none), and whether the settings
-// column leaves the screen (all of this step's settings on the board, as syncScreen does while linked).
-export function boardLayout() {
-  const s = stage();
-  const pages = PROFILE.panels.filter((p) => onBoard(p.id) && holds(p.when, get)).map((p) => p.id);
-  const panes = Object.keys(PANE_PANEL).filter((p) => p.startsWith(s === 'crop' ? 'crop-' : 'edit-'));
-  return { pages, leaves: s !== 'other' && panes.every((p) => pages.includes(PANE_PANEL[p])) };
-}
-export function windowPicture(width = 192) {
-  const { pages, leaves } = boardLayout();
-  const { parts, site } = WINDOW_LAYOUT[matchMedia(STACKED).matches ? 'stacked' : 'side'];
-  return layoutPicture({
-    board: pages.map((id) => icon(PAGE_GLYPH[id], 24)),
-    site: [{ ...site, leaves }],
-    window: { shape: matchMedia(UPRIGHT_PHONE).matches ? 'phone' : 'wide', parts },
-    width,
-  });
+const layoutNow = () => WINDOW_LAYOUT[matchMedia(STACKED).matches ? 'stacked' : 'side'];
+const SETTINGS_PAGES = ['photo', 'size', 'tune', 'brush', 'export'];
+const KIND = { photo: 'photo', size: 'size', tune: 'settings', brush: 'brush', export: 'export', view: 'view', [PAGE_3D]: 'canvas' };
+const LABEL = { tune: 'Tune' }; // the kind's name otherwise (Photo, Size, Brush, Export, View, Canvas)
+const pageStep = (id) => PROFILE.panels.find((p) => p.id === id).step;
+// A board button runs the app's own button, as a tap on the board does.
+const click = (ref) => () => { const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };
+// old: the Board | Screen switches as they were before this menu (read once at the mount, before boardSettings takes
+// them over): on the board then meant off the screen too, except the Canvas and View, which left nothing.
+export function boardSettingsSpec(old = {}) {
+  const board = Object.keys(KIND).filter((id) => old[id] === 'device');
+  return {
+    types: Object.keys(KIND).map((id) => ({
+      id, kind: KIND[id], ...(LABEL[id] ? { label: LABEL[id] } : {}), panels: [id],
+      when: id === PAGE_3D ? () => stage() === 'preview' : () => stageIs(pageStep(id)), // the relief: only once there is one
+      ...(SETTINGS_PAGES.includes(id) ? { site: () => layoutNow().settings } : id === PAGE_3D ? { site: () => layoutNow().preview } : {}),
+    })),
+    window: () => ({ shape: matchMedia(UPRIGHT_PHONE).matches ? 'phone' : 'wide', parts: layoutNow().parts }),
+    modes: [
+      { id: 'screen', label: 'Screen', title: 'Everything on the screen' },
+      { id: 'settings', label: 'Settings', title: 'The settings on the board, the preview on the screen', board: SETTINGS_PAGES, offSite: SETTINGS_PAGES },
+      { id: 'all', label: 'All', title: 'The settings and View on the board: the screen is only the preview',
+        board: [...SETTINGS_PAGES, 'view'], offSite: [...SETTINGS_PAGES, 'view'] },
+    ],
+    default: 'screen', // nothing moves to the board until the user chooses (Fred, 2026-12-19)
+    initial: { board, offSite: board.filter((id) => id !== PAGE_3D && id !== 'view') },
+    actions: [
+      { id: 'canvas', label: 'Canvas / settings', run: flip3d },
+      { id: 'undo', label: 'Undo', run: click('btn-undo') },
+      { id: 'stl', label: 'Download STL', run: click('btn-stl') },
+    ],
+    keys: { 2: 'canvas' },
+  };
 }
 
 // ---------- the relief on the board ----------
@@ -377,7 +402,6 @@ const INTRO_KEY = 'hm-esp-intro';
 export function mountEspPanel({ reliefMap = null } = {}) {
   // Web Bluetooth is how a live (https) page reaches the board; without it (iPhone, iPad, Firefox) there is no button.
   if (location.protocol === 'https:' && !navigator.bluetooth) return null;
-  const modal = $('esp-modal');
   const adapter = {
     get,
     set,
@@ -399,7 +423,7 @@ export function mountEspPanel({ reliefMap = null } = {}) {
       for (const t of ['input', 'change', 'click']) document.addEventListener(t, kick, true);
       return () => { mo.disconnect(); for (const t of ['input', 'change', 'click']) document.removeEventListener(t, kick, true); };
     },
-    onLayoutChange(next) { onDevice = new Set(next); syncScreen(); if (onDevice.has(PAGE_3D)) sendRelief(); },
+    onLayoutChange(next, off) { onDevice = new Set(next); offScreen = new Set(off ?? next); syncScreen(); if (onDevice.has(PAGE_3D)) sendRelief(); },
   };
   let sentKey = null, reliefTimer = 0;
   function sendRelief() {
@@ -416,49 +440,34 @@ export function mountEspPanel({ reliefMap = null } = {}) {
         (e) => { console.warn('ESP board: the relief', e); if (sentKey === key) sentKey = null; });
     }, RELIEF_QUIET_MS);
   }
-  const open = () => { modal.hidden = false; drawPicture(); };
   const link = boardLink = mountPanelProfile(PROFILE, adapter, {
     storage: localStorage,
     onStatus(s) {
       if (s.state !== 'linked') sentKey = null; // a new link asks again (the board may still keep the piece)
-      // the first link ever, with nothing placed yet: show where the Board | Screen switches are, in the Board menu
-      // (client c88a037 openMenu; false when there is no Board button: then our window, which has them too)
-      // (the switches, not onDevice: the link says 'linked' before its first layout)
-      if (s.state === 'linked' && !PROFILE.panels.some((p) => link.placement(p.id) === 'device') && !localStorage.getItem(INTRO_KEY)) { localStorage.setItem(INTRO_KEY, '1'); if (link.openMenu?.() === false) open(); }
+      // the first link ever, with nothing placed yet: open the Board menu, where the choices are (client openMenu)
+      // (the menu's state, not onDevice: the link says 'linked' before its first layout)
+      if (s.state === 'linked' && !boardTab?.state.board.length && !localStorage.getItem(INTRO_KEY)) { localStorage.setItem(INTRO_KEY, '1'); link.openMenu?.(); }
     },
   });
 
-  // the header button: a word on a PC, the board icon on a narrow window (where the file actions are icons too)
+  // the Board menu's settings (modes, the boxes page by page, BOOT / PWR): no tab of our own, the menu only. The old
+  // Board | Screen switches are read first, as they were, for the first time with nothing stored (spec.initial)
+  const old = Object.fromEntries(PROFILE.panels.map((p) => [p.id, link.placement(p.id)]));
+  const tab = boardTab = link.boardSettings(null, boardSettingsSpec(old));
+  // the window's shape and regions change with its size (side by side, stacked, an upright phone): the picture follows
+  for (const q of [STACKED, UPRIGHT_PHONE]) matchMedia(q).addEventListener('change', () => tab.redraw());
+
+  // the header button: a word on a PC, the board icon on a narrow window (where the file actions are icons too); a
+  // click opens the Board menu
   const slot = $('esp-connect');
   const narrow = matchMedia('(max-width: 1000px)');
   let btn = null;
   const placeButton = () => {
     btn?.remove();
-    btn = link.connectButton(slot, { hideWhenAway: true, iconOnly: narrow.matches, size: 'small', look: 'outline', onLinkedClick: open });
+    btn = link.connectButton(slot, { hideWhenAway: true, iconOnly: narrow.matches, size: 'small', look: 'outline' });
   };
   placeButton();
   narrow.addEventListener('change', placeButton);
-
-  // the ESP board window: the Board | Screen switches, all at once, and the full connect control
-  // PWR, a short press: the relief or the settings (an invisible key-2 widget on every page the board shows)
-  link.keys({ 2: (kind) => { if (kind === 'press') flip3d(); } });
-  link.placementControl($('esp-place'), { title: 'Board' });
-  // the layout preview follows the switches: they redraw on every placement change (this window's, the Board menu's, PWR)
-  const picture = $('esp-preview');
-  function drawPicture() { if (!modal.hidden) picture.innerHTML = windowPicture(); }
-  new MutationObserver(drawPicture).observe($('esp-place'), { childList: true, subtree: true });
-  for (const q of [STACKED, UPRIGHT_PHONE]) matchMedia(q).addEventListener('change', drawPicture);
-  link.connectControl($('esp-connect-full'));
-  // all the settings, not the 3D page: it is the flip, and on it would take the board from them
-  const panelIds = PROFILE.panels.filter((p) => p.step).map((p) => p.id);
-  $('btn-esp-all-board').addEventListener('click', () => { for (const id of panelIds) link.setPlacement(id, 'device'); });
-  $('btn-esp-all-screen').addEventListener('click', () => { for (const id of panelIds) link.setPlacement(id, 'screen'); });
-  const close = () => { modal.hidden = true; };
-  $('btn-esp-close').addEventListener('click', close);
-  let pressOnBackdrop = false; // as the Projects window: a press that started inside and ended outside does not close it
-  modal.addEventListener('pointerdown', (ev) => { pressOnBackdrop = ev.target === modal; });
-  modal.addEventListener('click', (ev) => { if (ev.target === modal && pressOnBackdrop) close(); });
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !modal.hidden) close(); });
   // the app's relief changed (app.js renderAll): to the board after a quiet moment, while it shows the relief
-  return { link, open, close, reliefChanged: sendRelief };
+  return { link, tab, reliefChanged: sendRelief };
 }
