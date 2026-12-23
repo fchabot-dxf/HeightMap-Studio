@@ -138,6 +138,10 @@ async function main() {
   });
   await S('Runtime.enable');
   await S('Page.enable');
+  // keep the tab visible: headless Edge marks a created tab hidden after ~15 s idle, and a hidden tab gets no animation
+  // frames (requestRender would never draw; seen on the real-board runs, 2026-12-22)
+  await S('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await S('Page.bringToFront');
   await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
   // Scripted stand-in for the AI worker: records what the app posts, lets the test send replies.
   await S('Page.addScriptToEvaluateOnNewDocument', { source: `
