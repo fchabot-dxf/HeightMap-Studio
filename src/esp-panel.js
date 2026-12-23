@@ -20,6 +20,7 @@
 // an older board a mesh. Sent after a quiet moment and keyed by its content, so a kept piece shows at once and an
 // unchanged one is never sent again.
 import { mountPanelProfile } from './vendor/esp-panel/panelProfile.js';
+import { layoutPicture } from './vendor/esp-panel/espPanel.js';
 import { icon } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
@@ -314,6 +315,47 @@ function syncScreen() {
   document.querySelector('main').classList.toggle('esp-full', panes.every(away));
 }
 
+// ---------- the layout preview in the ESP board window (Fred, 2026-12-22: "Yes, add the window drawing to HeightMap") ----------
+// The client's layoutPicture: the board with its pages' glyphs, in tab order, beside HeightMap's window. The top bar
+// and the 2D / 3D view never move (parts); the settings column is the site, dashed while it leaves the screen.
+// Drawn from the Board | Screen switches as they are now, linked or not: what the board would show at this step.
+export const PAGE_GLYPH = { photo: 'tab-prep', size: 'tab-size', tune: 'tab-tune', brush: 'tab-brush', export: 'tab-export', view: 'view-drawer', [PAGE_3D]: 'page-3d' };
+// the window's regions (0-100 of it), as index.html lays it out: side by side, or stacked under 780 px wide
+export const WINDOW_LAYOUT = {
+  side: { parts: [{ x: 0, y: 0, w: 100, h: 8 }, { x: 0, y: 8, w: 75, h: 92 }], site: { x: 75, y: 8, w: 25, h: 92 } },
+  stacked: { parts: [{ x: 0, y: 0, w: 100, h: 12 }, { x: 0, y: 12, w: 100, h: 50 }], site: { x: 0, y: 62, w: 100, h: 38 } },
+};
+const STACKED = '(max-width: 780px)', UPRIGHT_PHONE = '(max-width: 780px) and (orientation: portrait)';
+// a page's `when` (the profile's grammar: a state key, { not }, { all }, { any }, { bind, eq | in }), read now
+const holds = (c, at) => {
+  if (c == null) return true;
+  if (typeof c === 'boolean') return c;
+  if (typeof c === 'string') return !!at(c);
+  if (c.not !== undefined) return !holds(c.not, at);
+  if (c.all) return c.all.every((x) => holds(x, at));
+  if (c.any) return c.any.some((x) => holds(x, at));
+  const v = at(c.bind);
+  return 'eq' in c ? v === c.eq : c.in ? c.in.includes(v) : !!v;
+};
+// The pages the board shows at this step, by the profile's own `when` (before a photo: none), and whether the settings
+// column leaves the screen (all of this step's settings on the board, as syncScreen does while linked).
+export function boardLayout() {
+  const s = stage();
+  const pages = PROFILE.panels.filter((p) => onBoard(p.id) && holds(p.when, get)).map((p) => p.id);
+  const panes = Object.keys(PANE_PANEL).filter((p) => p.startsWith(s === 'crop' ? 'crop-' : 'edit-'));
+  return { pages, leaves: s !== 'other' && panes.every((p) => pages.includes(PANE_PANEL[p])) };
+}
+export function windowPicture(width = 192) {
+  const { pages, leaves } = boardLayout();
+  const { parts, site } = WINDOW_LAYOUT[matchMedia(STACKED).matches ? 'stacked' : 'side'];
+  return layoutPicture({
+    board: pages.map((id) => icon(PAGE_GLYPH[id], 24)),
+    site: [{ ...site, leaves }],
+    window: { shape: matchMedia(UPRIGHT_PHONE).matches ? 'phone' : 'wide', parts },
+    width,
+  });
+}
+
 // ---------- the relief on the board ----------
 // The content key of the relief's map (Palette 0.65 kept pieces): two 32-bit hashes of its heights, mask, size and base.
 // The board shows a piece it kept under this key at once; the same key is never sent twice in a row.
@@ -374,7 +416,7 @@ export function mountEspPanel({ reliefMap = null } = {}) {
         (e) => { console.warn('ESP board: the relief', e); if (sentKey === key) sentKey = null; });
     }, RELIEF_QUIET_MS);
   }
-  const open = () => { modal.hidden = false; };
+  const open = () => { modal.hidden = false; drawPicture(); };
   const link = boardLink = mountPanelProfile(PROFILE, adapter, {
     storage: localStorage,
     onStatus(s) {
@@ -401,6 +443,11 @@ export function mountEspPanel({ reliefMap = null } = {}) {
   // PWR, a short press: the relief or the settings (an invisible key-2 widget on every page the board shows)
   link.keys({ 2: (kind) => { if (kind === 'press') flip3d(); } });
   link.placementControl($('esp-place'), { title: 'Board' });
+  // the layout preview follows the switches: they redraw on every placement change (this window's, the Board menu's, PWR)
+  const picture = $('esp-preview');
+  function drawPicture() { if (!modal.hidden) picture.innerHTML = windowPicture(); }
+  new MutationObserver(drawPicture).observe($('esp-place'), { childList: true, subtree: true });
+  for (const q of [STACKED, UPRIGHT_PHONE]) matchMedia(q).addEventListener('change', drawPicture);
   link.connectControl($('esp-connect-full'));
   // all the settings, not the 3D page: it is the flip, and on it would take the board from them
   const panelIds = PROFILE.panels.filter((p) => p.step).map((p) => p.id);

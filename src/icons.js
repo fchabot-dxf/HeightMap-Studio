@@ -27,6 +27,7 @@ export const ICONS = {
   rename: { lucide: 'pencil' },
   delete: { lucide: 'trash-2' },
   'no-thumb': { lucide: 'image' },
+  'page-3d': { lucide: 'box' }, // the ESP board's 3D page in the board window's layout preview
   'view-drawer': { lucide: 'eye' }, // the ESP board's View drawer tab (Fred: eye or sun)
 };
 export const iconFile = (role) => { const e = ICONS[role]; return e && (e.custom ? `icons/custom/${e.custom}.svg` : `icons/lucide/${e.lucide}.svg`); };

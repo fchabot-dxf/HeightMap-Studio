@@ -1510,6 +1510,16 @@ async function main() {
     eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages of the Heightmap step');
     eq(await drawers(), ['drawer.view'], 'View is a drawer on every page (other pages are there)');
     eq((await onScreen()).aside, false, 'no side panel');
+    // the board window's layout preview (client layoutPicture, Fred 2026-12-22): a tab per board page, the settings column
+    // dashed while it leaves the screen, and it follows the switches
+    const picture = () => ev(`(() => { const svg = document.querySelector('#esp-preview svg'); return svg && { tabs: svg.querySelectorAll(':scope > rect[height="1"][rx="0.5"]:not([width="5"])').length, phone: !!svg.querySelector(':scope > rect[height="0.7"]'), dashed: svg.querySelectorAll('[stroke-dasharray]').length, glyph: !!svg.querySelector('g[transform] path') }; })()`);
+    await ev(`__esp.open()`);
+    eq(await picture(), { tabs: 4, phone: true, dashed: 1, glyph: true }, 'the preview: the 4 pages as tabs, the settings column gone (dashed); an upright narrow window is a phone');
+    await ev(`document.querySelector('#esp-place .esp-place-switch[data-panel="size"]').click()`); await frame();
+    eq(await picture(), { tabs: 3, phone: true, dashed: 0, glyph: true }, 'Size back on screen: 3 tabs, the column stays');
+    await ev(`document.querySelector('#esp-place .esp-place-switch[data-panel="size"]').click()`); await frame();
+    eq(await picture(), { tabs: 4, phone: true, dashed: 1, glyph: true }, 'and back');
+    await ev(`__esp.close()`);
     eq(await ev(`Math.round(document.getElementById('stage').getBoundingClientRect().width) === innerWidth`), true, 'the preview is as wide as the window');
     eq(await ev(`__board.layouts().every((m) => m.bytes < 15360)`), true, 'each layout fits the board over Wi-Fi too (15360 bytes)');
     await ev(`__board.event('tool-paint', 'tap')`);
