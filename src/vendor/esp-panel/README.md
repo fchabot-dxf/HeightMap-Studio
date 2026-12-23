@@ -1,7 +1,7 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **aa18a155a2d3f05dd921270bac6a3d28bedc1b07** (aa18a15, 2026-12-22: the Board menu keeps its look over an app's button rules (menuWeight() adds a weighted copy of the menu rules under .esp-menu.esp-menu, over a button / select reset; the :where() rules stay, so HeightMap's look still wins on the header button and placementControl), and the board picture gets its chin; 2aea87d: the Board menu's look, approved by Fred: Disconnect on the status row, small
+folder `panel/clients/js/`) at commit **8b0127bba8d8709158ce5a7a223b38909255773c** (8b0127b, 2026-12-22: each app draws its own window in the layout preview, `window: { shape, parts }` for boardSettings / layoutPicture; HeightMap uses neither, so it has no preview and nothing changes for it; aa18a15, 2026-12-22: the Board menu keeps its look over an app's button rules (menuWeight() adds a weighted copy of the menu rules under .esp-menu.esp-menu, over a button / select reset; the :where() rules stay, so HeightMap's look still wins on the header button and placementControl), and the board picture gets its chin; 2aea87d: the Board menu's look, approved by Fred: Disconnect on the status row, small
 Board | Screen segments, Connect full width with "or by Bluetooth / USB", More settings as a row, the top layer;
 panelProfile.js unchanged since de47270; de47270: the Board menu and placementControl list panels through allPanels, so
 opening the menu no longer clears panelProfile's widgets (it had stopped every value both ways until the next layout,
@@ -29,7 +29,7 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | ae63245d93322f1f7cd00c7f95903f698c5fe328424a6e49baddf6253f057876 |
+| espPanel.js | 6cb212cf9a8d1ad17c3712b9995e546f40f3d28fb5069d96080fd35a5cc79d6b |
 | panelProfile.js | 6bb9d22ad6521538ea50b07046688cfb06f2660ca3164e6881e5032111d7e663 |
 
 `tests/esp-panel.test.js` checks these hashes.
