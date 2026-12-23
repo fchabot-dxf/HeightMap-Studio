@@ -1,7 +1,8 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **fd4b8245595a5cc0e6c5be12b0f35dc63a70e17c** (fd4b824, 2026-12-22: one link at a time: connect() and connectWebSocket() do nothing while linked,
+folder `panel/clients/js/`) at commit **a3e4b16094f967d5b517927b114839d6b26fb25e** (a3e4b16, 2026-12-22: autoConnect and reconnect check the link again after their USB wait;
+fd4b824: one link at a time: connect() and connectWebSocket() do nothing while linked,
 with a warning naming the caller (an autoConnect still waiting on its USB check opened a second socket that took the
 board from HeightMap's own link); panelProfile.js unchanged since 8fb94a2; 8fb94a2: `heights()`, a relief sent as a height map,
 Palette 0.91, with no-material points (a mask) from 0.92; HeightMap's 3D page uses it; d22252d / c570e39 grew
@@ -22,7 +23,7 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | bcc08f14849f504f352337a815d56186c06ecf31db6b6bcda457a9619bed7463 |
+| espPanel.js | a979f05586d994152f024200fffab999c69a3e2129e60f50675764c02941c099 |
 | panelProfile.js | b798952e2a0f4dcbca01bb4a9c151711964b687f6cddf2da91a77628ee94dd37 |
 
 `tests/esp-panel.test.js` checks these hashes.

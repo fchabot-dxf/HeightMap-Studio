@@ -2026,6 +2026,9 @@ export function createPanelLink(opts) {
     const n = stopN;
     const usbHere = await usbAllowed();
     if (n !== stopN) return false;  // stopped meanwhile
+    // linked or linking meanwhile (HeightMap's board turns: the USB check took seconds in a headless Edge, the page linked
+    // over Wi-Fi meanwhile, and this went on to a second socket that took the board from the first)
+    if (transport || state === 'connecting' || state === 'linked') return true;
     if (usbHere) { connectUsb(false); return true; }  // USB first (0.80)
     if (load('kind', '') === 'usb') return quietOther('the USB board is not plugged in');
     if (load('kind', '') === 'cloud' && cloudPairing()) { connectCloud(); return true; }
@@ -2042,7 +2045,7 @@ export function createPanelLink(opts) {
   async function reconnect() {
     if (!want || transport) return;
     const usbHere = await usbAllowed();
-    if (!want || transport) return;  // stopped (or linked) meanwhile
+    if (!want || transport || state === 'connecting' || state === 'linked') return;  // stopped, linked or linking meanwhile
     if (usbHere) { connectUsb(false); return; }  // USB first, while it is plugged in
     if (load('kind', '') === 'usb') { quietOther('USB unplugged'); return; }  // unplugged: the cloud, else Bluetooth
     if (load('kind', '') === 'cloud') {
