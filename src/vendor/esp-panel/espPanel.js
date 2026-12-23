@@ -671,6 +671,7 @@ export function createPanelLink(opts) {
 :where(.esp-menu[data-state=busy],.esp-menu[data-state=version]){--esp-c:var(--esp-bad)}
 :where(.esp-menu-sheet){left:0;right:0;bottom:0;width:auto;max-width:none;max-height:85vh;border-radius:18px 18px 0 0;padding:10px 18px 22px}
 :where(.esp-menu-back){position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:2147483645}
+:where(.esp-menu:focus){outline:none}
 :where(.esp-menu-grab){width:40px;height:4px;border-radius:2px;background:color-mix(in srgb,currentColor 25%,transparent);margin:0 auto -4px}
 :where(.esp-menu-head){display:flex;align-items:center;gap:10px}
 :where(.esp-menu-ic){width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none;color:var(--esp-c);background:color-mix(in srgb,var(--esp-c) 16%,transparent)}
@@ -1382,6 +1383,7 @@ export function createPanelLink(opts) {
       if (compact && o.menu !== false) {  // the Board menu (below): a click opens it, whatever the state
         const word = state === 'linked' ? L.linked : state === 'connecting' && boardUpd !== null ? (boardUpd >= 100 ? 'Restarting…' : `Updating ${boardUpd} %`)
           : state === 'connecting' ? L.connecting : state === 'lost' ? L.lost : state === 'version' ? title : L.connect;
+        menuAnchors.set(root, o);
         const b = btn('esp-connect-button', '', (e) => openMenu(root, o));
         b.setAttribute('aria-haspopup', 'dialog'); b.setAttribute('aria-expanded', String(menuOpen?.anchor === root));
         const w = document.createElement('span'); w.className = 'esp-connect-word'; w.textContent = word;
@@ -1439,7 +1441,7 @@ export function createPanelLink(opts) {
     if (o.hideWhenAway) { awayCheck.opts.add(o); awayKick(); }
     draw();
     container?.append(root);
-    return { element: root, redraw: draw, remove() { controls.delete(draw); msgListeners.delete(onMsg); awayCheck.opts.delete(o); root.remove(); } };
+    return { element: root, redraw: draw, remove() { controls.delete(draw); msgListeners.delete(onMsg); awayCheck.opts.delete(o); menuAnchors.delete(root); if (menuOpen?.anchor === root) closeMenu(); root.remove(); } };
   }
   const connectButton = (container, o = {}) => connectControl(container, { ...o, compact: true });
 
@@ -1450,6 +1452,17 @@ export function createPanelLink(opts) {
   // settings" (onLinkedClick / more). A popover under the button, a sheet from the bottom on a narrow screen. Esc, a
   // click outside, or the button again closes it. connectButton(el, {menu: false}) keeps the old one-action button.
   let menuOpen = null;  // {anchor, close}
+  const menuAnchors = new Map();  // the Board buttons on the page and their options, for link.openMenu()
+  // link.openMenu() (HeightMap: the first link shows where the switches are): the menu of the first Board button in
+  // sight, or a sheet when none shows. false: no Board button on the page
+  function openMenuNow(o) {
+    if (menuOpen) return true;
+    const seen = [...menuAnchors.keys()].filter((a) => a.isConnected);
+    const a = seen.find((x) => x.offsetParent !== null) ?? seen[0];
+    if (!a) return false;
+    openMenu(a, { ...menuAnchors.get(a), ...(o ?? {}) }, !(a.offsetParent !== null));
+    return true;
+  }
   const LUCIDE = (d) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const VIA_ICON = {
     websocket: LUCIDE('<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/>'),
@@ -1458,16 +1471,16 @@ export function createPanelLink(opts) {
     cloud: LUCIDE('<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>'),
   };
   function closeMenu() { menuOpen?.close(); }
-  function openMenu(anchor, o = {}) {
+  function openMenu(anchor, o = {}, asSheet = false) {
     const again = menuOpen?.anchor === anchor;
     closeMenu();
     if (again) return;  // the button again: closed
     connectStyle();
     const doc = anchor.ownerDocument, win = doc.defaultView;
     const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
-    const sheet = (win?.innerWidth ?? 800) < 600;
+    const sheet = asSheet || (win?.innerWidth ?? 800) < 600;
     const m = el('div', 'esp-menu' + (sheet ? ' esp-menu-sheet' : ''));
-    m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', o.title ?? 'Board');
+    m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', o.title ?? 'Board'); m.tabIndex = -1;
     // the app's own colours: its text colour, and the first background that shows, up from the button
     const cs = (e) => win.getComputedStyle(e);
     let bg = '';
@@ -1564,7 +1577,7 @@ export function createPanelLink(opts) {
       },
     };
     redrawControls();  // the button shows it is open (aria-expanded)
-    m.querySelector('button')?.focus({ preventScroll: true });
+    m.focus({ preventScroll: true });  // the dialog, not its first button (Enter would disconnect; HeightMap's shots showed it ringed)
   }
   // the board, as a small outline (currentColor): a screen in a case with a cable. A drawn icon (no Lucide match),
   // kept in the asset library: https://fchabot-assets.pages.dev/custom-icons/board.svg (change it there first, then here)
@@ -2414,6 +2427,8 @@ export function createPanelLink(opts) {
 
   return {
     boardSettings,                            // boardSettings(el, {types, modes, default, actions, keys, snapshot, onChange}): the shared ESP tab
+    openMenu: (o) => openMenuNow(o),          // openMenu(): opens the Board button's menu (a sheet when the button is hidden); false: no Board button
+    closeMenu: () => closeMenu(),
     keys(map) { keyFns = { ...map }; refresh(); },  // keys({1: fn | null, 2: fn | null}): the board's BOOT / PWR to the app (press, hold)
     connectBluetooth: async () => { save('kind', 'bluetooth'); return connectBluetooth(); },
     restartBoard() {                          // restarts the board (0.89): over Bluetooth or USB only, no password (someone is at it)
