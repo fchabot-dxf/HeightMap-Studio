@@ -367,6 +367,9 @@ export function boardSettingsSpec(old = {}) {
     types: Object.keys(KIND).map((id) => ({
       id, kind: KIND[id], ...(LABEL[id] ? { label: LABEL[id] } : {}), panels: [id],
       when: id === PAGE_3D ? () => stage() === 'preview' : () => stageIs(pageStep(id)), // the relief: only once there is one
+      // the settings and View step aside while the Canvas has the board (the board shows the relief alone, they are back on
+      // the screen): the picture draws them there, the boxes keep the choice (client 56d5366)
+      ...(id === PAGE_3D ? {} : { aside: () => get('board.3d') }),
       ...(SETTINGS_PAGES.includes(id) ? { site: () => layoutNow().settings } : id === PAGE_3D ? { site: () => layoutNow().preview } : {}),
     })),
     window: () => ({ shape: matchMedia(UPRIGHT_PHONE).matches ? 'phone' : 'wide', parts: layoutNow().parts }),

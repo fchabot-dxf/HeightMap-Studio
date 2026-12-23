@@ -1722,9 +1722,16 @@ async function main() {
       return [m.classList.contains('esp-canvas-off'), getComputedStyle(document.getElementById('stage')).display === 'none',
         getComputedStyle(a).display !== 'none' && a.getBoundingClientRect().height >= m.getBoundingClientRect().height - 1]; })()`);
     eq(await canvasOff(), [false, false, false], 'the Canvas on the board only: the preview stays on the screen');
+    await ev(`__esp.link.openMenu()`); await frame();
+    eq([(await menu()).pic.dashed, await ev(`document.querySelectorAll('.esp-menu .esp-settings-preview .esp-pic-page[opacity="1"]').length`)], [0, 1],
+      'the picture: nothing dashed (Tune is back on the screen), one page on the board');
+    await ev(`__esp.link.closeMenu()`);
     await ev(`__esp.tab.set({ offSite: [...__esp.tab.state.offSite, '3d'] })`);
     await waitFor(`document.querySelector('main').classList.contains('esp-canvas-off')`, 'the Canvas off the app');
     eq(await canvasOff(), [true, true, true], 'the preview leaves the screen, the settings take the whole window');
+    await ev(`__esp.link.openMenu()`); await frame();
+    eq((await menu()).pic.dashed, 1, 'the picture: only the preview dashed (Tune steps aside, back on the screen: client aside)');
+    await ev(`__esp.link.closeMenu()`);
     eq((await onScreen()).tabs, ['size', 'tune', 'sculpt', 'export'], 'every setting there (the board shows the relief alone)');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: the settings on the board');

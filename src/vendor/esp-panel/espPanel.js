@@ -2491,7 +2491,8 @@ export function createPanelLink(opts) {
   //   a type:   panels?: ['ops', 'card.*'], the app's panels it stands for: the client then puts them on the board and
   //             takes them off the screen by the boxes, with no onChange work. when?: () => bool, drawn only then (the
   //             app's step or stage; a mode takes one too). site may be a function of { board, offSite }, read at each
-  //             draw (null: no box). onScreen: false: nothing of it on screen, so no "Off the app" box
+  //             draw (null: no box). onScreen: false: nothing of it on screen, so no "Off the app" box.
+  //             aside: () => bool: chosen, but stepping aside just now (its panels aren't sent): the picture draws it back on screen
   //   initial:  {board, offSite} or a function: the set to start from, before anything is stored (else the Board |
   //             Screen choices already made for the types' panels, else the default mode)
   //   types:    [{id, kind?: a PANEL_TYPES name (gives the label and the glyph), label, glyph?: '<svg..>' (Lucide), site?: {x, y, w, h} (0-100: where the app's window shows it)}]
@@ -2598,11 +2599,12 @@ export function createPanelLink(opts) {
       // one preview of the set in use (Fred, 2026-12-22: "instead of many small preview, use only one that changes when
       // changing the mode tile"): the board and the app's window as they are now, Custom included; the tiles are words
       const pic = el('div', 'esp-settings-preview');
-      const seen = types.filter(shown), glyphs = seen.filter((t) => st.board.includes(t.id)).map((t) => t.glyph ?? '');
-      const off = inOrder(st.offSite);
+      const seen = types.filter(shown), aside = new Set(seen.filter((t) => t.aside !== undefined && ask(t.aside, `${t.id}: aside()`)).map((t) => t.id));  // chosen, but not on the board just now
+      const on = st.board.filter((id) => !aside.has(id)), glyphs = seen.filter((t) => on.includes(t.id)).map((t) => t.glyph ?? '');
+      const off = inOrder(st.offSite).filter((id) => !aside.has(id));
       let win = spec.window;
       try { if (typeof win === 'function') win = win(); } catch (e) { console.warn('espPanel: boardSettings window()', e); win = undefined; }
-      pic.innerHTML = layoutPicture({ board: glyphs, site: seen.map((t) => [t, ask(t.site, `${t.id}: site()`, { board: [...st.board], offSite: [...off] })]).filter(([, r]) => r).map(([t, r]) => ({ glyph: t.glyph, ...r, leaves: off.includes(t.id) })), window: win, width: 256 });
+      pic.innerHTML = layoutPicture({ board: glyphs, site: seen.map((t) => [t, ask(t.site, `${t.id}: site()`, { board: [...on], offSite: [...off] })]).filter(([, r]) => r).map(([t, r]) => ({ glyph: t.glyph, ...r, leaves: off.includes(t.id) })), window: win, width: 256 });
       for (const m of modes.filter((x) => shown(x) || x.id === now)) {
         const b = el('button', 'esp-settings-tile' + (now === m.id ? ' on' : ''));
         b.type = 'button'; b.title = m.title ?? m.label;
