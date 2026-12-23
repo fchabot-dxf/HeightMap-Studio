@@ -192,6 +192,38 @@ export function splitEmoji(label) {  // -> { emoji: the leading one or '', label
   return { emoji: m ? m[0] : '', label: m || EMOJI_ALL.test(label) ? rest : label };
 }
 
+// The Board menu looks the same in every app (HeightMap: its `button { padding; min-height: 38px }` and
+// `button[aria-pressed=true] { background: accent }` turned the menu's segments into full app buttons; Sketch Studio:
+// Tailwind's preflight took the borders). The client's rules are weightless :where() so an app's own look wins on
+// the controls it places itself (the connect button, a settings tab); the menu is ours, so its rules get a weighted
+// copy scoped under .esp-menu.esp-menu, after a reset of the buttons and selects in it. Pure: CSS text in, the
+// weighted copy out. Each :where(...) rule of the menu (.esp-menu*) and of the settings (.esp-settings*) is copied:
+//   .esp-menu itself (and its [state] / :focus)  -> P         (0,2,0)
+//   .esp-menu-sheet (a class on the menu itself) -> P.esp-menu-sheet
+//   .esp-menu-back (beside the menu, not in it)  -> not copied
+//   anything else                                -> P <it>    (0,3,0) and up, over the reset's (0,2,1)
+// Settings copies come first, the menu's after, so the menu's own settings rules (.esp-menu .esp-settings-label) win.
+export function menuWeight(css) {
+  const P = '.esp-menu.esp-menu', rules = [];
+  for (let i = css.indexOf(':where('); i >= 0; i = css.indexOf(':where(', i)) {
+    let d = 0, j = i + 6;
+    for (; j < css.length; j++) { if (css[j] === '(') d++; else if (css[j] === ')' && --d === 0) break; }
+    const sel = css.slice(i + 7, j), open = css.indexOf('{', j), close = css.indexOf('}', open);
+    rules.push({ sel, tail: css.slice(j + 1, open).trim(), body: css.slice(open + 1, close) });
+    i = close;
+  }
+  const split = (sel) => { const out = []; let d = 0, k = 0; for (let j = 0; j < sel.length; j++) { if (sel[j] === '(') d++; else if (sel[j] === ')') d--; else if (sel[j] === ',' && !d) { out.push(sel.slice(k, j).trim()); k = j + 1; } } out.push(sel.slice(k).trim()); return out; };
+  const scope = (part) => /^\.esp-menu-back\b/.test(part) ? null
+    : /^\.esp-menu-sheet\b/.test(part) ? P + part
+    : /^\.esp-menu(?![\w-])/.test(part) ? P + part.slice(9)
+    : `${P} ${part}`;
+  const copy = (r) => { const parts = split(r.sel).map(scope).filter(Boolean); return parts.length ? `${parts.map((x) => x + r.tail).join(',')}{${r.body}}\n` : ''; };
+  const settings = rules.filter((r) => /^\.esp-settings/.test(r.sel)).map(copy).join('');
+  const menu = rules.filter((r) => /^\.esp-menu/.test(r.sel)).map(copy).join('');
+  return `\n${P} button,${P} select{margin:0;min-height:0;min-width:0;width:auto;height:auto;box-shadow:none;text-transform:none;
+  letter-spacing:normal;background:transparent;border:0;padding:0;font:inherit;color:inherit;line-height:inherit}\n` + settings + menu;
+}
+
 // A small picture of a board layout, for an app's ESP settings (a mode tile, a preview next to the choices):
 // the board on the left, the app's window on the right (Fred: "the preview of what it would look like",
 // first drawn by B-spline, made generic 2026-12-21). Pure, returns SVG markup (64 x 40 units).
@@ -211,7 +243,8 @@ export function layoutPicture({ board = [], site = [], width = 64 } = {}) {
   const inner = (g) => String(g || '').replace(/^\s*<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
   // the board, 3:4 like the real one, its screen inset; smaller than the window (Fred: "make the board smaller"), the
   // pair centred in the picture
-  const bw = 12, bh = 16, bx = 4, by = 20 - bh / 2, px = bx + 1.3, py = by + 1.3, pw = bw - 2.6, ph = bh - 2.6;
+  // a chin under the screen, as on the real board (Fred: "give it a small footer", the black strip below its screen)
+  const bw = 12, bh = 17, bx = 4, by = 20 - bh / 2, chin = 3.6, px = bx + 1.1, py = by + 1.1, pw = bw - 2.2, ph = bh - 1.1 - chin;
   let tabs = '';
   if (n > 1) {
     const gap = 0.6, tw = (pw - 2 - gap * (n - 1)) / n;
@@ -233,6 +266,8 @@ export function layoutPicture({ board = [], site = [], width = 64 } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40" width="${+width || 64}" height="${((+width || 64) * 40 / 64).toFixed(1)}" aria-hidden="true">`
     + `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="2.2" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="0.8"/>`
     + `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="1.1" fill="currentColor" opacity="0.1"/>${tabs}${glyph}`
+    + `<path d="M${bx + 0.4} ${f(by + bh - chin + 0.5)}h${bw - 0.8}v${f(chin - 2.2)}a1.8 1.8 0 0 1 -1.8 1.8h${-(bw - 4.4)}a1.8 1.8 0 0 1 -1.8 -1.8z" fill="currentColor" opacity="0.22"/>`
+    + `<path d="M${bx} ${f(by + bh - chin + 0.5)}h${bw}" stroke="currentColor" stroke-width="0.6"/>`
     + `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" rx="2" fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-opacity="0.55" stroke-width="0.8"/>`
     + `<path d="M${sx} ${sy + bar}h${sw}" stroke="currentColor" stroke-opacity="0.3" stroke-width="0.6"/>${dots}${regions}</svg>`;
 }
@@ -661,7 +696,7 @@ export function createPanelLink(opts) {
 :where(.esp-settings-sep){margin-top:10px}
 :where(.esp-settings-tiles){display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px}
 :where(.esp-settings-seg){display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--esp-fill)}
-:where(.esp-settings-tile){font:inherit;font-size:.9em;color:inherit;background:transparent;border:0;border-radius:7px;padding:6px 8px;cursor:pointer;flex:1 1 0;min-width:0;
+:where(.esp-settings-tile){font:inherit;font-size:.9em;color:inherit;background:transparent;border:0;border-radius:7px;padding:6px 8px;cursor:pointer;flex:1 1 0;min-width:0;text-align:center;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :where(.esp-settings-tile:hover){background:var(--esp-fill)}
 :where(.esp-settings-tile.on){background:var(--esp-menu-bg,Canvas);box-shadow:0 1px 2px rgba(0,0,0,.25);font-weight:600}
@@ -734,6 +769,7 @@ export function createPanelLink(opts) {
 :where(.esp-toast[data-kind=ok]){--esp-toast-c:#2ecc71}
 :where(.esp-toast[data-kind=warn]){--esp-toast-c:#f0a020}
 :where(.esp-toast[data-shown]){opacity:1}`;
+    st.textContent += menuWeight(st.textContent);
     document.head.prepend(st);  // first in <head>: the app's own sheets come after it
   }
 
