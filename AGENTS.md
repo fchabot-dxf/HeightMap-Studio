@@ -52,6 +52,19 @@ node tests/esp-panel.test.js     # ESP board profile: vendored client hashes, ev
 node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded; a fake ESP board (never the real one); ONLY="^ESP" runs matching cases
 ```
 
+### Shared CPU lock (heavy runs)
+This PC is shared with other projects. Heavy runs (the full test list above, the browser suite, browser sweeps,
+timing probes, long builds) go through the shared CPU lock, in one bash script started in the background (the wait
+can be long). A single quick test or page check needs no lock.
+```bash
+source ~/.shared-cpu/cpu_lock.sh
+trap 'cpu_lock_release heightmap' EXIT
+cpu_lock_take heightmap "<what>" "<honest eta> min"
+<the heavy run>
+```
+An eta of 5 min or less runs in the side lane beside the main holder, so don't understate it. Never remove another
+project's lock. `bash ~/.shared-cpu/cpu_lock.sh status` shows who holds it.
+
 ## Deployment (Cloudflare Pages)
 - Project name: `heightmap-studio` (`https://heightmap-studio.pages.dev`)
 - Deploy with the script: it stages ONLY `index.html` and `src/` in `.deploy/` (git-ignored) and deploys that, so tests,
