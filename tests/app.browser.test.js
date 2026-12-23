@@ -1598,6 +1598,9 @@ async function main() {
     await ev(`__t.setSlider('in-brush', 30)`);
     await new Promise((r) => setTimeout(r, 1200));
     eq((await keys()).length, 1, 'a change that leaves the relief as it is sends nothing');
+    // a drag on the board, zoomed in (the board makes its own zoom level from the map): the next relief still goes
+    for (const [yaw, final] of [[-27, false], [-47, false], [-57, true]]) await ev(`__board.event('relief', 'pose', { yaw: ${yaw}, pitch: 12, zoom: 4.177, x: 0, y: 0, final: ${final} })`);
+    await new Promise((r) => setTimeout(r, 600));
     await ev(`__t.setSlider('in-contrast', 180)`);
     await waitFor(`new Set(__board.maps().map((m) => m.key.replace(/~$/, ''))).size === 2`, 'a new relief once the slider is still');
     // cut-outs (Holes): the map says where there is no material (0.92); a whole slab: no mask
