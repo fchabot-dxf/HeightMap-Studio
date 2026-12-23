@@ -1450,8 +1450,14 @@ async function main() {
     await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes it');
     eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
+    // the Board menu (client 3705a71): a click opens it; it holds the state, the Board | Screen switches (3D too), and
+    // "More settings…", which opens HeightMap's own board window
     await ev(`document.querySelector('#esp-connect .esp-connect-button').click()`);
-    eq(await ev(`__t.shown('esp-modal')`), true, 'the header button opens the board window while linked');
+    await waitFor(`!!document.querySelector('.esp-menu')`, 'the header button opens the Board menu');
+    eq(await ev(`[document.querySelector('.esp-menu-title')?.textContent, [...document.querySelectorAll('.esp-menu-row > span:first-child')].map((e) => e.textContent).includes('3D'), !!document.querySelector('.esp-menu-more')]`),
+      ['Linked · Wi-Fi', true, true], 'the menu: linked over Wi-Fi, the 3D switch among the pages, More settings');
+    await ev(`document.querySelector('.esp-menu-more').click()`);
+    eq([await ev(`__t.shown('esp-modal')`), await ev(`!!document.querySelector('.esp-menu')`)], [true, false], 'More settings opens the board window and closes the menu');
     await ev(`__t.click('btn-esp-close')`);
     await ev(`__esp.link.disconnect()`);
     await linkBoard();

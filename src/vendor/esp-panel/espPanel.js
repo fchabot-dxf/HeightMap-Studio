@@ -662,6 +662,35 @@ export function createPanelLink(opts) {
 :where(.esp-settings-row){display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.9em}
 :where(.esp-settings-row select){font:inherit;min-height:28px}
 :where(.esp-connect-icon svg){display:block}
+:where(.esp-menu){position:fixed;z-index:2147483646;width:320px;max-width:calc(100vw - 16px);box-sizing:border-box;overflow:auto;
+  background:var(--esp-menu-bg,#fff);color:var(--esp-menu-fg,#222);border:1px solid color-mix(in srgb,currentColor 18%,transparent);
+  border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.28);padding:14px;font-size:14px;line-height:1.35;display:flex;flex-direction:column;gap:12px;
+  --esp-ok:#2ecc71;--esp-wait:#f0a020;--esp-off:#888888;--esp-bad:#e74c3c;--esp-c:var(--esp-off)}
+:where(.esp-menu[data-state=linked]){--esp-c:var(--esp-ok)}
+:where(.esp-menu[data-state=connecting],.esp-menu[data-state=lost]){--esp-c:var(--esp-wait)}
+:where(.esp-menu[data-state=busy],.esp-menu[data-state=version]){--esp-c:var(--esp-bad)}
+:where(.esp-menu-sheet){left:0;right:0;bottom:0;width:auto;max-width:none;max-height:85vh;border-radius:18px 18px 0 0;padding:10px 18px 22px}
+:where(.esp-menu-back){position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:2147483645}
+:where(.esp-menu-grab){width:40px;height:4px;border-radius:2px;background:color-mix(in srgb,currentColor 25%,transparent);margin:0 auto -4px}
+:where(.esp-menu-head){display:flex;align-items:center;gap:10px}
+:where(.esp-menu-ic){width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none;color:var(--esp-c);background:color-mix(in srgb,var(--esp-c) 16%,transparent)}
+:where(.esp-menu-ic svg){display:block}
+:where(.esp-menu-title){font-weight:600}
+:where(.esp-menu-sub){font-size:12px;opacity:.65}
+:where(.esp-menu-acts){display:flex;gap:6px;flex-wrap:wrap}
+:where(.esp-menu-acts button){flex:1 1 0;min-height:32px;font:inherit;font-size:13px;color:inherit;background:transparent;white-space:nowrap;
+  border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px}
+:where(.esp-menu-acts .esp-menu-main){background:color-mix(in srgb,var(--esp-a) 14%,transparent);border-color:color-mix(in srgb,var(--esp-a) 45%,transparent)}
+:where(.esp-menu-sec){border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);padding-top:12px;display:flex;flex-direction:column;gap:6px}
+:where(.esp-menu-lab){font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.6}
+:where(.esp-menu-row){display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+:where(.esp-menu-seg){display:inline-flex;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:7px;overflow:hidden;flex:none}
+:where(.esp-menu-seg button){font:inherit;font-size:12px;color:inherit;background:transparent;border:0;padding:3px 10px;cursor:pointer}
+:where(.esp-menu-seg button[aria-pressed=true]){background:var(--esp-menu-fg,#222);color:var(--esp-menu-bg,#fff)}
+:where(.esp-menu-more){font:inherit;font-size:13px;color:inherit;background:transparent;border:0;text-align:left;padding:2px 0;cursor:pointer;opacity:.75;text-decoration:underline}
+:where(.esp-menu .esp-settings-connect){display:none}
+:where(.esp-menu .esp-settings-label){font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.6;margin-top:4px}
+:where(.esp-menu .esp-settings-tiles){grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}
 :where(.esp-toast){position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;
   background:#222;color:#fff;padding:8px 14px;border-radius:8px;font:inherit;font-size:14px;
   box-shadow:0 2px 10px rgba(0,0,0,.35);opacity:0;transition:opacity .2s;pointer-events:none;
@@ -1350,6 +1379,21 @@ export function createPanelLink(opts) {
         : state === 'taken' ? `${title}: taken by ${takenBy || who}`
         : state === 'version' ? `${title}: ${lastMsg}`
         : `${title}: off`;
+      if (compact && o.menu !== false) {  // the Board menu (below): a click opens it, whatever the state
+        const word = state === 'linked' ? L.linked : state === 'connecting' && boardUpd !== null ? (boardUpd >= 100 ? 'Restarting…' : `Updating ${boardUpd} %`)
+          : state === 'connecting' ? L.connecting : state === 'lost' ? L.lost : state === 'version' ? title : L.connect;
+        const b = btn('esp-connect-button', '', (e) => openMenu(root, o));
+        b.setAttribute('aria-haspopup', 'dialog'); b.setAttribute('aria-expanded', String(menuOpen?.anchor === root));
+        const w = document.createElement('span'); w.className = 'esp-connect-word'; w.textContent = word;
+        if (o.iconOnly) {
+          const ic = document.createElement('span'); ic.className = 'esp-connect-icon'; ic.innerHTML = BOARD_ICON;
+          b.setAttribute('aria-label', word); b.append(ic, dot);
+          if (state === 'connecting' && boardUpd !== null) b.append(w);
+        } else b.append(dot, w);
+        b.title = [words, 'click for the board menu'].join(' · ');
+        root.append(b);
+        return;
+      }
       if (compact) {
         const [word, act, hint] = state === 'linked' ? [L.linked, o.onLinkedClick ? () => o.onLinkedClick() : () => disconnect(), o.onLinkedClick ? '' : 'click to disconnect']
           : state === 'connecting' && boardUpd !== null ? [boardUpd >= 100 ? 'Restarting…' : `Updating ${boardUpd} %`, () => disconnect(), 'click to stop']
@@ -1398,6 +1442,130 @@ export function createPanelLink(opts) {
     return { element: root, redraw: draw, remove() { controls.delete(draw); msgListeners.delete(onMsg); awayCheck.opts.delete(o); root.remove(); } };
   }
   const connectButton = (container, o = {}) => connectControl(container, { ...o, compact: true });
+
+  // ---- the Board menu (client; Fred, 2026-12-22: "can the setting for the board be in the button, instead of setting
+  // of each app", "button can be a button right"): a click on the Board button opens it, the same in every app. First
+  // the link: its state, the action it needs, the other ways to link; then the board's settings the app has: its
+  // boardSettings (modes, boxes, swap, keys), or else a Board | Screen switch per panel; then the app's own "More
+  // settings" (onLinkedClick / more). A popover under the button, a sheet from the bottom on a narrow screen. Esc, a
+  // click outside, or the button again closes it. connectButton(el, {menu: false}) keeps the old one-action button.
+  let menuOpen = null;  // {anchor, close}
+  const LUCIDE = (d) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const VIA_ICON = {
+    websocket: LUCIDE('<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/>'),
+    bluetooth: LUCIDE('<path d="m7 7 10 10-5 5V2l5 5L7 17"/>'),
+    usb: LUCIDE('<circle cx="10" cy="7" r="1"/><circle cx="4" cy="20" r="1"/><path d="M4.7 19.3 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/>'),
+    cloud: LUCIDE('<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>'),
+  };
+  function closeMenu() { menuOpen?.close(); }
+  function openMenu(anchor, o = {}) {
+    const again = menuOpen?.anchor === anchor;
+    closeMenu();
+    if (again) return;  // the button again: closed
+    connectStyle();
+    const doc = anchor.ownerDocument, win = doc.defaultView;
+    const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const sheet = (win?.innerWidth ?? 800) < 600;
+    const m = el('div', 'esp-menu' + (sheet ? ' esp-menu-sheet' : ''));
+    m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', o.title ?? 'Board');
+    // the app's own colours: its text colour, and the first background that shows, up from the button
+    const cs = (e) => win.getComputedStyle(e);
+    let bg = '';
+    for (let e = anchor; e && !bg; e = e.parentElement) { const c = cs(e).backgroundColor; if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)/.test(c)) bg = c; }
+    m.style.setProperty('--esp-menu-bg', bg || '#fff'); m.style.setProperty('--esp-menu-fg', cs(anchor).color || '#222');
+    m.style.fontFamily = cs(anchor).fontFamily;
+    const back = sheet ? el('div', 'esp-menu-back') : null;
+    const head = el('div', 'esp-menu-sec'); head.style.cssText = 'border:0;padding:0';
+    const L = { connect: 'Connect', stop: 'Stop', disconnect: 'Disconnect', takeOver: 'Take over', bluetooth: 'Bluetooth', usb: 'USB', restart: 'Restart board', ...(o.labels ?? {}) };
+    const act = (text, fn, main, color) => { const b = el('button', main ? 'esp-menu-main' : '', text); b.type = 'button'; b.onclick = fn; if (color) b.style.setProperty('--esp-a', color); return b; };
+    let lastMsg = '';
+    const drawHead = () => {
+      m.dataset.state = state;
+      head.replaceChildren();
+      const top = el('div', 'esp-menu-head'), ic = el('span', 'esp-menu-ic'), txt = el('div');
+      ic.innerHTML = state === 'linked' ? (VIA_ICON[transport?.kind] ?? BOARD_ICON) : BOARD_ICON;
+      const via = { websocket: 'Wi-Fi', bluetooth: 'Bluetooth', cloud: 'cloud', usb: 'USB' }[transport?.kind] ?? '';
+      const who = holder?.app?.name ?? holder?.app?.id ?? 'another app';
+      const t = state === 'linked' ? `Linked${via ? ` · ${via}${side ? ' + cloud' : ''}` : ''}`
+        : state === 'connecting' && boardUpd !== null ? (boardUpd >= 100 ? 'Board restarting…' : `Board updating ${boardUpd} %`)
+        : state === 'connecting' ? 'Connecting…' : state === 'lost' ? 'Lost, retrying…' : state === 'busy' ? `In use by ${who}`
+        : state === 'taken' ? `Taken by ${takenBy || who}` : state === 'version' ? 'Needs an update' : 'Not linked';
+      const dv = device?.device;
+      const sub = state === 'linked' && dv ? [dv.name, dv.fw ? `version ${dv.fw}` : ''].filter(Boolean).join(' · ') : (lastMsg && lastMsg !== 'turned off' ? lastMsg : '');
+      txt.append(el('div', 'esp-menu-title', t)); if (sub) txt.append(el('div', 'esp-menu-sub', sub));
+      top.append(ic, txt);
+      const acts = el('div', 'esp-menu-acts');
+      const take = () => { awayCheck.asked = true; takeNext = true; want = true; holder = null; retry = 0; reconnect(); };
+      if (state === 'linked') {
+        acts.append(act(L.disconnect, () => disconnect(), true, 'var(--esp-bad)'));
+        if (['bluetooth', 'usb'].includes(transport?.kind) && fwAtLeast('0.89')) acts.append(act(L.restart, () => sendNow({ t: 'restart' })));
+      } else if (state === 'connecting' || state === 'lost') acts.append(act(L.stop, () => disconnect(), true, 'var(--esp-wait)'));
+      else if (state === 'busy' || state === 'taken') acts.append(act(L.takeOver, take, true, 'var(--esp-ok)'));
+      else if (state !== 'version') {
+        acts.append(act(L.connect, () => connectAuto(o), true, 'var(--esp-ok)'));
+        if ((o.via ?? 'auto') === 'auto' && bleOk() && (wsOk() || cloudPairing())) acts.append(act(L.bluetooth, () => connectAuto({ ...o, via: 'bluetooth' })));
+        if ((o.via ?? 'auto') === 'auto' && usbOk() && o.usb !== false) acts.append(act(L.usb, () => connectAuto({ ...o, via: 'usb' })));
+      }
+      head.append(top); if (acts.childElementCount) head.append(acts);
+    };
+    // the board's settings: the app's boardSettings, or a Board | Screen switch per panel
+    const set = el('div', 'esp-menu-sec');
+    let bsView = null;
+    const drawPlaces = () => {
+      if (bsCtl) return;
+      for (const p of panelsNow()) knownPanels.set(p.id, p);
+      try { for (const p of opts.allPanels?.() ?? []) if (!knownPanels.has(p.id)) knownPanels.set(p.id, p); } catch (e) { console.warn('espPanel: allPanels()', e); }
+      set.replaceChildren();
+      if (!knownPanels.size) { set.style.display = 'none'; return; }
+      set.style.display = '';
+      set.append(el('div', 'esp-menu-lab', 'On the board'));
+      for (const p of knownPanels.values()) {
+        const where = placement(p.id), row = el('div', 'esp-menu-row'), seg = el('span', 'esp-menu-seg');
+        for (const [w, label] of [['device', 'Board'], ['screen', 'Screen']]) {
+          const b = el('button', null, label); b.type = 'button'; b.setAttribute('aria-pressed', String(where === w));
+          b.onclick = () => setPlacement(p.id, w); seg.append(b);
+        }
+        row.append(el('span', null, p.title ?? p.id), seg); set.append(row);
+      }
+    };
+    if (bsCtl) bsView = bsCtl.mount(set, { connect: false }); else drawPlaces();
+    if (sheet) m.append(el('div', 'esp-menu-grab'));
+    m.append(head, set);
+    const more = o.more ?? o.onLinkedClick;
+    if (typeof more === 'function') { const b = el('button', 'esp-menu-more', o.moreLabel ?? 'More settings…'); b.type = 'button'; b.onclick = () => { closeMenu(); more(); }; m.append(b); }
+    const draw = () => { drawHead(); drawPlaces(); };
+    const onMsg = (x) => { lastMsg = x; };
+    drawHead();
+    if (back) doc.body.append(back);
+    doc.body.append(m);
+    const place = () => {  // a popover under the button, inside the window
+      if (sheet) return;
+      const r = anchor.getBoundingClientRect(), w = m.offsetWidth, vw = win.innerWidth, vh = win.innerHeight;
+      const left = Math.max(8, Math.min(r.right - w, vw - w - 8)), below = r.bottom + 8;
+      m.style.left = `${left}px`;
+      if (below + 200 < vh || r.top < vh / 2) { m.style.top = `${below}px`; m.style.maxHeight = `${vh - below - 8}px`; }
+      else { m.style.bottom = `${vh - r.top + 8}px`; m.style.maxHeight = `${r.top - 16}px`; }
+    };
+    place();
+    const outside = (e) => { if (!m.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+    const key = (e) => { if (e.key === 'Escape') { closeMenu(); anchor.querySelector('button')?.focus(); } };
+    const gone = () => { if (!sheet) closeMenu(); };
+    doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key); win.addEventListener('resize', gone);
+    controls.add(draw); msgListeners.add(onMsg);
+    menuOpen = {
+      anchor, element: m,
+      close() {
+        if (menuOpen?.element !== m) return;
+        menuOpen = null;
+        controls.delete(draw); msgListeners.delete(onMsg); bsView?.remove();
+        doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', key); win.removeEventListener('resize', gone);
+        m.remove(); back?.remove();
+        redrawControls();
+      },
+    };
+    redrawControls();  // the button shows it is open (aria-expanded)
+    m.querySelector('button')?.focus({ preventScroll: true });
+  }
   // the board, as a small outline (currentColor): a screen in a case with a cable. A drawn icon (no Lucide match),
   // kept in the asset library: https://fchabot-assets.pages.dev/custom-icons/board.svg (change it there first, then here)
   const BOARD_ICON = '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2" '
@@ -2099,9 +2267,9 @@ export function createPanelLink(opts) {
   // any makes the mode Custom. The alternate is a mode id, or a set of its own {board, offSite, partOff?, label?, app?}
   // ("Swap with: This set now" saves one, with the snapshot). The tab returns {state, swap, setMode, set, destroy}:
   // set({board, offSite, partOff, alt}) takes a change made elsewhere in the app (its own switches), without onChange
-  function boardSettings(container, spec = {}) {
-    const doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
-    if (!doc) return null;
+  // One state behind every view of it (the app's tab, the Board button's menu): makeBoardSettings(spec) holds it, mount()
+  // draws a view of it anywhere, and a change in one view draws them all again (client, the Board menu)
+  function makeBoardSettings(spec = {}) {
     const types = spec.types ?? [], modes = spec.modes ?? [], actions = spec.actions ?? [];
     const inOrder = (a) => types.map((t) => t.id).filter((id) => (a ?? []).includes(id));
     const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -2126,9 +2294,9 @@ export function createPanelLink(opts) {
         let app = null;
         try { app = copy(spec.snapshot?.() ?? null); } catch (e) { console.error('espPanel: boardSettings snapshot', e); }
         st.saved = { board: st.board, offSite: st.offSite, partOff: st.partOff, app };
-        useSet(a); st.onAlt = true; keep(); draw(); tell({ swapped: 'to', app: copy(a.app ?? null) });
+        useSet(a); st.onAlt = true; keep(); redraw(); tell({ swapped: 'to', app: copy(a.app ?? null) });
       } else {
-        const back = st.saved; useSet(back); st.onAlt = false; keep(); draw(); tell({ swapped: 'back', app: copy(back?.app ?? null) });
+        const back = st.saved; useSet(back); st.onAlt = false; keep(); redraw(); tell({ swapped: 'back', app: copy(back?.app ?? null) });
       }
     }
     // a key on 'swap' with no alternate does the board's own job (null), and is wired again when the alternate changes
@@ -2139,15 +2307,23 @@ export function createPanelLink(opts) {
       for (const k of ['1', '2']) { if (k === '2' && st.keys[k] === 'none') continue; const run = runFor(st.keys[k]); if (run) keyFns[k] = (kind) => { if (kind === 'press') run(); }; }
       refresh();
     };
-    const root = doc.createElement('div');
-    root.className = 'esp-settings';
-    const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
-    const conn = el('div', 'esp-settings-connect');
-    const connCtl = connectControl(conn, spec.connect ?? {});
-    const body = el('div', 'esp-settings-body');
-    root.append(conn, body);
-    container.append(root);
-    function draw() {
+    const views = new Set();
+    function redraw() { for (const v of views) v(); }
+    function mount(container, { connect = true } = {}) {
+      const doc = container?.ownerDocument ?? document;
+      const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+      connectStyle();
+      const root = el('div', 'esp-settings');
+      let connCtl = null;
+      if (connect) { const conn = el('div', 'esp-settings-connect'); connCtl = connectControl(conn, spec.connect ?? {}); root.append(conn); }
+      const body = el('div', 'esp-settings-body');
+      root.append(body);
+      container?.append(root);
+      const v = () => drawBody(body, el);
+      views.add(v); v();
+      return { element: root, remove() { views.delete(v); connCtl?.remove?.(); root.remove(); } };
+    }
+    function drawBody(body, el) {
       body.replaceChildren();
       const now = modeOf(st.board, st.offSite, st.partOff);
       body.append(el('div', 'esp-settings-label', 'Mode'));
@@ -2162,7 +2338,7 @@ export function createPanelLink(opts) {
         const off = inOrder(m.offSite);
         pic.innerHTML = layoutPicture({ board: glyphs, site: types.filter((t) => t.site).map((t) => ({ ...t.site, leaves: off.includes(t.id) })), width: 64 });
         b.append(pic, el('span', 'esp-settings-name', m.label));
-        b.addEventListener('click', () => { useMode(m.id); st.onAlt = false; keep(); draw(); wireKeys(); tell(); });
+        b.addEventListener('click', () => { useMode(m.id); st.onAlt = false; keep(); redraw(); wireKeys(); tell(); });
         tiles.append(b);
       }
       body.append(tiles);
@@ -2179,7 +2355,7 @@ export function createPanelLink(opts) {
             st[key] = inOrder([...cur]);
             if (key === 'board' && !c.checked) st.offSite = st.offSite.filter((x) => x !== t.id);  // off the board: back in the app
             if (key === 'offSite' && c.checked && !st.board.includes(t.id)) st.board = inOrder([...st.board, t.id]);  // off the app: on the board
-            st.onAlt = false; keep(); draw(); tell();
+            st.onAlt = false; keep(); redraw(); tell();
           });
           return c;
         };
@@ -2200,7 +2376,7 @@ export function createPanelLink(opts) {
           try { app = copy(spec.snapshot?.() ?? null); } catch (e) { console.error('espPanel: boardSettings snapshot', e); }
           st.alt = { board: [...st.board], offSite: [...st.offSite], partOff: [...st.partOff], label: 'Custom', app };
         } else st.alt = v;
-        st.onAlt = false; keep(); draw(); wireKeys(); tell();
+        st.onAlt = false; keep(); redraw(); wireKeys(); tell();
       }));
       body.append(el('div', 'esp-settings-label', 'Board buttons'));
       const choices = (k) => [...(k === '1' ? [['next', 'Next page']] : []), ['swap', 'Swap mode'], ...actions.map((a) => [a.id, a.label]), ['none', 'Nothing']];
@@ -2208,17 +2384,31 @@ export function createPanelLink(opts) {
       body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); wireKeys(); tell(); }));
       if (st.keys['1'] === 'swap' || st.keys['2'] === 'swap') if (!altSet()) body.append(el('div', 'esp-settings-note', 'Until you pick what to swap with, the button does its usual job'));
     }
-    draw(); wireKeys(); tell();
+    wireKeys(); tell();
     return {
+      spec, views, mount,
       get state() { return state(); },
       swap,
-      setMode(id) { useMode(id); st.onAlt = false; keep(); draw(); wireKeys(); tell(); },
+      setMode(id) { useMode(id); st.onAlt = false; keep(); redraw(); wireKeys(); tell(); },
       set(p = {}) {  // a change made elsewhere in the app: kept and drawn, no onChange (the app made it); the swap's way back stays
         for (const k of ['board', 'offSite', 'partOff']) if (Array.isArray(p[k])) st[k] = p[k];
         if ('alt' in p) st.alt = copy(p.alt) ?? '';
-        tidy(); keep(); draw(); wireKeys();
+        tidy(); keep(); redraw(); wireKeys();
       },
-      destroy() { keyFns = {}; refresh(); connCtl?.remove?.(); root.remove(); },
+      release() { keyFns = {}; refresh(); },
+    };
+  }
+  // boardSettings(container, spec): the shared ESP tab in the app's settings, as before; the same spec also gives the
+  // Board button's menu its Mode, boxes, swap and keys. container null: the menu only (no tab)
+  let bsCtl = null;
+  function boardSettings(container, spec = {}) {
+    if (typeof document === 'undefined') return null;
+    if (!bsCtl || bsCtl.spec !== spec) bsCtl = makeBoardSettings(spec);
+    const c = bsCtl, view = container ? c.mount(container, { connect: spec.connectControl !== false }) : null;
+    return {
+      get state() { return c.state; },
+      swap: c.swap, setMode: c.setMode, set: c.set,
+      destroy() { view?.remove(); c.release(); if (bsCtl === c) bsCtl = null; },
     };
   }
 
