@@ -202,32 +202,39 @@ export function splitEmoji(label) {  // -> { emoji: the leading one or '', label
 //          plus leaves: true (it leaves the site while linked: a dashed empty box) and fill (a colour;
 //          default light grey). Draw only the regions that matter; none = a plain window.
 //   width: the picture's width in pixels (default 64; height follows).
-// Colours: the board's edge in currentColor (it follows the text, a selected tile's too); its face white,
-// the glyph and current tab dark on it.
+// Colours: all currentColor at set strengths (Fred, 2026-12-22: "the drawing doesnt look good" - the white board face
+// and grey window glared on a dark menu), so it follows the text in light and dark, a selected tile's too. The board:
+// a case with its screen, the page's glyph in it, a tab per page when several. The window: a title bar, the regions
+// as soft blocks, a region that leaves the site a dashed outline.
 export function layoutPicture({ board = [], site = [], width = 64 } = {}) {
-  const n = board.length, esc = (v) => String(v).replace(/[<>"&]/g, '');
+  const n = board.length, esc = (v) => String(v).replace(/[<>"&]/g, ''), f = (v) => (+v).toFixed(2);
   const inner = (g) => String(g || '').replace(/^\s*<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
-  const bx = 2, by = 3, bw = 24, bh = 34;  // the board, 3:4 like the real one
-  const ink = '#222';  // on the board's white face, so a selected tile (white text) still shows it
+  // the board, 3:4 like the real one, its screen inset; smaller than the window (Fred: "make the board smaller"), the
+  // pair centred in the picture
+  const bw = 12, bh = 16, bx = 4, by = 20 - bh / 2, px = bx + 1.3, py = by + 1.3, pw = bw - 2.6, ph = bh - 2.6;
   let tabs = '';
-  if (n > 1) for (let i = 0; i < n; i++) {
-    const tw = (bw - 4) / n;
-    tabs += `<rect x="${(bx + 2 + i * tw).toFixed(2)}" y="${by + 3}" width="${(tw - 1).toFixed(2)}" height="3" fill="${i === 0 ? ink : '#bbb'}"/>`;
+  if (n > 1) {
+    const gap = 0.6, tw = (pw - 2 - gap * (n - 1)) / n;
+    for (let i = 0; i < n; i++) tabs += `<rect x="${f(px + 1 + i * (tw + gap))}" y="${f(py + 1)}" width="${f(tw)}" height="1" rx="0.5" fill="currentColor" opacity="${i === 0 ? 0.9 : 0.3}"/>`;
   }
-  const g = n ? inner(board[0]) : '', gs = 16, gx = bx + (bw - gs) / 2, gy = by + (n > 1 ? 10 : 9);
-  const glyph = g ? `<g transform="translate(${gx} ${gy}) scale(${gs / 24})" fill="none" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${g}</g>` : '';
-  const sx = 31, sy = 6, sw = 30, sh = 27;  // the app's window
+  const g = n ? inner(board[0]) : '', gs = 6.5, gx = px + (pw - gs) / 2, gy = py + (ph - gs) / 2 + (n > 1 ? 1.2 : 0);
+  const glyph = g ? `<g transform="translate(${f(gx)} ${f(gy)}) scale(${f(gs / 24)})" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${g}</g>` : '';
+  // the app's window, 4:3, centred on the board's height
+  const sw = 42, sh = 31.5, sx = bx + bw + 4, sy = 20 - sh / 2, bar = 4;  // (Fred: "or make other screens bigger")
+  const cx = sx + 1.4, cy = sy + bar + 1.2, cw = sw - 2.8, ch = sh - bar - 2.6;
   const regions = site.map((r) => {
-    const x = sx + 1 + (+r.x || 0) * (sw - 2) / 100, y = sy + 1 + (+r.y || 0) * (sh - 2) / 100;
-    const w = (+r.w || 0) * (sw - 2) / 100, h = (+r.h || 0) * (sh - 2) / 100;
-    const box = `x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}"`;
-    return r.leaves ? `<rect ${box} fill="none" stroke="#999" stroke-width="0.8" stroke-dasharray="2 1.5"/>`
-      : `<rect ${box} fill="${esc(r.fill || '#d6d6d6')}"/>`;
+    const x = cx + (+r.x || 0) * cw / 100 + 0.4, y = cy + (+r.y || 0) * ch / 100 + 0.4;
+    const w = Math.max(0, (+r.w || 0) * cw / 100 - 0.8), h = Math.max(0, (+r.h || 0) * ch / 100 - 0.8);
+    const box = `x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="0.8"`;
+    return r.leaves ? `<rect ${box} fill="none" stroke="currentColor" stroke-opacity="0.5" stroke-width="0.6" stroke-dasharray="1.4 1"/>`
+      : r.fill ? `<rect ${box} fill="${esc(r.fill)}"/>` : `<rect ${box} fill="currentColor" opacity="0.22"/>`;
   }).join('');
+  const dots = [0, 1, 2].map((i) => `<circle cx="${f(sx + 2.4 + i * 1.9)}" cy="${f(sy + bar / 2)}" r="0.6" fill="currentColor" opacity="0.45"/>`).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40" width="${+width || 64}" height="${((+width || 64) * 40 / 64).toFixed(1)}" aria-hidden="true">`
-    + `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="3" fill="#fff" stroke="currentColor" stroke-width="1.5"/>${tabs}${glyph}`
-    + `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" rx="1.5" fill="#fff" stroke="#888"/>${regions}`
-    + `<path d="M28 37h36" stroke="#888" stroke-width="1.5"/></svg>`;
+    + `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="2.2" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="0.8"/>`
+    + `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="1.1" fill="currentColor" opacity="0.1"/>${tabs}${glyph}`
+    + `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" rx="2" fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-opacity="0.55" stroke-width="0.8"/>`
+    + `<path d="M${sx} ${sy + bar}h${sw}" stroke="currentColor" stroke-opacity="0.3" stroke-width="0.6"/>${dots}${regions}</svg>`;
 }
 
 // A picture -> rgba4444 (SPEC 6): a colour thumbnail, size x size, fitted and centred, per pixel two
@@ -648,50 +655,78 @@ export function createPanelLink(opts) {
 :where(.esp-connect-compact[data-look=filled] .esp-connect-dot){background:#fff}
 :where(.esp-connect-msg){opacity:.7}
 :where(.esp-connect-icon){display:inline-flex}
-:where(.esp-settings){display:flex;flex-direction:column;gap:8px}
+:where(.esp-settings){display:flex;flex-direction:column;gap:8px;--esp-line:color-mix(in srgb,currentColor 12%,transparent);--esp-fill:color-mix(in srgb,currentColor 6%,transparent)}
+:where(.esp-settings-body){display:flex;flex-direction:column;gap:8px}
 :where(.esp-settings-label){font-size:.85em;opacity:.7;margin-top:6px}
+:where(.esp-settings-sep){margin-top:10px}
 :where(.esp-settings-tiles){display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px}
-:where(.esp-settings-tile){font:inherit;font-size:.85em;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 25%,transparent);
-  border-radius:8px;padding:6px 4px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;min-height:28px}
-:where(.esp-settings-tile.on){border:2px solid currentColor;padding:5px 3px}
+:where(.esp-settings-seg){display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--esp-fill)}
+:where(.esp-settings-tile){font:inherit;font-size:.9em;color:inherit;background:transparent;border:0;border-radius:7px;padding:6px 8px;cursor:pointer;flex:1 1 0;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.esp-settings-tile:hover){background:var(--esp-fill)}
+:where(.esp-settings-tile.on){background:var(--esp-menu-bg,Canvas);box-shadow:0 1px 2px rgba(0,0,0,.25);font-weight:600}
 :where(.esp-settings-pic){display:inline-flex}
-:where(.esp-settings-note){font-size:.8em;opacity:.7}
-:where(.esp-settings-types){display:grid;grid-template-columns:1fr auto auto;gap:4px 12px;align-items:center;font-size:.9em}
-:where(.esp-settings-head){font-size:.8em;opacity:.7;text-align:center}
-:where(.esp-settings-types input){justify-self:center;min-width:18px;min-height:18px}
-:where(.esp-settings-row){display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.9em}
-:where(.esp-settings-row select){font:inherit;min-height:28px}
+:where(.esp-settings-preview){display:flex;justify-content:center;padding:14px 8px 10px;border-radius:10px;background:var(--esp-fill)}
+:where(.esp-settings-preview svg){max-width:100%;height:auto}
+:where(.esp-settings-note){font-size:.8em;opacity:.65}
+:where(.esp-settings-fold){border:1px solid var(--esp-line);border-radius:9px;padding:0 10px}
+:where(.esp-settings-fold summary){list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;min-height:34px;font-size:.92em}
+:where(.esp-settings-fold summary::-webkit-details-marker){display:none}
+:where(.esp-settings-chev){width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.5;margin:0 4px 3px 0;transition:transform .15s}
+:where(.esp-settings-fold[open] .esp-settings-chev){transform:rotate(225deg);margin-bottom:-3px}
+:where(.esp-settings-fold[open]){padding-bottom:10px}
+:where(.esp-settings-types){display:grid;grid-template-columns:1fr auto auto;gap:6px 14px;align-items:center;font-size:.9em}
+:where(.esp-settings-head){font-size:.78em;opacity:.6;text-align:center}
+:where(.esp-settings-types input){justify-self:center;width:16px;height:16px;margin:0;accent-color:currentColor}
+:where(.esp-settings-row){display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:.92em;min-height:32px}
+:where(.esp-settings-row select){font:inherit;font-size:.95em;color:inherit;background:var(--esp-fill);border:1px solid var(--esp-line);border-radius:7px;padding:4px 8px;min-height:30px;max-width:55%}
 :where(.esp-connect-icon svg){display:block}
-:where(.esp-menu){position:fixed;z-index:2147483646;width:320px;max-width:calc(100vw - 16px);box-sizing:border-box;overflow:auto;
-  background:var(--esp-menu-bg,#fff);color:var(--esp-menu-fg,#222);border:1px solid color-mix(in srgb,currentColor 18%,transparent);
-  border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.28);padding:14px;font-size:14px;line-height:1.35;display:flex;flex-direction:column;gap:12px;
-  --esp-ok:#2ecc71;--esp-wait:#f0a020;--esp-off:#888888;--esp-bad:#e74c3c;--esp-c:var(--esp-off)}
+:where(.esp-menu){position:fixed;z-index:2147483646;width:340px;max-width:calc(100vw - 16px);box-sizing:border-box;overflow:auto;
+  background:var(--esp-menu-bg,#fff);color:var(--esp-menu-fg,#222);border:1px solid color-mix(in srgb,currentColor 14%,transparent);
+  border-radius:14px;box-shadow:0 1px 2px rgba(0,0,0,.12),0 12px 32px rgba(0,0,0,.22);padding:16px;font-size:13px;line-height:1.4;
+  display:flex;flex-direction:column;gap:14px;
+  --esp-ok:#22a55a;--esp-wait:#e0951a;--esp-off:#8a8f98;--esp-bad:#d9483b;--esp-c:var(--esp-off);
+  --esp-line:color-mix(in srgb,currentColor 12%,transparent);--esp-fill:color-mix(in srgb,currentColor 6%,transparent)}
+:where(.esp-menu:focus){outline:none}
+:where(.esp-menu,.esp-menu-back){inset:auto;margin:0;height:auto}
 :where(.esp-menu[data-state=linked]){--esp-c:var(--esp-ok)}
 :where(.esp-menu[data-state=connecting],.esp-menu[data-state=lost]){--esp-c:var(--esp-wait)}
 :where(.esp-menu[data-state=busy],.esp-menu[data-state=version]){--esp-c:var(--esp-bad)}
-:where(.esp-menu-sheet){left:0;right:0;bottom:0;width:auto;max-width:none;max-height:85vh;border-radius:18px 18px 0 0;padding:10px 18px 22px}
-:where(.esp-menu-back){position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:2147483645}
-:where(.esp-menu:focus){outline:none}
-:where(.esp-menu-grab){width:40px;height:4px;border-radius:2px;background:color-mix(in srgb,currentColor 25%,transparent);margin:0 auto -4px}
-:where(.esp-menu-head){display:flex;align-items:center;gap:10px}
-:where(.esp-menu-ic){width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none;color:var(--esp-c);background:color-mix(in srgb,var(--esp-c) 16%,transparent)}
+:where(.esp-menu-sheet){left:0;right:0;bottom:0;width:auto;max-width:none;max-height:85vh;border-radius:18px 18px 0 0;padding:10px 20px 24px;border-bottom:0}
+:where(.esp-menu-back){position:fixed;inset:0;width:auto;height:auto;border:0;padding:0;background:rgba(0,0,0,.4);z-index:2147483645}
+:where(.esp-menu-grab){width:36px;height:4px;border-radius:2px;background:var(--esp-line);margin:0 auto -6px}
+:where(.esp-menu-head){display:flex;align-items:center;gap:12px}
+:where(.esp-menu-txt){flex:1;min-width:0}
+:where(.esp-menu-ic){width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none;color:var(--esp-c);background:color-mix(in srgb,var(--esp-c) 14%,transparent)}
 :where(.esp-menu-ic svg){display:block}
-:where(.esp-menu-title){font-weight:600}
-:where(.esp-menu-sub){font-size:12px;opacity:.65}
-:where(.esp-menu-acts){display:flex;gap:6px;flex-wrap:wrap}
-:where(.esp-menu-acts button){flex:1 1 0;min-height:32px;font:inherit;font-size:13px;color:inherit;background:transparent;white-space:nowrap;
-  border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px}
-:where(.esp-menu-acts .esp-menu-main){background:color-mix(in srgb,var(--esp-a) 14%,transparent);border-color:color-mix(in srgb,var(--esp-a) 45%,transparent)}
-:where(.esp-menu-sec){border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);padding-top:12px;display:flex;flex-direction:column;gap:6px}
-:where(.esp-menu-lab){font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.6}
-:where(.esp-menu-row){display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
-:where(.esp-menu-seg){display:inline-flex;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:7px;overflow:hidden;flex:none}
-:where(.esp-menu-seg button){font:inherit;font-size:12px;color:inherit;background:transparent;border:0;padding:3px 10px;cursor:pointer}
-:where(.esp-menu-seg button[aria-pressed=true]){background:var(--esp-menu-fg,#222);color:var(--esp-menu-bg,#fff)}
-:where(.esp-menu-more){font:inherit;font-size:13px;color:inherit;background:transparent;border:0;text-align:left;padding:2px 0;cursor:pointer;opacity:.75;text-decoration:underline}
+:where(.esp-menu-title){font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.esp-menu-sub){font-size:12px;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.esp-menu button){font:inherit;color:inherit;cursor:pointer}
+:where(.esp-menu-act){flex:none;font-size:12px;font-weight:500;background:transparent;border:1px solid var(--esp-line);border-radius:8px;padding:5px 10px}
+:where(.esp-menu-act:hover){background:var(--esp-fill)}
+:where(.esp-menu-danger){color:var(--esp-bad);border-color:color-mix(in srgb,var(--esp-bad) 35%,transparent)}
+:where(.esp-menu-danger:hover){background:color-mix(in srgb,var(--esp-bad) 10%,transparent)}
+:where(.esp-menu-primary){width:100%;min-height:36px;font-weight:600;font-size:13px;border:0;border-radius:9px;margin-top:12px;
+  background:var(--esp-menu-fg,#222);color:var(--esp-menu-bg,#fff)}
+:where(.esp-menu-primary:hover){opacity:.9}
+:where(.esp-menu-alts){display:flex;align-items:center;gap:4px;justify-content:center;margin-top:6px;font-size:12px}
+:where(.esp-menu-alts:not(:has(.esp-menu-or))){justify-content:flex-end;margin-top:4px}
+:where(.esp-menu-or){opacity:.55;margin-right:2px}
+:where(.esp-menu-link){background:transparent;border:0;padding:3px 6px;border-radius:6px;font-size:12px;font-weight:500;text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--esp-line)}
+:where(.esp-menu-link:hover){background:var(--esp-fill)}
+:where(.esp-menu-sec){border-top:1px solid var(--esp-line);padding-top:14px;display:flex;flex-direction:column;gap:8px}
+:where(.esp-menu-lab){font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;opacity:.55}
+:where(.esp-menu-row){display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+:where(.esp-menu-seg){display:inline-flex;padding:2px;border-radius:8px;background:var(--esp-fill);flex:none}
+:where(.esp-menu-seg button){font-size:12px;background:transparent;border:0;border-radius:6px;padding:4px 10px}
+:where(.esp-menu-seg button[aria-pressed=true]){background:var(--esp-menu-bg,#fff);box-shadow:0 1px 2px rgba(0,0,0,.25);font-weight:600}
+:where(.esp-menu-more){background:transparent;border:0;border-top:1px solid var(--esp-line);margin:0 -16px -4px;padding:12px 16px 0;text-align:left;
+  font-size:13px;font-weight:500;display:flex;justify-content:space-between;align-items:center}
+:where(.esp-menu-more)::after{content:"›";font-size:16px;opacity:.5}
 :where(.esp-menu .esp-settings-connect){display:none}
-:where(.esp-menu .esp-settings-label){font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.6;margin-top:4px}
-:where(.esp-menu .esp-settings-tiles){grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}
+:where(.esp-menu .esp-settings){gap:8px}
+:where(.esp-menu .esp-settings-label){font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;opacity:.55;margin:0}
+:where(.esp-menu .esp-settings-sep){margin-top:8px}
 :where(.esp-toast){position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;
   background:#222;color:#fff;padding:8px 14px;border-radius:8px;font:inherit;font-size:14px;
   box-shadow:0 2px 10px rgba(0,0,0,.35);opacity:0;transition:opacity .2s;pointer-events:none;
@@ -1491,12 +1526,13 @@ export function createPanelLink(opts) {
     let bg = '';
     for (let e = anchor; e && !bg; e = e.parentElement) { const c = cs(e).backgroundColor; if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)/.test(c)) bg = c; }
     m.style.setProperty('--esp-menu-bg', bg || '#fff'); m.style.setProperty('--esp-menu-fg', cs(anchor).color || '#222');
+    { const n = (bg || 'rgb(255,255,255)').match(/[\d.]+/g)?.map(Number) ?? [255, 255, 255];
+      m.style.colorScheme = 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2] < 128 ? 'dark' : 'light'; }
     m.style.fontFamily = cs(anchor).fontFamily;
     const back = sheet ? el('div', 'esp-menu-back') : null;
     const head = el('div', 'esp-menu-sec'); head.style.cssText = 'border:0;padding:0';
     // the menu's own words (menuLabels): the connect control's labels (B-spline's "Connect (Bluetooth)") don't fit here
     const L = { connect: 'Connect', stop: 'Stop', disconnect: 'Disconnect', takeOver: 'Take over', bluetooth: 'Bluetooth', usb: 'USB', restart: 'Restart board', ...(o.menuLabels ?? {}) };
-    const act = (text, fn, main, color) => { const b = el('button', main ? 'esp-menu-main' : '', text); b.type = 'button'; b.onclick = fn; if (color) b.style.setProperty('--esp-a', color); return b; };
     let lastMsg = '';
     const drawHead = () => {
       m.dataset.state = state;
@@ -1511,21 +1547,28 @@ export function createPanelLink(opts) {
         : state === 'taken' ? `Taken by ${takenBy || who}` : state === 'version' ? 'Needs an update' : 'Not linked';
       const dv = device?.device;
       const sub = state === 'linked' && dv ? [dv.name, dv.fw ? `version ${dv.fw}` : ''].filter(Boolean).join(' · ') : (lastMsg && lastMsg !== 'turned off' ? lastMsg : '');
+      txt.className = 'esp-menu-txt';
       txt.append(el('div', 'esp-menu-title', t)); if (sub) txt.append(el('div', 'esp-menu-sub', sub));
       top.append(ic, txt);
-      const acts = el('div', 'esp-menu-acts');
+      // the layout (Fred: "more pro and clean"): a link that is up or on its way keeps its one action on the title row;
+      // off, Connect is the one big button, the other ways small links under it
+      const btnOf = (text, fn, cls) => { const b = el('button', cls, text); b.type = 'button'; b.onclick = fn; return b; };
+      const more = el('div', 'esp-menu-alts');
       const take = () => { awayCheck.asked = true; takeNext = true; want = true; holder = null; retry = 0; reconnect(); };
+      let big = null;
       if (state === 'linked') {
-        acts.append(act(L.disconnect, () => disconnect(), true, 'var(--esp-bad)'));
-        if (['bluetooth', 'usb'].includes(transport?.kind) && fwAtLeast('0.89')) acts.append(act(L.restart, () => sendNow({ t: 'restart' })));
-      } else if (state === 'connecting' || state === 'lost') acts.append(act(L.stop, () => disconnect(), true, 'var(--esp-wait)'));
-      else if (state === 'busy' || state === 'taken') acts.append(act(L.takeOver, take, true, 'var(--esp-ok)'));
+        top.append(btnOf(L.disconnect, () => disconnect(), 'esp-menu-act esp-menu-danger'));
+        if (['bluetooth', 'usb'].includes(transport?.kind) && fwAtLeast('0.89')) more.append(btnOf(L.restart, () => sendNow({ t: 'restart' }), 'esp-menu-link'));
+      } else if (state === 'connecting' || state === 'lost') top.append(btnOf(L.stop, () => disconnect(), 'esp-menu-act'));
+      else if (state === 'busy' || state === 'taken') big = btnOf(L.takeOver, take, 'esp-menu-primary');
       else if (state !== 'version') {
-        acts.append(act(L.connect, () => connectAuto(o), true, 'var(--esp-ok)'));
-        if ((o.via ?? 'auto') === 'auto' && bleOk() && (wsOk() || cloudPairing())) acts.append(act(L.bluetooth, () => connectAuto({ ...o, via: 'bluetooth' })));
-        if ((o.via ?? 'auto') === 'auto' && usbOk() && o.usb !== false) acts.append(act(L.usb, () => connectAuto({ ...o, via: 'usb' })));
+        big = btnOf(L.connect, () => connectAuto(o), 'esp-menu-primary');
+        const alt = [];
+        if ((o.via ?? 'auto') === 'auto' && bleOk() && (wsOk() || cloudPairing())) alt.push(btnOf(L.bluetooth, () => connectAuto({ ...o, via: 'bluetooth' }), 'esp-menu-link'));
+        if ((o.via ?? 'auto') === 'auto' && usbOk() && o.usb !== false) alt.push(btnOf(L.usb, () => connectAuto({ ...o, via: 'usb' }), 'esp-menu-link'));
+        if (alt.length) { more.append(el('span', 'esp-menu-or', 'or by')); more.append(...alt); }
       }
-      head.append(top); if (acts.childElementCount) head.append(acts);
+      head.append(top); if (big) head.append(big); if (more.childElementCount) head.append(more);
     };
     // the board's settings: the app's boardSettings, or a Board | Screen switch per panel
     const set = el('div', 'esp-menu-sec');
@@ -1557,6 +1600,12 @@ export function createPanelLink(opts) {
     drawHead();
     if (back) doc.body.append(back);
     doc.body.append(m);
+    // the top layer (Sketch Studio: its `body * { z-index: auto }` buried the menu under the canvas): a manual popover sits
+    // above everything the page draws, whatever its z-index; manual: no light dismiss, Esc and outside clicks are ours below.
+    // Without popovers (older browsers) the z-index stays
+    if (typeof m.showPopover === 'function') {
+      for (const n of [back, m]) if (n) { n.setAttribute('popover', 'manual'); try { n.showPopover(); } catch (e) { n.removeAttribute('popover'); } }
+    }
     const place = () => {  // a popover under the button, inside the window
       if (sheet) return;
       const r = anchor.getBoundingClientRect(), w = m.offsetWidth, vw = win.innerWidth, vh = win.innerHeight;
@@ -2338,30 +2387,40 @@ export function createPanelLink(opts) {
       const body = el('div', 'esp-settings-body');
       root.append(body);
       container?.append(root);
-      const v = () => drawBody(body, el);
+      const fold = { open: null };  // the boxes' fold, open or shut, kept across redraws (null: shut unless Custom)
+      const v = () => drawBody(body, el, fold);
       views.add(v); v();
       return { element: root, remove() { views.delete(v); connCtl?.remove?.(); root.remove(); } };
     }
-    function drawBody(body, el) {
+    function drawBody(body, el, fold = { open: null }) {
       body.replaceChildren();
       const now = modeOf(st.board, st.offSite, st.partOff);
       body.append(el('div', 'esp-settings-label', 'Mode'));
-      const tiles = el('div', 'esp-settings-tiles');
+      const tiles = el('div', 'esp-settings-tiles esp-settings-seg');
       tiles.setAttribute('role', 'radiogroup');
+      // one preview of the set in use (Fred, 2026-12-22: "instead of many small preview, use only one that changes when
+      // changing the mode tile"): the board and the app's window as they are now, Custom included; the tiles are words
+      const pic = el('div', 'esp-settings-preview');
+      const glyphs = inOrder(st.board).map((id) => types.find((t) => t.id === id)?.glyph ?? '');
+      const off = inOrder(st.offSite);
+      pic.innerHTML = layoutPicture({ board: glyphs, site: types.filter((t) => t.site).map((t) => ({ ...t.site, leaves: off.includes(t.id) })), width: 192 });
       for (const m of modes) {
         const b = el('button', 'esp-settings-tile' + (now === m.id ? ' on' : ''));
         b.type = 'button'; b.title = m.title ?? m.label;
         b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === m.id));
-        const pic = el('span', 'esp-settings-pic');
-        const glyphs = inOrder(m.board).map((id) => types.find((t) => t.id === id)?.glyph ?? '');
-        const off = inOrder(m.offSite);
-        pic.innerHTML = layoutPicture({ board: glyphs, site: types.filter((t) => t.site).map((t) => ({ ...t.site, leaves: off.includes(t.id) })), width: 64 });
-        b.append(pic, el('span', 'esp-settings-name', m.label));
+        b.append(el('span', 'esp-settings-name', m.label));
         b.addEventListener('click', () => { useMode(m.id); st.onAlt = false; keep(); redraw(); wireKeys(); tell(); });
         tiles.append(b);
       }
-      body.append(tiles);
-      if (now === 'custom') body.append(el('div', 'esp-settings-note', 'Custom: your own choice below'));
+      body.append(tiles, pic);
+      // the boxes folded (Fred, 2026-12-22: "we can collapse the checkbox maybe?"): the tiles say it all; open them to
+      // make your own set (open by itself on Custom)
+      const det = el('details', 'esp-settings-fold');
+      det.open = fold.open ?? now === 'custom';
+      const sum = el('summary', 'esp-settings-sum');
+      sum.append(el('span', null, now === 'custom' ? 'Custom: your own choice' : 'Choose page by page'), el('span', 'esp-settings-chev'));
+      det.append(sum);
+      det.addEventListener('toggle', () => { fold.open = det.open; });
       const table = el('div', 'esp-settings-types');
       table.append(el('span', 'esp-settings-head', ''), el('span', 'esp-settings-head', 'On the board'), el('span', 'esp-settings-head', 'Off the app'));
       for (const t of types) {
@@ -2380,12 +2439,17 @@ export function createPanelLink(opts) {
         };
         table.append(el('span', 'esp-settings-type', t.label), box(st.board, 'board'), box(st.offSite, 'offSite'));
       }
-      body.append(table);
+      det.append(table);
+      body.append(det);
       const sel = (label, value, options, onPick) => {
         const row = el('label', 'esp-settings-row'); row.append(el('span', null, label));
         const s = el('select'); for (const [v, l] of options) { const o = el('option', null, l); o.value = v; s.append(o); }
         s.value = value; s.addEventListener('change', () => onPick(s.value)); row.append(s); return row;
       };
+      body.append(el('div', 'esp-settings-label esp-settings-sep', 'Board buttons'));
+      const choices = (k) => [...(k === '1' ? [['next', 'Next page']] : []), ['swap', 'Swap mode'], ...actions.map((a) => [a.id, a.label]), ['none', 'Nothing']];
+      body.append(sel('BOOT, short press', st.keys['1'], choices('1'), (v) => { st.keys['1'] = v; keep(); redraw(); wireKeys(); tell(); }));
+      body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); redraw(); wireKeys(); tell(); }));
       const own = typeof st.alt === 'object' && st.alt;
       const altOpts = [['', 'None'], ...modes.map((m) => [m.id, m.label]), ...(own ? [['=own', own.label ?? 'Custom']] : []), ['=now', 'This set now']];
       body.append(sel('Swap with', own ? '=own' : st.alt, altOpts, (v) => {
@@ -2397,10 +2461,6 @@ export function createPanelLink(opts) {
         } else st.alt = v;
         st.onAlt = false; keep(); redraw(); wireKeys(); tell();
       }));
-      body.append(el('div', 'esp-settings-label', 'Board buttons'));
-      const choices = (k) => [...(k === '1' ? [['next', 'Next page']] : []), ['swap', 'Swap mode'], ...actions.map((a) => [a.id, a.label]), ['none', 'Nothing']];
-      body.append(sel('BOOT, short press', st.keys['1'], choices('1'), (v) => { st.keys['1'] = v; keep(); redraw(); wireKeys(); tell(); }));
-      body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); redraw(); wireKeys(); tell(); }));
       if (st.keys['1'] === 'swap' || st.keys['2'] === 'swap') if (!altSet()) body.append(el('div', 'esp-settings-note', 'Until you pick what to swap with, the button does its usual job'));
     }
     wireKeys(); tell();

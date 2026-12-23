@@ -1,7 +1,9 @@
 # Vendored: the ESP Panel JS client
 
 `espPanel.js` and `panelProfile.js` are copied **unchanged** from the esp32-lab repo (`D:\APPS\ESP32-S3-Touch-LCD-2.8`,
-folder `panel/clients/js/`) at commit **de472703d5891b3f4c909339f8131d64254b1f2f** (de47270, 2026-12-22: the Board menu and placementControl list panels through allPanels, so
+folder `panel/clients/js/`) at commit **2aea87d97843df3c48d5441478166597152386da** (2aea87d, 2026-12-22: the Board menu's look, approved by Fred: Disconnect on the status row, small
+Board | Screen segments, Connect full width with "or by Bluetooth / USB", More settings as a row, the top layer;
+panelProfile.js unchanged since de47270; de47270: the Board menu and placementControl list panels through allPanels, so
 opening the menu no longer clears panelProfile's widgets (it had stopped every value both ways until the next layout,
 found by HeightMap's ESP2); 15fe4bf: panelProfile passes every link call through (openMenu, closeMenu); c88a037: the Board menu takes the focus itself (not Disconnect), and link.openMenu() / closeMenu(); 3705a71: the Board menu: a plain click on connectButton opens one menu shared by every
 app (a popover on a computer, a sheet on a phone) with the state, the connect actions, a Board | Screen switch per page
@@ -27,7 +29,7 @@ files are copied again and this README names the new commit and hashes. HeightMa
 
 | file | sha256 (LF line endings) |
 |---|---|
-| espPanel.js | d9b382cdffb6466a4690d72f1a1e94d676b47c9f9c0fd482aa838ead0efd8b60 |
+| espPanel.js | 43d53e7004239606ecd8fb9987da419f01a0e67878b80c6e2ad309b45fb781eb |
 | panelProfile.js | 6bb9d22ad6521538ea50b07046688cfb06f2660ca3164e6881e5032111d7e663 |
 
 `tests/esp-panel.test.js` checks these hashes.
