@@ -1445,24 +1445,27 @@ async function main() {
     await linkBoard();
     eq(await pages(), [], 'nothing on the board until a switch is flipped');
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting still on screen');
-    eq(await ev(`__t.shown('esp-modal')`), true, 'the first link opens the board window (where the switches are)');
-    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['3d', 'brush', 'export', 'photo', 'size', 'tune', 'view'], 'one switch per page (3D: the relief instead of the settings)');
-    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
-    eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes it');
-    eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
-    // the Board menu (client 3705a71): a click opens it; it holds the state, the Board | Screen switches (3D too), and
-    // "More settings…", which opens HeightMap's own board window
-    await ev(`document.querySelector('#esp-connect .esp-connect-button').click()`);
-    await waitFor(`!!document.querySelector('.esp-menu')`, 'the header button opens the Board menu');
+    // the first link opens the Board menu (client c88a037 openMenu) where the switches are: the state, a Board | Screen
+    // switch per page (3D too), and "More settings…" (HeightMap's own board window)
+    await waitFor(`!!document.querySelector('.esp-menu')`, 'the first link opens the Board menu');
+    eq(await ev(`__t.shown('esp-modal')`), false, 'not the board window');
     eq(await ev(`[document.querySelector('.esp-menu-title')?.textContent, [...document.querySelectorAll('.esp-menu-row > span:first-child')].map((e) => e.textContent).includes('3D'), !!document.querySelector('.esp-menu-more')]`),
       ['Linked · Wi-Fi', true, true], 'the menu: linked over Wi-Fi, the 3D switch among the pages, More settings');
     eq(await ev(`document.activeElement === document.querySelector('.esp-menu')`), true, 'the menu holds the focus, not Disconnect (Enter must not disconnect)');
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+    eq(await ev(`!!document.querySelector('.esp-menu')`), false, 'Esc closes it');
+    eq(await ev(`(() => { const b = document.querySelector('#esp-connect .esp-connect-button'); return !!b && b.getClientRects().length > 0; })()`), true, 'the header button shows while linked');
+    await ev(`document.querySelector('#esp-connect .esp-connect-button').click()`);
+    await waitFor(`!!document.querySelector('.esp-menu')`, 'the header button opens the Board menu');
     await ev(`document.querySelector('.esp-menu-more').click()`);
     eq([await ev(`__t.shown('esp-modal')`), await ev(`!!document.querySelector('.esp-menu')`)], [true, false], 'More settings opens the board window and closes the menu');
-    await ev(`__t.click('btn-esp-close')`);
+    eq(await ev(`[...document.querySelectorAll('#esp-place .esp-place-switch')].map((b) => b.dataset.panel).sort()`), ['3d', 'brush', 'export', 'photo', 'size', 'tune', 'view'], 'the window: one switch per page (3D: the relief instead of the settings)');
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+    eq(await ev(`__t.shown('esp-modal')`), false, 'Esc closes the window');
     await ev(`__esp.link.disconnect()`);
     await linkBoard();
-    eq(await ev(`__t.shown('esp-modal')`), false, 'the window opens by itself on the first link only');
+    await new Promise((r) => setTimeout(r, 300));
+    eq([await ev(`!!document.querySelector('.esp-menu')`), await ev(`__t.shown('esp-modal')`)], [false, false], 'the menu opens by itself on the first link only');
   });
 
   await test('ESP2 Tune on the board: leaves the screen; a drag is one undo step; changes made on the screen go back to the board', async () => {
@@ -1470,6 +1473,9 @@ async function main() {
     await ev(`__esp.link.setPlacement('tune', 'device')`);
     await linkBoard();
     eq(await pages(), ['tune'], 'Tune is on the board');
+    eq(await ev(`!!document.querySelector('.esp-menu')`), false, 'a switch already on Board: the first link opens no menu');
+    // the Board menu opened and closed must leave both directions working (3705a71 lost every widget: nothing went either way)
+    await ev(`__esp.link.openMenu()`); await frame(); await ev(`__esp.link.closeMenu()`);
     const ids = await ev(`__board.ids('tune')`);
     for (const id of ['in-rot-x', 'btn-rot-reset', 'in-cut', 'in-contrast', 'in-mid', 'in-sink', 'in-smooth', 'in-edge', 'in-invert', 'in-holes', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
     eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'sculpt', 'export'], placed: ['edit-pane-tune'] }, 'Tune left the screen, its tab too');

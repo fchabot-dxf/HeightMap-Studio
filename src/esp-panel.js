@@ -379,8 +379,10 @@ export function mountEspPanel({ reliefMap = null } = {}) {
     storage: localStorage,
     onStatus(s) {
       if (s.state !== 'linked') sentKey = null; // a new link asks again (the board may still keep the piece)
-      // the first link ever, with nothing placed yet: show where the Board | Screen switches are
-      if (s.state === 'linked' && !onDevice.size && !localStorage.getItem(INTRO_KEY)) { localStorage.setItem(INTRO_KEY, '1'); open(); }
+      // the first link ever, with nothing placed yet: show where the Board | Screen switches are, in the Board menu
+      // (client c88a037 openMenu; false when there is no Board button: then our window, which has them too)
+      // (the switches, not onDevice: the link says 'linked' before its first layout)
+      if (s.state === 'linked' && !PROFILE.panels.some((p) => link.placement(p.id) === 'device') && !localStorage.getItem(INTRO_KEY)) { localStorage.setItem(INTRO_KEY, '1'); if (link.openMenu?.() === false) open(); }
     },
   });
 

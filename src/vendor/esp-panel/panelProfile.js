@@ -353,6 +353,9 @@ export function mountPanelProfile(profile, appAdapter, options = {}) {
   if (options.autoConnect !== false) setTimeout(() => link.autoConnect().catch((e) => console.warn('panelProfile: autoConnect', e)), 0);
 
   return {
+    // every call of the link, so a new one reaches profile apps with no line here (keys at 1a0f0b2 and openMenu at
+    // c88a037 were missing until added by hand); the ones below are listed for their notes, or wrapped
+    ...Object.fromEntries(Object.entries(link).filter(([, v]) => typeof v === 'function')),
     connectBluetooth: link.connectBluetooth,
     connectWebSocket: link.connectWebSocket,
     autoConnect: link.autoConnect,

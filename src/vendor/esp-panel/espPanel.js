@@ -1110,12 +1110,17 @@ export function createPanelLink(opts) {
   // app's own font and colours (inherit / currentColor); style it further with the .esp-place classes.
   const controls = new Set();
   function redrawControls() { for (const c of controls) c(); }
+  // the panels for the Board | Screen switches, without building a layout: opts.panels() may reset what it learns as a
+  // layout is made (panelProfile clears its widgets there and learns them again from items(); HeightMap: opening the
+  // Board menu, which listed the panels that way, stopped every value to the board until the next layout). With
+  // allPanels (every panel declared, shown or not) the switches need nothing else
+  const switchPanels = () => opts.allPanels ? [] : panelsNow();
   function placementControl(container, { title = 'ESP panel' } = {}) {
     const root = document.createElement('div');
     root.className = 'esp-place';
     root.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font:inherit;color:inherit';
     const draw = () => {
-      for (const p of panelsNow()) knownPanels.set(p.id, p);
+      for (const p of switchPanels()) knownPanels.set(p.id, p);
       // every panel the app declares, also one hidden now (a `when`): its switch is there before it shows
       try { for (const p of opts.allPanels?.() ?? []) if (!knownPanels.has(p.id)) knownPanels.set(p.id, p); } catch (e) { console.warn('espPanel: allPanels()', e); }
       root.replaceChildren();
@@ -1489,7 +1494,8 @@ export function createPanelLink(opts) {
     m.style.fontFamily = cs(anchor).fontFamily;
     const back = sheet ? el('div', 'esp-menu-back') : null;
     const head = el('div', 'esp-menu-sec'); head.style.cssText = 'border:0;padding:0';
-    const L = { connect: 'Connect', stop: 'Stop', disconnect: 'Disconnect', takeOver: 'Take over', bluetooth: 'Bluetooth', usb: 'USB', restart: 'Restart board', ...(o.labels ?? {}) };
+    // the menu's own words (menuLabels): the connect control's labels (B-spline's "Connect (Bluetooth)") don't fit here
+    const L = { connect: 'Connect', stop: 'Stop', disconnect: 'Disconnect', takeOver: 'Take over', bluetooth: 'Bluetooth', usb: 'USB', restart: 'Restart board', ...(o.menuLabels ?? {}) };
     const act = (text, fn, main, color) => { const b = el('button', main ? 'esp-menu-main' : '', text); b.type = 'button'; b.onclick = fn; if (color) b.style.setProperty('--esp-a', color); return b; };
     let lastMsg = '';
     const drawHead = () => {
@@ -1526,7 +1532,7 @@ export function createPanelLink(opts) {
     let bsView = null;
     const drawPlaces = () => {
       if (bsCtl) return;
-      for (const p of panelsNow()) knownPanels.set(p.id, p);
+      for (const p of switchPanels()) knownPanels.set(p.id, p);
       try { for (const p of opts.allPanels?.() ?? []) if (!knownPanels.has(p.id)) knownPanels.set(p.id, p); } catch (e) { console.warn('espPanel: allPanels()', e); }
       set.replaceChildren();
       if (!knownPanels.size) { set.style.display = 'none'; return; }
@@ -1566,7 +1572,7 @@ export function createPanelLink(opts) {
     doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key); win.addEventListener('resize', gone);
     controls.add(draw); msgListeners.add(onMsg);
     menuOpen = {
-      anchor, element: m,
+      anchor, element: m, o, sheet: asSheet,
       close() {
         if (menuOpen?.element !== m) return;
         menuOpen = null;
@@ -2393,8 +2399,8 @@ export function createPanelLink(opts) {
       }));
       body.append(el('div', 'esp-settings-label', 'Board buttons'));
       const choices = (k) => [...(k === '1' ? [['next', 'Next page']] : []), ['swap', 'Swap mode'], ...actions.map((a) => [a.id, a.label]), ['none', 'Nothing']];
-      body.append(sel('BOOT, short press', st.keys['1'], choices('1'), (v) => { st.keys['1'] = v; keep(); wireKeys(); tell(); }));
-      body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); wireKeys(); tell(); }));
+      body.append(sel('BOOT, short press', st.keys['1'], choices('1'), (v) => { st.keys['1'] = v; keep(); redraw(); wireKeys(); tell(); }));
+      body.append(sel('PWR, short press', st.keys['2'], choices('2'), (v) => { st.keys['2'] = v; keep(); redraw(); wireKeys(); tell(); }));
       if (st.keys['1'] === 'swap' || st.keys['2'] === 'swap') if (!altSet()) body.append(el('div', 'esp-settings-note', 'Until you pick what to swap with, the button does its usual job'));
     }
     wireKeys(); tell();
@@ -2416,12 +2422,16 @@ export function createPanelLink(opts) {
   let bsCtl = null;
   function boardSettings(container, spec = {}) {
     if (typeof document === 'undefined') return null;
-    if (!bsCtl || bsCtl.spec !== spec) bsCtl = makeBoardSettings(spec);
+    if (!bsCtl || bsCtl.spec !== spec) {
+      bsCtl = makeBoardSettings(spec);
+      if (menuOpen) { const { anchor, o, sheet } = menuOpen; closeMenu(); openMenu(anchor, o, sheet); }  // an open menu: the new state (B-spline: a remount left it on the old one)
+    }
     const c = bsCtl, view = container ? c.mount(container, { connect: spec.connectControl !== false }) : null;
     return {
       get state() { return c.state; },
       swap: c.swap, setMode: c.setMode, set: c.set,
-      destroy() { view?.remove(); c.release(); if (bsCtl === c) bsCtl = null; },
+      // a newer boardSettings owns the keys now: an old tab's destroy leaves them (B-spline: a remount's late destroy cleared them)
+      destroy() { view?.remove(); if (bsCtl === c) { c.release(); bsCtl = null; if (menuOpen) closeMenu(); } },
     };
   }
 
@@ -2469,6 +2479,7 @@ export function createPanelLink(opts) {
     get device() { return device; },
     get onDevice() { return new Set(onDevice); },
     destroy() {
+      closeMenu();  // B-spline: an open menu outlived the link
       disconnect(); clearInterval(keepAlive);
       clearTimeout(awayCheck.timer); awayCheck.opts.clear(); awayCheck.watchCtl?.abort();   // the board check stops with the link
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
