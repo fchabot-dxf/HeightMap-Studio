@@ -8,6 +8,7 @@ import { fillIcons, iconsReady } from './icons.js';
 import { createView3d } from './view3d.js';
 import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
+import { mountPhoneSplit } from './phone-split.js';
 
 const $ = (id) => document.getElementById(id);
 // Icons: the page's <svg data-icon> placeholders become their icons (src/icons.js, the one table of icons).
@@ -1451,6 +1452,8 @@ for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, co
 }
 
 // Projects window (src/projects-window.js): saved projects as cards; open, rename, delete, save under a name.
+// the bar between the preview and the settings when they are stacked (phone): drag it, tap to fold
+mountPhoneSplit({ main: document.querySelector('main'), handle: $('split-handle') });
 mountProjectsWindow({
   restore: restoreProject, serialize: serializeProject, setStatus, errText,
   getName: () => fileName, setName: (name) => { fileName = name; }, hasWork: () => !!(photoRgba || raw),

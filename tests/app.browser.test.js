@@ -1126,7 +1126,8 @@ async function main() {
     const n3 = await note();
     eq(n3, 'Sharper detail. Each step is slower and uses more memory. For this crop: 2× = 7 AI runs, 3× = 13, 4× = 13.', '3x fits a 1600 px crop: no warning');
     eq(await ev(`document.getElementById('in-hi-detail').value`), '2', 'the level is kept');
-    await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to 640 x 480
+    // from just inside the corner (the grab reaches 8 % in): with the preview taller (phone split) Undo / Redo sit over the very corner
+    await dragNorm([0.05, 0.05], [0.6, 0.6]); // crop to 640 x 480
     const small = await note();
     if (!small.endsWith('This crop is too small for 3× to add detail (same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
     // A whole large photo (3000 x 2250, kept at 2800 x 2100) gets the full 4x with both models: no "small" note.
@@ -1412,6 +1413,56 @@ async function main() {
       await frame();
       const pc = await layout();
       eq([pc.page, pc.inView, pc.cols, pc.thumb], [true, true, 4, ['1.3']], 'PC 1280 x 800: 4 columns');
+    } finally {
+      await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+  });
+
+  await test('PH1 phone: a draggable bar between the preview and the settings; tap folds them; kept on this device', async () => {
+    // src/phone-split.js (Fred 2026-12-23: the preview gets the phone's screen, "can we make it draggable"). The test
+    // window (760 x 900) is the stacked layout.
+    await loadPhoto(120, 80, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    const geo = () => ev(`(() => { const m = document.querySelector('main').getBoundingClientRect(), h = document.getElementById('split-handle').getBoundingClientRect(),
+      a = document.querySelector('main > aside'), s = document.getElementById('stage').getBoundingClientRect();
+      return { main: m.height, top: m.top, bottom: m.bottom, handle: h.height, hy: h.top + h.height / 2, aside: a.offsetParent ? a.getBoundingClientRect().height : 0, stage: s.height,
+        stored: localStorage.getItem('hm-phone-split') }; })()`);
+    const mouse = async (type, y, buttons) => S('Input.dispatchMouseEvent', { type, x: 380, y, button: 'left', buttons, clickCount: 1 });
+    const dragTo = async (y) => { const g = await geo(); await mouse('mouseMoved', g.hy, 0); await mouse('mousePressed', g.hy, 1);
+      for (let i = 1; i <= 6; i++) await mouse('mouseMoved', g.hy + (y - g.hy) * i / 6, 1);
+      await mouse('mouseReleased', y, 0); await frame(); };
+    const tap = async () => { const g = await geo(); await mouse('mouseMoved', g.hy, 0); await mouse('mousePressed', g.hy, 1); await mouse('mouseReleased', g.hy, 0); await frame(); };
+    let g = await geo();
+    eq([g.handle, Math.abs(g.aside - 0.4 * g.main) <= 2, g.stage > g.aside], [28, true, true], `the bar shows; the settings take 40 %, the preview the rest ${JSON.stringify(g)}`);
+    await dragTo(g.bottom - 0.6 * g.main - 14);
+    g = await geo();
+    eq([Math.abs(g.aside - 0.6 * g.main) <= 4, Math.abs(Number(g.stored) - 0.6) <= 0.01], [true, true], `dragged up: the settings take 60 %, kept ${JSON.stringify(g)}`);
+    await dragTo(g.top + 10);
+    g = await geo();
+    eq(g.stage >= 140, true, `the preview always keeps 140 px ${JSON.stringify(g)}`);
+    await dragTo(g.bottom - 0.3 * g.main - 14);
+    const opened = (await geo()).aside;
+    await tap();
+    g = await geo();
+    eq([g.aside, g.stored, Math.round(g.stage + g.handle) === Math.round(g.main)], [0, '0', true], 'a tap folds the settings: the preview takes all but the bar');
+    await tap();
+    eq(Math.abs((await geo()).aside - opened) <= 1, true, 'a second tap brings them back at their height');
+    await dragTo((await geo()).bottom - 4);
+    g = await geo();
+    eq([g.aside, g.stored], [0, '0'], 'dragged to the bottom: folded');
+    await S('Page.reload', {});
+    await waitFor(`document.readyState === 'complete' && !!document.getElementById('btn-rotate')`, 'page load');
+    await frame();
+    eq([(await geo()).aside, await ev(`document.getElementById('split-handle').getAttribute('aria-expanded')`)], [0, 'false'], 'folded is kept on this device after a reload');
+    await ev(`document.getElementById('split-handle').focus()`);
+    await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }); await S('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await frame();
+    eq((await geo()).aside > 0, true, 'Enter on the bar unfolds them');
+    try {
+      await S('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await frame();
+      g = await geo();
+      eq([g.handle, g.aside === g.main], [0, true], 'side by side (PC): no bar, the settings column is full height');
     } finally {
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
     }
