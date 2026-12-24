@@ -84,6 +84,7 @@ let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let depthStale = false; // the photo was rotated or flipped after its depth map was made
+let hmCrop = null; // the Heightmap step's crop box (0..1 of the relief) while the Crop tool is chosen, else null
 let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Heightmap step's Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
 let brushMode = 'off', stroke = null, drag = null; // stroke: the brush stroke in progress (pointer down to up), else null
 const undoStack = [], redoStack = [];
@@ -416,11 +417,12 @@ function syncViewVisibility() {
 // Height tool with a Raise | Lower switch (Fred, 2026-12-24: one tool, not two), so Burn is hidden there and the Height
 // tool is the 'paint' button (a Lower stroke paints with 'burn'); Magic is photo-only. Paint and Height: the brush icon.
 // 'off' is no brush: Crop/Off on the photo (the crop box moves), Select on the height map (a touch changes nothing).
+// 'crop' (Heightmap step only): a crop box on the 2D view, Apply crop trims the relief without analysing again.
 const BRUSH_WORDS = {
   crop: { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' },
-  preview: { off: 'Select', paint: 'Height', blur: 'Blur', erase: 'Erase', restore: 'Restore' },
+  preview: { off: 'Select', crop: 'Crop', paint: 'Height', blur: 'Blur', erase: 'Erase', restore: 'Restore' },
 };
-const brushDirEl = $('brush-dir'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap');
+const brushDirEl = $('brush-dir'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap'), hmCropRow = $('hm-crop-row'), hmCropBtn = $('btn-hm-crop');
 /** The tool's icon, by role: a placeholder until the icons are loaded, then the icon itself. */
 function setToolIcon(btn, role) {
   const svg = btn.querySelector('svg');
@@ -438,9 +440,12 @@ const dabMode = () => (stageMode === 'preview' && brushMode === 'paint' && brush
 function syncBrushCard() {
   const isPrev = stageMode === 'preview';
   brushDirEl.hidden = !(isPrev && brushMode === 'paint');
+  hmCropRow.hidden = !(isPrev && brushMode === 'crop');
+  $('brush-size-row').hidden = $('brush-sliders').hidden = isPrev && brushMode === 'crop'; // nothing to size with a crop box
+  syncHmCropButton();
   for (const b of brushDirEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushDir));
   // the Heightmap step's Erase / Restore cut out / put back whole pixels, Magic picks by colour: no profile
-  brushProfileWrap.hidden = brushMode === 'off' || brushMode === 'magic' || (isPrev && (brushMode === 'erase' || brushMode === 'restore'));
+  brushProfileWrap.hidden = brushMode === 'off' || brushMode === 'magic' || brushMode === 'crop' || (isPrev && (brushMode === 'erase' || brushMode === 'restore'));
   for (const b of brushProfileEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushProfile));
   const hasHard = BRUSH_PROFILES.find((p) => p.id === brushProfile)?.hardness !== false;
   hardEl.disabled = !hasHard;
@@ -449,6 +454,9 @@ function syncBrushCard() {
 }
 function selectBrush(mode) {
   brushMode = mode;
+  // the Heightmap step's crop box: the whole relief when the tool is picked, gone when it is left; drawn on the 2D view
+  hmCrop = brushMode === 'crop' && stageMode === 'preview' ? { x0: 0, y0: 0, x1: 1, y1: 1 } : null;
+  if (hmCrop && viewMode === '3d') viewSwitch.querySelector('[data-mode="2d"]')?.click();
   for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === brushMode));
   canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair';
   syncBrushCard();
@@ -470,6 +478,7 @@ function syncBrushLabels(next) {
   // a tool the step doesn't have: Burn becomes Height + Lower, Magic turns the brush off
   if (!isCrop && brushMode === 'burn') { brushDir = 'lower'; selectBrush('paint'); }
   else if (!isCrop && brushMode === 'magic') selectBrush('off');
+  else if (isCrop && brushMode === 'crop') selectBrush('off');
   else if (isCrop && brushMode === 'paint' && brushDir === 'lower') selectBrush('burn');
   else syncBrushCard();
 }
@@ -525,7 +534,12 @@ function renderCrop() {
   const ctx = canvas2d.getContext('2d');
   ctx.clearRect(0, 0, W, H);
   ctx.drawImage(photoCanvasNow(), 0, 0, W, H);
-  const x = crop.x0 * W, y = crop.y0 * H, w = (crop.x1 - crop.x0) * W, h = (crop.y1 - crop.y0) * H;
+  drawCropBox(ctx, W, H, crop);
+}
+
+/** A crop box over the drawn picture (0..1 of it): the outside dimmed, the box and its 4 corner handles. */
+function drawCropBox(ctx, W, H, b) {
+  const x = b.x0 * W, y = b.y0 * H, w = (b.x1 - b.x0) * W, h = (b.y1 - b.y0) * H;
   ctx.fillStyle = 'rgba(0,0,0,0.5)';
   ctx.fillRect(0, 0, W, y);
   ctx.fillRect(0, y + h, W, H - (y + h));
@@ -536,7 +550,8 @@ function renderCrop() {
   ctx.strokeRect(x, y, w, h);
   const hs = 12;
   ctx.fillStyle = '#fff';
-  for (const [hx, hy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+  // the 4 corners and the middle of each side (a side handle pulls that side only)
+  for (const [hx, hy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h], [x + w / 2, y], [x + w / 2, y + h], [x, y + h / 2], [x + w, y + h / 2]]) {
     ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
     ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
   }
@@ -630,6 +645,7 @@ function render2dPreview() {
     }
   }
   ctx.putImageData(img, 0, 0);
+  if (hmCrop) drawCropBox(ctx, W, H, hmCrop);
 }
 
 // The 3D view and its light (src/view3d.js).
@@ -1089,7 +1105,7 @@ function stackBytes(stack) {
   const seen = new Set();
   let n = 0;
   for (const e of stack) {
-    for (const a of [e.rgba, e.orig, e.raw, e.mask]) {
+    for (const a of [e.rgba, e.orig, e.raw, e.mask, e.origRaw, e.origMask, e.guide]) {
       if (a && !seen.has(a.buffer)) { seen.add(a.buffer); n += a.byteLength; }
     }
   }
@@ -1107,7 +1123,16 @@ function applyPhotoSnapshot(s) {
   setTone(s.tone);
   photoChanged();
 }
-const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null, tune: tuneSnapshot() });
+// The size part (W, H, the originals, the photo guide, the photo crop) changes only with the Heightmap step's crop; those
+// arrays are never written in place, so entries share them.
+const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null, tune: tuneSnapshot(),
+  W: srcW, H: srcH, origRaw, origMask, guide: depthGuide, crop: { ...crop } });
+function applyDepthSnapshot(s) {
+  raw = s.raw; mask = s.mask; applyTune(s.tune);
+  if (s.W) { srcW = s.W; srcH = s.H; origRaw = s.origRaw; origMask = s.origMask; depthGuide = s.guide; crop = { ...s.crop }; }
+  if (hmCrop) hmCrop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  syncHmCropButton();
+}
 
 const pushUndo = () => {
   if (stageMode === 'crop' && photoRgba) {
@@ -1123,7 +1148,7 @@ const pushUndo = () => {
 };
 
 const paintStrokeTo = (ev) => {
-  if (brushMode === 'off') return;
+  if (brushMode === 'off' || brushMode === 'crop') return; // the crop box is dragged, not painted
   const isCrop = stageMode === 'crop' && photoRgba;
   const isPrev = stageMode === 'preview' && raw;
   if (!isCrop && !isPrev) return;
@@ -1169,7 +1194,7 @@ const doUndo = () => {
   const prev = undoStack.pop();
   if (!prev || !raw) return;
   pushCapped(redoStack, depthSnapshot());
-  raw = prev.raw; mask = prev.mask; applyTune(prev.tune);
+  applyDepthSnapshot(prev);
   renderAll();
 };
 
@@ -1187,7 +1212,7 @@ const doRedo = () => {
   const next = redoStack.pop();
   if (!next || !raw) return;
   pushCapped(undoStack, depthSnapshot());
-  raw = next.raw; mask = next.mask; applyTune(next.tune);
+  applyDepthSnapshot(next);
   renderAll();
 };
 
@@ -1218,7 +1243,14 @@ $('btn-restore').addEventListener('click', () => {
 });
 
 canvas2d.addEventListener('pointerdown', (ev) => {
-  if (stageMode === 'preview' && raw && brushMode !== 'off') {
+  if (stageMode === 'preview' && raw && hmCrop) {
+    const p = normPt(ev), kind = cropHandle(p, hmCrop);
+    if (!kind) return;
+    canvas2d.setPointerCapture(ev.pointerId);
+    drag = { kind, start: p, orig: { ...hmCrop }, hm: true };
+    return;
+  }
+  if (stageMode === 'preview' && raw && brushMode !== 'off' && brushMode !== 'crop') {
     canvas2d.setPointerCapture(ev.pointerId);
     pushUndo();
     stroke = beginBrushStroke();
@@ -1242,11 +1274,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
     paintStrokeTo(ev);
     return;
   }
-  const p = normPt(ev), tol = 0.08, near = (a, b) => Math.abs(a - b) < tol;
-  const L = near(p.x, crop.x0), R = near(p.x, crop.x1), T = near(p.y, crop.y0), B = near(p.y, crop.y1);
-  let kind = null;
-  if (L && T) kind = 'nw'; else if (R && T) kind = 'ne'; else if (L && B) kind = 'sw'; else if (R && B) kind = 'se';
-  else if (p.x >= crop.x0 && p.x <= crop.x1 && p.y >= crop.y0 && p.y <= crop.y1) kind = 'move';
+  const p = normPt(ev), kind = cropHandle(p, crop);
   if (!kind) return;
   canvas2d.setPointerCapture(ev.pointerId);
   drag = { kind, start: p, orig: { ...crop } };
@@ -1254,19 +1282,77 @@ canvas2d.addEventListener('pointerdown', (ev) => {
 
 canvas2d.addEventListener('pointermove', (ev) => {
   if ((stageMode === 'crop' || stageMode === 'preview') && stroke) { paintStrokeTo(ev); return; }
-  if (!drag || stageMode !== 'crop') return;
-  const p = normPt(ev), minS = 0.08, o = drag.orig;
-  if (drag.kind === 'move') {
-    const dx = Math.max(-o.x0, Math.min(1 - o.x1, p.x - drag.start.x));
-    const dy = Math.max(-o.y0, Math.min(1 - o.y1, p.y - drag.start.y));
-    crop = { x0: o.x0 + dx, y0: o.y0 + dy, x1: o.x1 + dx, y1: o.y1 + dy };
-  } else {
-    if (drag.kind.includes('w')) crop.x0 = Math.min(o.x1 - minS, Math.max(0, p.x));
-    if (drag.kind.includes('e')) crop.x1 = Math.max(o.x0 + minS, Math.min(1, p.x));
-    if (drag.kind.includes('n')) crop.y0 = Math.min(o.y1 - minS, Math.max(0, p.y));
-    if (drag.kind.includes('s')) crop.y1 = Math.max(o.y0 + minS, Math.min(1, p.y));
-  }
+  if (!drag) return;
+  if (drag.hm) {
+    if (!hmCrop) return;
+    hmCrop = dragCropBox(drag, normPt(ev));
+    syncHmCropButton();
+  } else if (stageMode === 'crop') crop = dragCropBox(drag, normPt(ev));
+  else return;
   requestRender();
+});
+
+/** Which part of crop box `b` a press at `p` takes: a corner (nw / ne / sw / se), the middle of a side (n / s / w / e),
+ *  the inside (move), or nothing. Corners first, then the side handles, nearest wins. */
+function cropHandle(p, b) {
+  const tol = 0.08, near = (a, c) => Math.abs(a - c) < tol;
+  const L = near(p.x, b.x0), R = near(p.x, b.x1), T = near(p.y, b.y0), B = near(p.y, b.y1);
+  if (L && T) return 'nw'; if (R && T) return 'ne'; if (L && B) return 'sw'; if (R && B) return 'se';
+  const mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2;
+  const sides = [['n', mx, b.y0], ['s', mx, b.y1], ['w', b.x0, my], ['e', b.x1, my]]
+    .map(([k, hx, hy]) => [k, Math.hypot(p.x - hx, p.y - hy)]).filter(([, d]) => d < tol).sort((a, c) => a[1] - c[1]);
+  if (sides.length) return sides[0][0];
+  return p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 ? 'move' : null;
+}
+/** The box a drag makes, from the box it started with: moved inside the picture, or a corner pulled (8% at least). */
+function dragCropBox({ kind, start, orig: o }, p) {
+  const minS = 0.08;
+  if (kind === 'move') {
+    const dx = Math.max(-o.x0, Math.min(1 - o.x1, p.x - start.x));
+    const dy = Math.max(-o.y0, Math.min(1 - o.y1, p.y - start.y));
+    return { x0: o.x0 + dx, y0: o.y0 + dy, x1: o.x1 + dx, y1: o.y1 + dy };
+  }
+  const b = { ...o };
+  if (kind.includes('w')) b.x0 = Math.min(o.x1 - minS, Math.max(0, p.x));
+  if (kind.includes('e')) b.x1 = Math.max(o.x0 + minS, Math.min(1, p.x));
+  if (kind.includes('n')) b.y0 = Math.min(o.y1 - minS, Math.max(0, p.y));
+  if (kind.includes('s')) b.y1 = Math.max(o.y0 + minS, Math.min(1, p.y));
+  return b;
+}
+
+/** The crop box in relief pixels, or null when it keeps the whole relief. */
+function hmCropPx() {
+  if (!hmCrop || !raw) return null;
+  const x0 = Math.round(hmCrop.x0 * srcW), x1 = Math.round(hmCrop.x1 * srcW), y0 = Math.round(hmCrop.y0 * srcH), y1 = Math.round(hmCrop.y1 * srcH);
+  return x1 - x0 >= 8 && y1 - y0 >= 8 && (x1 - x0 < srcW || y1 - y0 < srcH) ? { x0, x1, y0, y1 } : null;
+}
+function syncHmCropButton() { hmCropBtn.disabled = !hmCropPx(); }
+/** Apply crop: the relief keeps the box only (heights, cut-outs, the originals Restore goes back to). When the photo is
+ *  lined up with it (a photo guide: AI and Texture depth), the photo's crop box shrinks to match, so Edge keep / Detail
+ *  stay lined up and a new Analyze reads the same place. Width stays: the kept part fills the piece. One undo step. */
+hmCropBtn.addEventListener('click', () => {
+  const b = hmCropPx();
+  if (!b) return;
+  flushRender();
+  pushUndo();
+  const nW = b.x1 - b.x0, nH = b.y1 - b.y0;
+  const cut = (a) => {
+    if (!a) return a;
+    const out = new a.constructor(nW * nH);
+    for (let y = 0; y < nH; y++) out.set(a.subarray((b.y0 + y) * srcW + b.x0, (b.y0 + y) * srcW + b.x1), y * nW);
+    return out;
+  };
+  raw = cut(raw); origRaw = cut(origRaw); mask = cut(mask); origMask = cut(origMask);
+  if (depthGuide) {
+    depthGuide = cut(depthGuide);
+    const cw = crop.x1 - crop.x0, ch = crop.y1 - crop.y0;
+    crop = { x0: crop.x0 + (b.x0 / srcW) * cw, x1: crop.x0 + (b.x1 / srcW) * cw, y0: crop.y0 + (b.y0 / srcH) * ch, y1: crop.y0 + (b.y1 / srcH) * ch };
+  }
+  srcW = nW; srcH = nH;
+  hmCrop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  syncHmCropButton();
+  renderAll();
+  scheduleAutosave();
 });
 
 canvas2d.addEventListener('pointerup', () => { drag = null; stroke = null; });

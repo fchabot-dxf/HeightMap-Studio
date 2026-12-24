@@ -161,7 +161,7 @@ const START_POSE = { yaw: -17, pitch: 12, zoom: 1 };
 const settings = (p) => ({ ...p, step: p.when, when: { all: [p.when, { not: 'board.3d' }] } });
 
 const MODEL_WORDS = { auto: 'AI Auto', small: 'AI Small (fast)', base: 'AI Base', large: 'AI Large (detail)', texture: 'Texture relief', photometric: 'Photometric (4 lights)' };
-const BRUSHES = ['off', 'paint', 'burn', 'blur', 'erase', 'magic', 'restore'];
+const BRUSHES = ['off', 'paint', 'burn', 'blur', 'erase', 'magic', 'restore']; // not the Heightmap step's Crop: its box is dragged on the screen
 
 // The View controls: the step, 2D / 3D / Split, the 3D light. A page when alone on the board, else a drawer.
 const VIEW_WHEN = { bind: 'stage', in: ['crop', 'preview'] };

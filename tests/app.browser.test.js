@@ -691,7 +691,7 @@ async function main() {
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '2d').click()`);
     await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`); await frame();
-    eq(await card(), { tools: ['Select', 'Height', 'Blur', 'Erase', 'Restore'], icons: ['brush-off', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true, hard: true },
+    eq(await card(), { tools: ['Select', 'Crop', 'Height', 'Blur', 'Erase', 'Restore'], icons: ['brush-off', 'brush-crop', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true, hard: true },
       'Heightmap step: Burn became Height');
     eq(await ev(`document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode`), 'lower', '... with Lower (it was Burn)');
     await ev(`document.querySelector('#brush-profile [data-mode="cone"]').click()`);
@@ -715,6 +715,32 @@ async function main() {
     // a PC column: the 7 Photo tools in 2 rows, none under 44 px
     await S('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await frame();
     eq([(await card()).rows, (await card()).small], [2, false], 'PC column: 4 + 3');
+  });
+  await test('S2 Heightmap crop: a box on the 2D view, Apply crop trims the relief and the photo box, one undo step', async () => {
+    await loadPhoto(400, 300, '#808080'); // grey: __t.cropBox() finds the box by it
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '3d').click()`);
+    await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`);
+    const [w0, h0] = await ev(`__t.size()`);
+    await ev(`document.querySelector('#brush-tools [data-brush="crop"]').click()`); await frame();
+    eq(await ev(`[__t.shown('hm-crop-row'), document.getElementById('btn-hm-crop').disabled, __t.shown('brush-profile-wrap'), __t.shown('brush-size-row'), document.querySelector('#view-switch [aria-pressed="true"]').dataset.mode]`),
+      [true, true, false, false, '2d'], 'Crop: its row (nothing to crop yet), no profiles or sliders, the 2D view');
+    await dragNorm([0.99, 0.5], [0.5, 0.2]); // the right side's handle to the middle: the left half stays (the side only moves)
+    eq(await ev(`document.getElementById('btn-hm-crop').disabled`), false, 'a box smaller than the relief can be cropped');
+    await ev(`__t.click('btn-hm-crop')`); await frame();
+    const [w1, h1] = await ev(`__t.size()`);
+    near(w1 / h1, (w0 / h0) / 2, 0.06, 'the relief keeps the left half');
+    eq(await ev(`document.getElementById('btn-hm-crop').disabled`), true, 'the box starts over: the whole (new) relief');
+    await ev(`__t.click('btn-undo')`); await frame();
+    near((await ev(`__t.size()`))[0] / (await ev(`__t.size()`))[1], w0 / h0, 0.02, 'Undo: the whole relief again');
+    await ev(`__t.click('btn-redo')`); await frame();
+    near((await ev(`__t.size()`))[0] / (await ev(`__t.size()`))[1], (w0 / h0) / 2, 0.06, 'Redo: cropped again');
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
+    await waitFor(`__t.shown('crop-group')`, 'the Photo step');
+    eq(await ev(`document.querySelector('#brush-tools [aria-pressed="true"]').dataset.brush`), 'off', 'no Crop tool on the Photo step');
+    await ev(`document.querySelector('#crop-tabs [data-pane="prep"]').click()`); await frame();
+    nearBox(await ev(`__t.cropBox()`), { x0: 0, x1: 0.5, y0: 0, y1: 1 }, 'the photo box follows (a new Analyze reads the same place)');
   });
   await test('E3 simplify mesh: off by default, smaller STL when on', async () => {
     await loadPhoto(160, 120, 'quad');

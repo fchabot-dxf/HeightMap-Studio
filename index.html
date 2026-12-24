@@ -97,7 +97,9 @@
     .brush-dir { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
     .brush-dir[hidden], .brush-profile-wrap[hidden] { display: none; }
     .brush-dir button { border: 0; border-radius: 0; min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; }
-    .brush-profile-wrap { display: flex; flex-direction: column; gap: 4px; }
+    .brush-profile-wrap, .hm-crop-row { display: flex; flex-direction: column; gap: 4px; }
+    .hm-crop-row[hidden] { display: none; }
+    .hm-crop-row button { min-height: 40px; }
     .brush-profile { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
     .brush-profile button { min-height: 44px; padding: 5px 0 3px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; min-width: 0; }
     .brush-profile svg { color: var(--muted); }
@@ -475,6 +477,7 @@
             <div class="lbl-top" style="align-items:center"><span class="sec-title" id="brush-title">Brush Tools</span></div>
             <div class="brush-tools" id="brush-tools">
               <button type="button" data-brush="off" aria-pressed="true"><svg data-icon="brush-crop" width="20" height="20"></svg><span>Crop/Off</span></button>
+              <button type="button" data-brush="crop" aria-pressed="false" hidden><svg data-icon="brush-crop" width="20" height="20"></svg><span>Crop</span></button>
               <button type="button" data-brush="paint" aria-pressed="false"><svg data-icon="brush-paint" width="20" height="20"></svg><span>Paint</span></button>
               <button type="button" data-brush="burn" aria-pressed="false"><svg data-icon="brush-burn" width="20" height="20"></svg><span>Burn</span></button>
               <button type="button" data-brush="blur" aria-pressed="false"><svg data-icon="brush-blur" width="20" height="20"></svg><span>Blur</span></button>
@@ -486,15 +489,19 @@
               <button type="button" data-mode="raise" aria-pressed="true"><svg data-icon="brush-raise" width="18" height="18"></svg><span>Raise</span></button>
               <button type="button" data-mode="lower" aria-pressed="false"><svg data-icon="brush-lower" width="18" height="18"></svg><span>Lower</span></button>
             </div>
+            <div class="hm-crop-row" id="hm-crop-row" hidden>
+              <span class="note" style="margin:0">Drag the box on the picture, then crop. Undo brings it back.</span>
+              <button type="button" id="btn-hm-crop" disabled>Apply crop</button>
+            </div>
             <div class="brush-profile-wrap" id="brush-profile-wrap" hidden>
               <span class="note" style="margin:0">Profile</span>
               <div class="brush-profile" id="brush-profile"></div>
             </div>
-            <label class="fld">
+            <label class="fld" id="brush-size-row">
               <span class="lbl-top"><span>Size</span><span id="val-brush">12 px</span></span>
               <input type="range" id="in-brush" min="3" max="32" value="12">
             </label>
-            <div class="row2">
+            <div class="row2" id="brush-sliders">
               <label class="fld" id="hard-row">
                 <span class="lbl-top"><span>Hardness</span><span id="val-hard">70%</span></span>
                 <input type="range" id="in-hard" min="0" max="100" value="70">
