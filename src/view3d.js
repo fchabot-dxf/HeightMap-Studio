@@ -1,7 +1,10 @@
 // src/view3d.js — The 3D preview: a Three.js scene with OrbitControls (loaded from the CDN on first use; a failed load is
-// tried again on the next redraw), and its light, aimed on the light disc (or the ESP board's dial, as an hm-set-light
-// event on the disc). The light's direction is kept per device (localStorage), not in the project; exports never see it.
+// tried again on the next redraw), and its light: one button, a tap for the next light (Normal, Low light, Follows you),
+// press and drag over the view to aim it (or the ESP board's dial, as an hm-set-light event on #light-ctl). The light is
+// kept per device (localStorage), not in the project; exports never see it.
 // The app says when the view is on screen (isShown) and gives it each relief to show.
+import { icon, iconsReady } from './icons.js';
+
 const $ = (id) => document.getElementById(id);
 
 /**
@@ -15,55 +18,114 @@ export function createView3d({ el: view3dEl, isShown, tint }) {
   let threeState = null;
   let threePromise = null;
 
-  // 3D view light: its direction is kept per device (localStorage), not in the project; exports never see it.
+  // 3D view light: one button (Fred, 2026-12-24: the disc "isn't very useful"). A tap goes to the next light: Normal (the
+  // light as it always was), Low light (raking, shows detail), Follows you (fixed to the camera, a little to one side, so
+  // turning the piece sweeps the light over it). Press the button and drag over the view to aim it: centre = overhead,
+  // further out = lower; that direction is the Custom light, and the next tap goes back to Normal. Kept per device
+  // (localStorage), not in the project; exports never see it. The ESP board's dial and height slider send an
+  // hm-set-light event to #light-ctl and read its data-az / data-el (esp-panel.js).
   // Azimuth in degrees counter-clockwise from +X (the relief's right) seen from above, elevation above the relief.
-  const LIGHT_KEY = 'hm-light';
+  const LIGHT_KEY = 'hm-light', MODE_KEY = 'hm-light-mode';
   const LIGHT_POS = [80, -100, 220]; // the light as it always was: the default
   const LIGHT_DIST = Math.hypot(...LIGHT_POS);
   const LIGHT_DEFAULT = { az: Math.atan2(LIGHT_POS[1], LIGHT_POS[0]) * 180 / Math.PI, el: Math.atan2(LIGHT_POS[2], Math.hypot(LIGHT_POS[0], LIGHT_POS[1])) * 180 / Math.PI };
   const LIGHT_LOW = { az: 180, el: 12 }; // raking light from the left: shows the relief's detail
   const LIGHT_MIN_EL = 2;
-  const lightDisc = $('light-disc'), lightDot = $('light-dot');
-  let light = (() => {
-    const [az, el] = String(localStorage.getItem(LIGHT_KEY) || '').split(',').map(Number);
-    return Number.isFinite(az) && Number.isFinite(el) ? { az, el } : { ...LIGHT_DEFAULT };
-  })();
-  /** Show the light on the disc (centre = overhead, edge = on the horizon) and aim the 3D view's light. */
-  function syncLight() {
-    const r = ((90 - light.el) / 90) * 32, a = (light.az * Math.PI) / 180;
-    lightDot.style.transform = `translate(${(r * Math.cos(a)).toFixed(1)}px, ${(-r * Math.sin(a)).toFixed(1)}px)`;
-    lightDisc.setAttribute('aria-valuetext', `from ${Math.round(light.az)}°, ${Math.round(light.el)}° high`);
-    lightDisc.dataset.az = light.az.toFixed(1); lightDisc.dataset.el = light.el.toFixed(1); // read by the ESP board (esp-panel.js)
-    if (!threeState) return;
-    const az = (light.az * Math.PI) / 180, el = (light.el * Math.PI) / 180;
-    threeState.light.position.set(LIGHT_DIST * Math.cos(el) * Math.cos(az), LIGHT_DIST * Math.cos(el) * Math.sin(az), LIGHT_DIST * Math.sin(el));
-  }
-  function setLight(next) {
-    light = { az: next.az, el: Math.max(LIGHT_MIN_EL, Math.min(90, next.el)) };
-    localStorage.setItem(LIGHT_KEY, `${light.az.toFixed(2)},${light.el.toFixed(2)}`);
-    syncLight();
-  }
-  const lightFromPointer = (ev) => {
-    const b = lightDisc.getBoundingClientRect();
-    const dx = ev.clientX - (b.left + b.width / 2), dy = (b.top + b.height / 2) - ev.clientY;
-    setLight({ az: (Math.atan2(dy, dx) * 180) / Math.PI, el: 90 * (1 - Math.min(1, Math.hypot(dx, dy) / (b.width / 2))) });
+  const MODES = {
+    normal: { label: 'Normal', icon: 'light-normal' },
+    low: { label: 'Low light', icon: 'light-low' },
+    follow: { label: 'Follows you', icon: 'light-follow' },
+    custom: { label: 'Aimed', icon: 'light-custom' },
   };
-  let lightDrag = false;
-  lightDisc.addEventListener('pointerdown', (ev) => {
-    lightDrag = true;
-    lightDisc.setPointerCapture(ev.pointerId);
-    lightFromPointer(ev);
-  });
-  lightDisc.addEventListener('pointermove', (ev) => { if (lightDrag) lightFromPointer(ev); });
-  for (const t of ['pointerup', 'pointercancel']) lightDisc.addEventListener(t, () => { lightDrag = false; });
-  $('btn-light-low').addEventListener('click', () => setLight(LIGHT_LOW));
-  // The ESP board's light dial and height slider (esp-panel.js): { az, el } in degrees, either one alone.
-  lightDisc.addEventListener('hm-set-light', (ev) => setLight({ az: ev.detail.az ?? light.az, el: ev.detail.el ?? light.el }));
-  $('btn-light-reset').addEventListener('click', () => {
-    localStorage.removeItem(LIGHT_KEY);
-    light = { ...LIGHT_DEFAULT };
+  const CYCLE = ['normal', 'low', 'follow'];
+  const lightCtl = $('light-ctl'), lightBtn = $('btn-light'), lightTag = $('light-tag');
+  // a direction stored by the old disc (hm-light, no mode yet) loads as the aimed light
+  let custom = (() => {
+    const [az, el] = String(localStorage.getItem(LIGHT_KEY) || '').split(',').map(Number);
+    return Number.isFinite(az) && Number.isFinite(el) ? { az, el } : null;
+  })();
+  let mode = localStorage.getItem(MODE_KEY);
+  if (!MODES[mode]) mode = custom ? 'custom' : 'normal';
+  if (mode === 'custom' && !custom) mode = 'normal';
+  const dirOf = (m) => (m === 'low' ? LIGHT_LOW : m === 'custom' ? custom : LIGHT_DEFAULT);
+  const degText = ({ az, el }) => `from ${Math.round((az + 360) % 360)}°, ${Math.round(el)}° high`;
+
+  let tagTimer = 0;
+  /** Say which light is on, next to the button, for a moment (or until `stay` is undone). */
+  function showTag(text, stay = false) {
+    lightTag.textContent = text;
+    lightTag.hidden = false;
+    clearTimeout(tagTimer);
+    if (!stay) tagTimer = setTimeout(() => { lightTag.hidden = true; }, 1400);
+  }
+  /** The button shows the light that is on; the 3D view's light follows (each frame instead, while it follows the camera). */
+  function syncLight() {
+    const m = MODES[mode];
+    lightBtn.innerHTML = icon(m.icon, 20);
+    const name = mode === 'custom' ? `Aimed, ${degText(custom)}` : m.label;
+    lightBtn.setAttribute('aria-label', `3D light: ${name}. Tap for the next light; press and drag over the view to aim it.`);
+    lightBtn.title = `3D light: ${name}. Tap: next light. Press and drag over the view: aim it.`;
+    lightCtl.dataset.mode = mode; lightCtl.dataset.label = m.label;
+    if (mode !== 'follow') { const d = dirOf(mode); lightCtl.dataset.az = d.az.toFixed(1); lightCtl.dataset.el = d.el.toFixed(1); } // read by the ESP board
+    if (threeState && mode !== 'follow') {
+      const d = dirOf(mode), az = (d.az * Math.PI) / 180, el = (d.el * Math.PI) / 180;
+      threeState.light.position.set(LIGHT_DIST * Math.cos(el) * Math.cos(az), LIGHT_DIST * Math.cos(el) * Math.sin(az), LIGHT_DIST * Math.sin(el));
+    }
+  }
+  function setMode(next, announce = true) {
+    mode = next;
+    localStorage.setItem(MODE_KEY, mode);
     syncLight();
+    if (announce) showTag(MODES[mode].label);
+  }
+  function setCustom(next) {
+    custom = { az: next.az, el: Math.max(LIGHT_MIN_EL, Math.min(90, next.el)) };
+    localStorage.setItem(LIGHT_KEY, `${custom.az.toFixed(2)},${custom.el.toFixed(2)}`);
+    setMode('custom', false);
+  }
+  /** Follows you: the light sits by the camera, a little to its right and above, aimed at the relief. */
+  function followCamera() {
+    const { camera, controls, light: dl } = threeState;
+    const v = camera.position.clone().sub(controls.target), len = v.length();
+    const right = new threeState.THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+    const up = new threeState.THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    dl.position.copy(controls.target).add(v).addScaledVector(right, 0.5 * len).addScaledVector(up, 0.35 * len);
+  }
+
+  // A tap (a click, so Enter and Space too) goes to the next light; a press that moves aims it over the whole view, the
+  // pointer captured by the button so the view doesn't turn meanwhile.
+  let press = null, aimed = false;
+  lightBtn.addEventListener('pointerdown', (ev) => {
+    press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, aiming: false };
+    lightBtn.setPointerCapture(ev.pointerId);
   });
+  lightBtn.addEventListener('pointermove', (ev) => {
+    if (!press || ev.pointerId !== press.id) return;
+    if (!press.aiming && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 8) return;
+    press.aiming = true;
+    const b = view3dEl.getBoundingClientRect(), R = Math.max(40, Math.min(b.width, b.height) / 2);
+    const dx = ev.clientX - (b.left + b.width / 2), dy = (b.top + b.height / 2) - ev.clientY;
+    setCustom({ az: (Math.atan2(dy, dx) * 180) / Math.PI, el: 90 * (1 - Math.min(1, Math.hypot(dx, dy) / R)) });
+    showTag(degText(custom), true);
+  });
+  const endPress = (ev) => {
+    if (!press || ev.pointerId !== press.id) return;
+    // a click may follow the release of an aim (or not, if the pointer ended elsewhere): swallow only that one
+    if (press.aiming) { aimed = true; setTimeout(() => { aimed = false; }, 0); showTag(`Aimed, ${degText(custom)}`); }
+    press = null;
+  };
+  lightBtn.addEventListener('pointerup', endPress);
+  lightBtn.addEventListener('pointercancel', endPress);
+  lightBtn.addEventListener('click', () => {
+    if (aimed) { aimed = false; return; } // the end of an aim, not a tap
+    setMode(CYCLE[CYCLE.indexOf(mode) + 1] ?? 'normal'); // from Follows you or an aimed light: back to Normal
+  });
+  // The ESP board's light dial and height slider (esp-panel.js): { az, el } in degrees, either one alone; an aimed light.
+  lightCtl.addEventListener('hm-set-light', (ev) => {
+    const d = mode === 'follow' ? LIGHT_DEFAULT : dirOf(mode);
+    setCustom({ az: ev.detail.az ?? d.az, el: ev.detail.el ?? d.el });
+  });
+  iconsReady.then(syncLight);
   syncLight();
 
   const RELIEF_COLOR = 0xd8c3a5;
@@ -105,6 +167,7 @@ export function createView3d({ el: view3dEl, isShown, tint }) {
           camera.updateProjectionMatrix();
         }
         controls.update();
+        if (mode === 'follow') followCamera();
         renderer.render(scene, camera);
       }
       requestAnimationFrame(tick);

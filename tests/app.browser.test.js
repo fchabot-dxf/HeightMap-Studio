@@ -622,32 +622,56 @@ async function main() {
     eq(await ev(`__t.shown('edit-group')`), false, 'a late result of the cancelled job is ignored');
   });
 
-  // HM-E item 2: the 3D view's light is a disc you drag, plus Low light and Reset; kept per device, not in the project.
-  await test('E2 3D light: drag, Low light, Reset, kept on this device after a reload', async () => {
+  // HM-E item 2, then Fred 2026-12-24: the 3D view's light is one button. A tap = the next light (Normal, Low light, Follows
+  // you); press and drag over the view = aim it. Kept per device, not in the project; an old disc direction loads as aimed.
+  await test('E2 3D light: one button, a tap for the next light, press and drag to aim, kept on this device', async () => {
     await loadPhoto(120, 80, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '3d').click()`);
-    await waitFor(`__t.shown('light-disc')`, 'light control in the 3D view');
-    const dot = () => ev(`document.getElementById('light-dot').style.transform`);
-    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'default light (the old fixed light, from the front right, 60 deg high)');
-    const [cx, cy] = await ev(`(() => { const r = document.getElementById('light-disc').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
-    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
-    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', buttons: 1, clickCount: 1 });
-    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + 40, y: cy + 3, button: 'left', buttons: 1 }); // outside the disc: captured, on its edge
-    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy - 16, button: 'left', buttons: 1 });
-    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy - 16, button: 'left', buttons: 0, clickCount: 1 });
-    eq(await ev(`localStorage.getItem('hm-light')`), '90.00,45.00', 'dragged half way up the disc: from the top, 45 deg high');
-    await ev(`__t.click('btn-light-low')`);
-    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], ['180.00,12.00', 'translate(-27.7px, 0px)'], 'Low light: raking from the left');
+    await waitFor(`__t.shown('btn-light') && !!document.querySelector('#btn-light svg')`, 'the light button in the 3D view, its icon drawn');
+    const st = () => ev(`(() => { const c = document.getElementById('light-ctl'), t = document.getElementById('light-tag');
+      return { mode: c.dataset.mode, az: c.dataset.az, el: c.dataset.el, tag: t.hidden ? '' : t.textContent, stored: [localStorage.getItem('hm-light-mode'), localStorage.getItem('hm-light')] }; })()`);
+    eq(await st(), { mode: 'normal', az: '-51.3', el: '59.8', tag: '', stored: [null, null] }, 'Normal: the old fixed light, from the front right; nothing stored');
+    eq(await ev(`(() => { const b = document.getElementById('btn-light').getBoundingClientRect(); return [b.width >= 40, b.height >= 40, /Normal/.test(document.getElementById('btn-light').getAttribute('aria-label'))]; })()`),
+      [true, true, true], 'at least 40 px to touch; its label names the light');
+    await ev(`document.getElementById('btn-light').click()`);
+    eq(await st(), { mode: 'low', az: '180.0', el: '12.0', tag: 'Low light', stored: ['low', null] }, 'a tap: Low light, raking from the left, its name shown');
+    await ev(`document.getElementById('btn-light').click()`);
+    eq([(await st()).mode, (await st()).tag], ['follow', 'Follows you'], 'next tap: the light follows the camera');
+    await ev(`document.getElementById('btn-light').click()`);
+    eq((await st()).mode, 'normal', 'and back to Normal');
+    // aim: press the button, drag to half way up from the view's centre -> from the top (90 deg), 45 deg high
+    const [bx, by] = await ev(`(() => { const r = document.getElementById('btn-light').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    const [cx, cy, R] = await ev(`(() => { const r = document.getElementById('view-3d').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, Math.min(r.width, r.height) / 2]; })()`);
+    await ev(`window.__turned = 0; document.addEventListener('pointermove', (e) => { if (!document.getElementById('btn-light').contains(e.target)) window.__turned++; }, true)`); // OrbitControls listens on the canvas
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: bx, y: by });
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: bx, y: by, button: 'left', buttons: 1, clickCount: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + 30, y: cy + 10, button: 'left', buttons: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy - R / 2, button: 'left', buttons: 1 });
+    eq((await st()).tag, 'from 90°, 45° high', 'while aiming, the direction shows');
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy - R / 2, button: 'left', buttons: 0, clickCount: 1 });
+    await frame();
+    eq(await st(), { mode: 'custom', az: '90.0', el: '45.0', tag: 'Aimed, from 90°, 45° high', stored: ['custom', '90.00,45.00'] }, 'dragged over the view: an aimed light (the release is not a tap)');
+    eq(await ev(`window.__turned`), 0, 'every move went to the button, none to the 3D view (it holds the pointer): the view did not turn while aiming');
+    // the keyboard: Enter on the button is a tap; from an aimed light it goes back to Normal
+    await ev(`document.getElementById('btn-light').focus()`);
+    await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await S('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    eq((await st()).mode, 'normal', 'Enter on the button: the next light (Normal after an aimed one)');
+    await ev(`document.getElementById('btn-light').click()`);
     await sleep(1300); // the autosave (1 s after the height map arrived)
     await S('Page.navigate', { url: `${base}/index.html` }); // same storage
-    await waitFor(`document.readyState === 'complete' && !!document.getElementById('light-dot')`, 'reload');
-    eq(await dot(), 'translate(-27.7px, 0px)', 'kept after a reload');
+    await waitFor(`document.readyState === 'complete' && document.getElementById('light-ctl')?.dataset.mode`, 'reload');
+    eq((await st()).mode, 'low', 'kept after a reload');
     const rec = await ev(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const st = r.result.transaction('projects').objectStore('projects').get('__autosave__'); st.onsuccess = () => res(st.result ? JSON.stringify(st.result.settings) : null); }; })`);
     if (!rec || /light/i.test(rec)) throw new Error(`the autosaved project must exist and not carry the light: ${rec}`);
-    await ev(`__t.click('btn-light-reset')`);
-    eq([await ev(`localStorage.getItem('hm-light')`), await dot()], [null, 'translate(6.7px, 8.4px)'], 'Reset: the default light, nothing stored');
+    // a direction stored by the old disc (no mode yet) loads as the aimed light
+    await ev(`localStorage.removeItem('hm-light-mode'); localStorage.setItem('hm-light', '45.00,30.00')`);
+    await S('Page.navigate', { url: `${base}/index.html` });
+    await waitFor(`document.readyState === 'complete' && document.getElementById('light-ctl')?.dataset.mode`, 'reload');
+    eq([(await st()).mode, (await st()).az, (await st()).el], ['custom', '45.0', '30.0'], 'an old disc direction is the aimed light');
+    await ev(`localStorage.removeItem('hm-light-mode'); localStorage.removeItem('hm-light')`);
   });
 
   // HM-E item 3: Simplify mesh is an Export option, off by default; on, the STL is smaller (same mesh code as the tests).
@@ -1463,7 +1487,7 @@ async function main() {
     await frame();
     eq([(await geo()).aside, await ev(`document.getElementById('split-handle').getAttribute('aria-expanded')`)], [0, 'false'], 'folded is kept on this device after a reload');
     await ev(`document.getElementById('split-handle').focus()`);
-    await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }); await S('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await S('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await frame();
     eq((await geo()).aside > 0, true, 'Enter on the bar unfolds them');
     try {
@@ -1644,10 +1668,13 @@ async function main() {
     await ev(`__board.event('view.mode', 'value', { value: '3d', final: true })`);
     await waitFor(`__t.shown('view-3d') && __board.ids('view').includes('light.az')`, '3D view, its light on the board');
     await ev(`__board.event('light.az', 'value', { value: 90, final: false })`);
-    await waitFor(`document.getElementById('light-disc').dataset.az === '90.0'`, 'the board turns the light');
+    await waitFor(`document.getElementById('light-ctl').dataset.az === '90.0' && document.getElementById('light-ctl').dataset.mode === 'custom'`, 'the board turns the light (an aimed light)');
     await ev(`__board.event('light.el', 'value', { value: 30, final: true })`);
-    await waitFor(`document.getElementById('light-disc').dataset.el === '30.0' && document.getElementById('light-disc').dataset.az === '90.0'`, 'the board raises the light, its direction kept');
-    await ev(`__t.click('btn-light-low')`);
+    await waitFor(`document.getElementById('light-ctl').dataset.el === '30.0' && document.getElementById('light-ctl').dataset.az === '90.0'`, 'the board raises the light, its direction kept');
+    eq(await ev(`__board.values()['btn-light']?.label`), 'Light: Aimed (next)', 'the board\'s light button names the light');
+    await ev(`__board.event('btn-light', 'tap')`);
+    await waitFor(`document.getElementById('light-ctl').dataset.mode === 'normal'`, 'the board\'s button: the next light (Normal)');
+    await ev(`document.getElementById('btn-light').click()`);
     await waitFor(`__board.value('light.az') === 180 && __board.value('light.el') === 12`, 'Low light on the screen shows on the board');
     await ev(`__board.event('view.step', 'value', { value: 'crop', final: true })`);
     await waitFor(`__t.shown('crop-group') && __board.value('view.step') === 'crop'`, 'back to the Photo step from the board');
@@ -1665,7 +1692,7 @@ async function main() {
     await waitFor(`__t.shown('view-3d')`, '3D from the drawer');
     await waitFor(`__board.layout().drawers?.[0]?.items.some((it) => it.title === '3D light')`, 'the light joins the drawer');
     await ev(`__board.event('light.az', 'value', { value: 90, final: true })`);
-    await waitFor(`document.getElementById('light-disc').dataset.az === '90.0'`, 'the drawer turns the light');
+    await waitFor(`document.getElementById('light-ctl').dataset.az === '90.0'`, 'the drawer turns the light');
     await ev(`__esp.link.setPlacement('tune', 'screen')`);
     await waitFor(`!(__board.layout().drawers ?? []).length && __board.layout().pages.map((p) => p.id).join() === 'view'`, 'View alone again: a page, no drawer');
     await ev(`__esp.link.setPlacement('view', 'screen'); __esp.link.setPlacement('size', 'device')`);

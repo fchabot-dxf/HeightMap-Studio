@@ -28,6 +28,10 @@ export const ICONS = {
   delete: { lucide: 'trash-2' },
   'no-thumb': { lucide: 'image' },
   'view-drawer': { lucide: 'eye' }, // the ESP board's View drawer tab (Fred: eye or sun)
+  'light-normal': { lucide: 'sun' }, // the 3D light button, one icon per light (view3d.js)
+  'light-low': { lucide: 'sunset' },
+  'light-follow': { lucide: 'flashlight' },
+  'light-custom': { lucide: 'lamp-desk' },
 };
 export const iconFile = (role) => { const e = ICONS[role]; return e && (e.custom ? `icons/custom/${e.custom}.svg` : `icons/lucide/${e.lucide}.svg`); };
 

@@ -52,9 +52,11 @@ const unitIn = () => $('in-unit').value === 'in';
 const NAMED = {
   stage,
   grid: () => text($('val-res').textContent.split('·')[1] ?? ''),
-  // the 3D light: direction 0..360 (the app keeps -180..180) and height above the horizon, from the light disc
-  'light.az': () => Math.round(((Number($('light-disc').dataset.az) || 0) + 360) % 360),
-  'light.el': () => Math.round(Number($('light-disc').dataset.el) || 0),
+  // the 3D light: direction 0..360 (the app keeps -180..180) and height above the horizon, from the light button's box
+  // (view3d.js keeps them there), and the light's name (Normal, Low light, Follows you, Aimed)
+  'light.az': () => Math.round(((Number($('light-ctl').dataset.az) || 0) + 360) % 360),
+  'light.el': () => Math.round(Number($('light-ctl').dataset.el) || 0),
+  'light.label': () => $('light-ctl').dataset.label || '',
   // the board shows the 3D relief instead of its controls (the '3d' page placed there, at the Heightmap step)
   'board.3d': () => onBoard(PAGE_3D) && stage() === 'preview',
   // the Canvas follows the screen's 2D / 3D switch (Fred, 2026-12-23): the flat map as a picture in 2D, the relief to turn
@@ -72,8 +74,8 @@ const stageIs = (c) => !c || ('eq' in c ? get(c.bind) === c.eq : c.in.includes(g
 const controlsOnBoard = (but) => PROFILE.panels.some((p) => p.step && p.id !== but && onBoard(p.id) && stageIs(p.step));
 export const NAMED_KEYS = Object.keys(NAMED); // state keys that name no page element (tests)
 const NAMED_SET = {
-  'light.az': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
-  'light.el': (v) => $('light-disc').dispatchEvent(new CustomEvent('hm-set-light', { detail: { el: Number(v) } })),
+  'light.az': (v) => $('light-ctl').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
+  'light.el': (v) => $('light-ctl').dispatchEvent(new CustomEvent('hm-set-light', { detail: { el: Number(v) } })),
 };
 // A button group (the view switch, the step tabs): its buttons carry the choice in data-mode / data-tab, the pressed one is
 // the current choice; choosing = clicking that button, as on the screen.
@@ -167,10 +169,10 @@ const VIEW_ITEMS = [
   { type: 'select', id: 'view.step', label: 'Step', bind: 'group:stage-tabs', options: groupOptions('stage-tabs') },
   { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }),
     when: { bind: 'stage', eq: 'preview' } },
-  { type: 'section', title: '3D light', when: 'show:light-disc', items: [
+  { type: 'section', title: '3D light', when: 'show:btn-light', items: [
     { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: '°', wrap: true },
     { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: '°' },
-    { type: 'row', items: [button('btn-light-low', 'Low light'), button('btn-light-reset', 'Reset')] },
+    button('btn-light', 'Light', { label: () => `Light: ${get('light.label')} (next)` }),
   ] },
 ];
 
@@ -436,7 +438,7 @@ export function mountEspPanel({ reliefMap = null } = {}) {
       // its own markup changing, and every user event, say when to look again; update() sends only what changed
       const mo = new MutationObserver(kick);
       mo.observe(document.querySelector('.app'), { subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'min', 'max', 'step', 'data-az', 'data-el'] });
+        attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'min', 'max', 'step', 'data-az', 'data-el', 'data-label'] });
       for (const t of ['input', 'change', 'click']) document.addEventListener(t, kick, true);
       return () => { mo.disconnect(); for (const t of ['input', 'change', 'click']) document.removeEventListener(t, kick, true); };
     },
