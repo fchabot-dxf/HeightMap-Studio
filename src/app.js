@@ -1676,12 +1676,13 @@ for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, co
   el.addEventListener('change', scheduleAutosave);
 }
 
-// Projects window (src/projects-window.js): saved projects as cards; open, rename, delete, save under a name.
 // the bar between the preview and the settings when they are stacked (phone): drag it, tap to fold
 mountPhoneSplit({ main: document.querySelector('main'), handle: $('split-handle') });
+// Projects window (src/projects-window.js): folders and saved projects as cards; open, rename, move, delete, save under a
+// name, project files (.hmproj, src/project-file.js).
 mountProjectsWindow({
   restore: restoreProject, serialize: serializeProject, setStatus, errText,
-  getName: () => fileName, setName: (name) => { fileName = name; }, hasWork: () => !!(photoRgba || raw),
+  getName: () => fileName, setName: (name) => { fileName = name; }, hasWork: () => !!(photoRgba || raw), downloadBlob,
 });
 
 getProject('__autosave__').then((rec) => {

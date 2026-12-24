@@ -142,6 +142,7 @@
     .proj-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
     .proj-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
     .icon-btn { width: 36px; min-height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .icon-btn[hidden] { display: none; }
     .proj-save { display: flex; gap: 8px; flex-shrink: 0; margin: 0; }
     .proj-save input, .proj-rename-in { flex: 1; min-width: 0; height: 38px; border-radius: 8px; border: 1px solid var(--border); background: var(--field); color: var(--text); padding: 0 10px; font: inherit; }
     .proj-save input:focus, .proj-rename-in:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -160,8 +161,27 @@
     .proj-chip.hm { background: rgba(59,130,246,0.18); color: #93c5fd; }
     button.proj-icon { width: 32px; height: 32px; min-height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: transparent; border-color: transparent; color: var(--muted); }
     button.proj-icon:hover { color: var(--text); background: rgba(255,255,255,0.06); }
-    button.proj-del { position: absolute; top: 6px; right: 6px; background: rgba(14,17,24,0.78); border-color: var(--border); color: var(--text); }
-    button.proj-del:hover { background: #7f1d1d; }
+    button.proj-del:hover { background: #7f1d1d; color: var(--text); }
+    /* a card's own buttons, in a row under its name: Move to a folder, To file, Delete (a folder: Delete) */
+    .proj-actions { display: flex; gap: 2px; padding: 0 6px 6px; margin-top: auto; }
+    /* folders: first in the list, a folder picture instead of a photo; the trail above the cards goes back up */
+    .proj-folder .proj-open { color: #fbbf24; }
+    .proj-count { white-space: nowrap; }
+    .proj-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .proj-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+    .proj-trail { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; font-size: 13px; }
+    .proj-trail b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proj-crumb { padding: 4px 2px; min-height: 0; border: 0; background: none; color: #93c5fd; font: inherit; }
+    .proj-crumb:hover { text-decoration: underline; }
+    .proj-sep { color: var(--muted); }
+    .proj-nav-btns { display: flex; gap: 8px; margin-left: auto; }
+    /* the "Move to" list: over the window, under the card's folder button */
+    .proj-menu { position: fixed; z-index: 60; min-width: 200px; max-width: min(320px, calc(100vw - 16px)); max-height: min(360px, calc(100vh - 16px)); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+    .proj-menu-title { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); }
+    .proj-menu-item { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 7px; background: none; color: var(--text); text-align: left; font: inherit; font-size: 13px; }
+    .proj-menu-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proj-menu-item:hover, .proj-menu-item:focus-visible { background: var(--accent); outline: none; }
+    .proj-menu-item.here { color: var(--muted); background: rgba(255,255,255,0.05); }
     .proj-confirm { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px; background: rgba(14,17,24,0.93); text-align: center; font-size: 13px; cursor: default; }
     .proj-confirm div { display: flex; gap: 8px; }
     .proj-confirm button { min-height: 36px; padding: 6px 12px; }
@@ -570,7 +590,17 @@
       <form class="proj-save" id="proj-save-form">
         <input type="text" id="in-proj-name" placeholder="Project name" aria-label="Project name" autocomplete="off" enterkeyhint="done">
         <button type="submit" class="primary" id="btn-proj-save">Save</button>
+        <button type="button" class="proj-btn" id="btn-proj-tofile" title="Save your current work as a file"><svg data-icon="to-file" width="16" height="16"></svg><span>To file</span></button>
       </form>
+      <div class="proj-nav">
+        <button type="button" class="icon-btn" id="btn-proj-up" title="Back" aria-label="Back" hidden><svg data-icon="back" width="18" height="18"></svg></button>
+        <nav class="proj-trail" id="proj-trail" aria-label="Folder"></nav>
+        <div class="proj-nav-btns">
+          <button type="button" class="proj-btn" id="btn-proj-newfolder"><svg data-icon="new-folder" width="16" height="16"></svg><span>New folder</span></button>
+          <button type="button" class="proj-btn" id="btn-proj-openfile" title="Open a project file (.hmproj)"><svg data-icon="open-file" width="16" height="16"></svg><span>Open file</span></button>
+        </div>
+      </div>
+      <input type="file" id="proj-file-in" accept=".hmproj" hidden>
       <div class="proj-list" id="proj-list"></div>
     </div>
   </div>

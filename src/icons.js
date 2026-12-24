@@ -27,6 +27,13 @@ export const ICONS = {
   rename: { lucide: 'pencil' },
   delete: { lucide: 'trash-2' },
   'no-thumb': { lucide: 'image' },
+  // the Projects window's folders and project files (Fred, 2026-12-24)
+  folder: { lucide: 'folder' },
+  'new-folder': { lucide: 'folder-plus' },
+  'move-to-folder': { lucide: 'folder-input' },
+  'to-file': { lucide: 'file-down' },
+  'open-file': { lucide: 'file-up' },
+  back: { lucide: 'chevron-left' },
   'view-drawer': { lucide: 'eye' }, // the ESP board's View drawer tab (Fred: eye or sun)
   'light-normal': { lucide: 'sun' }, // the 3D light button, one icon per light (view3d.js)
   'light-low': { lucide: 'sunset' },

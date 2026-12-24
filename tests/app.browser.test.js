@@ -1535,6 +1535,75 @@ async function main() {
     }
   });
 
+  await test('P4 project folders: New folder names itself, Move to, open a folder, Save into it, the trail, a full folder is not deleted; To file -> Open file', async () => {
+    // src/projects-window.js + projects.js (Fred, 2026-12-24: "save project to file but a way to make folders").
+    const folderCards = () => ev(`[...document.querySelectorAll('#proj-list .proj-folder')].map((c) => [c.querySelector('.proj-name').textContent, c.querySelector('.proj-count').textContent])`);
+    const projNames = () => ev(`[...document.querySelectorAll('#proj-list .proj-card:not(.proj-folder) .proj-name')].map((n) => n.textContent)`);
+    const trail = () => ev(`[document.getElementById('proj-trail').textContent, document.getElementById('btn-proj-up').getClientRects().length > 0]`); // drawn, not only un-hidden
+    await ev(`(() => { window.__blobs = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () { window.__dl = { name: this.download, blob: window.__blobs.at(-1) }; }; })()`);
+    await loadPhoto(400, 300, '#ff0000', 'oak.png');
+    await saveAs('oak');
+    eq(await trail(), ['Projects', false], 'the top level: no Back button');
+    // New folder: a card first in the list, its name field open on "New folder".
+    await ev(`__t.click('btn-proj-newfolder')`);
+    await waitFor(`document.activeElement && document.activeElement.className === 'proj-rename-in'`, 'the new folder\'s name field');
+    eq(await ev(`document.activeElement.value`), 'New folder', 'it starts as "New folder"');
+    await ev(`document.activeElement.value = 'Wood signs'`);
+    await key('Enter', 'Enter', '\r');
+    await waitFor(`document.querySelector('#proj-list .proj-folder .proj-name')?.textContent === 'Wood signs'`, 'named folder');
+    eq([await folderCards(), await projNames()], [[['Wood signs', 'Empty']], ['oak']], 'folders first, then the projects');
+    // Move to: the list of places, the current one greyed; Esc closes the list only.
+    await ev(`document.querySelector('#proj-list .proj-move').click()`);
+    eq(await ev(`[...document.querySelectorAll('.proj-menu .proj-menu-item')].map((b) => [b.querySelector('span').textContent, b.disabled])`), [['Projects (top)', true], ['Wood signs', false], ['New folder…', false]], 'Move to list');
+    await key('Escape', 'Escape');
+    eq([await ev(`!!document.querySelector('.proj-menu')`), await ev(`__t.shown('proj-modal')`)], [false, true], 'Esc closes the list, not the window');
+    await ev(`document.querySelector('#proj-list .proj-move').click()`);
+    await ev(`[...document.querySelectorAll('.proj-menu .proj-menu-item')].find((b) => b.querySelector('span').textContent === 'Wood signs').click()`);
+    await waitFor(`document.querySelectorAll('#proj-list .proj-card:not(.proj-folder)').length === 0`, 'oak moved away');
+    eq([await folderCards(), await ev(`document.querySelector('#proj-list .proj-empty')`)], [[['Wood signs', '1 project']], null], 'the folder counts it');
+    // Open the folder: the trail, Back, oak inside; Save saves here.
+    await tapAt('#proj-list .proj-folder .proj-name');
+    await waitFor(`document.getElementById('proj-trail').textContent.includes('Wood signs')`, 'inside the folder');
+    eq([await trail(), await projNames()], [['Projects›Wood signs', true], ['oak']], 'trail and contents');
+    await saveAs('maple');
+    eq(await projNames(), ['maple', 'oak'], 'saved into the folder shown');
+    await ev(`__t.click('btn-proj-newfolder')`);
+    await waitFor(`document.activeElement && document.activeElement.className === 'proj-rename-in'`, 'nested folder name field');
+    await key('Enter', 'Enter', '\r');
+    await waitFor(`!!document.querySelector('#proj-list .proj-folder .proj-name')`, 'nested folder');
+    eq(await folderCards(), [['New folder', 'Empty']], 'a folder inside the folder');
+    await tapAt('#proj-trail .proj-crumb'); // "Projects", back to the top
+    await waitFor(`document.getElementById('proj-trail').textContent === 'Projects'`, 'back at the top');
+    eq([await folderCards(), await projNames()], [[['Wood signs', '1 folder · 2 projects']], []], 'the top level after going back');
+    // A folder with something in it is not deleted.
+    await ev(`document.querySelector('#proj-list .proj-folder .proj-del').click()`);
+    eq(await ev(`document.querySelector('#proj-list .proj-confirm').textContent`), 'Move or delete what is inside first.OK', 'full folder: says why');
+    await tapAt('#proj-list .proj-confirm button');
+    // To file: one .hmproj file of the current work; Open file brings it back into the folder shown and opens it.
+    await ev(`(() => { document.getElementById('in-proj-name').value = 'red sign'; __t.click('btn-proj-tofile'); })()`);
+    await waitFor(`!!window.__dl && window.__dl.name === 'red sign.hmproj'`, 'project file download');
+    const head = await ev(`window.__dl.blob.arrayBuffer().then((b) => new TextDecoder().decode(new Uint8Array(b, 0, 8)))`);
+    eq(head, 'HMPROJ1\n', 'the file starts with its signature');
+    await ev(`__t.click('btn-proj-close')`);
+    await loadPhoto(400, 300, '#0000ff', 'blue.png');
+    await openProjects();
+    await tapAt('#proj-list .proj-folder .proj-name');
+    await waitFor(`document.getElementById('proj-trail').textContent.includes('Wood signs')`, 'inside the folder again');
+    await ev(`(() => { const dt = new DataTransfer(); dt.items.add(new File([window.__dl.blob], 'red sign.hmproj'));
+      const i = document.getElementById('proj-file-in'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`!__t.shown('proj-modal') && document.getElementById('src-name').textContent === 'red sign'`, 'the file opened');
+    await frame();
+    eq(await ev(`(() => { const c = document.getElementById('view-2d'); return __t.px(c.width >> 1, c.height >> 1); })()`), [255, 0, 0], 'the red photo from the file');
+    await openProjects();
+    eq(await projNames(), ['red sign', 'maple', 'oak'], 'kept in the folder it was opened in');
+    // Another kind of file is refused in words.
+    await ev(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['not a project'], 'notes.hmproj'));
+      const i = document.getElementById('proj-file-in'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`document.getElementById('status-line').textContent.includes('Not a HeightMap Studio project file')`, 'refused');
+    eq(await projNames(), ['red sign', 'maple', 'oak'], 'nothing added');
+  });
+
   await test('PH1 phone: a draggable bar between the preview and the settings; tap folds them; kept on this device', async () => {
     // src/phone-split.js (Fred 2026-12-23: the preview gets the phone's screen, "can we make it draggable"). The test
     // window (760 x 900) is the stacked layout.
