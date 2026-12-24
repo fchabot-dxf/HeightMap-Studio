@@ -418,7 +418,7 @@ function syncViewVisibility() {
 // 'off' is no brush: Crop/Off on the photo (the crop box moves), Select on the height map (a touch changes nothing).
 const BRUSH_WORDS = {
   crop: { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' },
-  preview: { off: 'Select', paint: 'Height', blur: 'Smooth', erase: 'Erase', restore: 'Restore' },
+  preview: { off: 'Select', paint: 'Height', blur: 'Blur', erase: 'Erase', restore: 'Restore' },
 };
 const brushDirEl = $('brush-dir'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap');
 /** The tool's icon, by role: a placeholder until the icons are loaded, then the icon itself. */

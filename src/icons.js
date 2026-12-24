@@ -37,7 +37,7 @@ export const ICONS = {
   'brush-off': { lucide: 'mouse-pointer-2' }, // the Heightmap step's Select (no brush; Fred, 2026-12-24)
   'brush-paint': { lucide: 'brush' }, // Photo Paint, Heightmap Height
   'brush-burn': { lucide: 'flame' },
-  'brush-blur': { lucide: 'droplet' }, // Photo Blur, Heightmap Smooth
+  'brush-blur': { lucide: 'droplet' }, // Blur on both steps
   'brush-erase': { lucide: 'eraser' },
   'brush-magic': { lucide: 'wand-sparkles' },
   'brush-restore': { lucide: 'history' },

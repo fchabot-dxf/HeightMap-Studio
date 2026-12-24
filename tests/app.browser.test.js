@@ -691,7 +691,7 @@ async function main() {
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '2d').click()`);
     await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`); await frame();
-    eq(await card(), { tools: ['Select', 'Height', 'Smooth', 'Erase', 'Restore'], icons: ['brush-off', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true, hard: true },
+    eq(await card(), { tools: ['Select', 'Height', 'Blur', 'Erase', 'Restore'], icons: ['brush-off', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true, hard: true },
       'Heightmap step: Burn became Height');
     eq(await ev(`document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode`), 'lower', '... with Lower (it was Burn)');
     await ev(`document.querySelector('#brush-profile [data-mode="cone"]').click()`);

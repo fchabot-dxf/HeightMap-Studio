@@ -248,7 +248,7 @@ export const PROFILE = {
       id: 'brush', title: 'Brush', element: '#brush-group', when: { bind: 'stage', in: ['crop', 'preview'] },
       header: (g) => g('txt:brush-title'),
       items: [
-        // 3 a row: Smooth / Flatten / Restore keep the large font (at 4 the grid drops to the small one)
+        // 3 a row: Select / Height / Blur / Erase / Restore keep the large font (at 4 the grid drops to the small one)
         { type: 'grid', cols: 3, items: BRUSHES.map((b) => ({
           type: 'button', id: `tool-${b}`,
           // 'Crop/Off' on the photo screen; on the board just Off (cropping is done on the screen; the long word would put the
