@@ -268,7 +268,7 @@ export const PROFILE = {
         { type: 'number', id: 'in-simplify-tol', label: 'Tolerance', bind: 'v:in-simplify-tol', unit: 'mm', inline: true,
           min: 0.001, max: 1, step: 0.01, big: 0.1, decimals: 3, when: 'show:simplify-tol-row' },
         button('btn-stl', 'Download STL'),
-        { type: 'row', items: [button('btn-step', 'STEP'), button('btn-png', 'Heightmap PNG')] },
+        { type: 'row', items: [button('btn-step', 'STEP'), button('btn-png', 'PNG')] },
         note('step-note'),
         { type: 'section', title: 'Bit preview', items: [
           choice('in-bit-shape', 'Bit', [{ id: 'flat', label: 'Flat' }, { id: 'ball', label: 'Ball' }, { id: 'v', label: 'V' }]),
