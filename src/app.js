@@ -10,6 +10,7 @@ import { createView3d } from './view3d.js';
 import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
 import { mountPhoneSplit } from './phone-split.js';
+import { composite } from './layers.js';
 
 const $ = (id) => document.getElementById(id);
 // Icons: the page's <svg data-icon> placeholders become their icons (src/icons.js, the one table of icons).
@@ -84,6 +85,12 @@ let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let depthStale = false; // the photo was rotated or flipped after its depth map was made
+// Layers (src/layers.js; JOB 2, step 1 of the layered canvas, Fred 2026-12-24). The relief is the layers joined,
+// bottom first: the Analysis layer is the depth map itself (raw, its cut-outs in mask), the others sit in extraLayers
+// at the depth map's size. Until the Layers panel exists extraLayers stays empty, and heights() is raw unchanged.
+const analysisLayer = { id: 'analysis', name: 'Analysis', visible: true, opacity: 1, blend: 'normal', dx: 0, dy: 0, effects: [] };
+let extraLayers = [];
+const layerCache = new Map(); // composite's per-layer effect results
 let hmCrop = null; // the Heightmap step's crop box (0..1 of the relief) while the Crop tool is chosen, else null
 let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Heightmap step's Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
 let brushMode = 'off', stroke = null, drag = null; // stroke: the brush stroke in progress (pointer down to up), else null
@@ -555,8 +562,14 @@ function drawCropBox(ctx, W, H, b) {
   }
 }
 
+/** The relief's heights before Tune: every layer joined (composite). The Analysis layer alone (as today) is raw itself. */
+function heights() {
+  if (!raw || !extraLayers.length) return raw;
+  return composite([{ ...analysisLayer, heights: raw }, ...extraLayers], srcW, srcH, { cache: layerCache });
+}
+
 function currentProcessed(maxSide = exportGridSide()) {
-  return processDepthGrid(raw, srcW, srcH, reliefOptions(maxSide));
+  return processDepthGrid(heights(), srcW, srcH, reliefOptions(maxSide));
 }
 
 // Bit preview (Export tab, display only): where a bit of this shape can't get down to, tinted in the 2D and 3D views.
@@ -600,7 +613,7 @@ function bitMiss() {
   bitFrameUsed = true;
   requestAnimationFrame(() => { bitFrameUsed = false; });
   const opts = reliefOptions(BIT_PREVIEW_SIDE);
-  const { W, H, data, mask: m } = processDepthGrid(raw, srcW, srcH, opts);
+  const { W, H, data, mask: m } = processDepthGrid(heights(), srcW, srcH, opts);
   const { wMm, hMm, zMm } = reliefSizeMm(srcW, srcH, opts);
   const h = data.map((v) => v * zMm);
   const material = new Uint8Array(W * H);
@@ -652,7 +665,7 @@ const view3d = createView3d({ el: view3dEl, isShown: () => (viewMode === '3d' ||
 async function render3dPreview() {
   if (!raw || stageMode !== 'preview' || (viewMode !== '3d' && viewMode !== 'split')) return;
   await view3d.ready();
-  view3d.show(heightmapToMesh(raw, srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)), bitMiss());
+  view3d.show(heightmapToMesh(heights(), srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)), bitMiss());
 }
 
 function syncUndoButtons() {
@@ -699,7 +712,7 @@ function renderAll() {
   baseEl.disabled = stlModeEl.value !== 'solid';
   syncExportOptions();
   syncUndoButtons();
-  $('rot-note').hidden = !(raw && (rot.x || rot.y) && processDepthGrid(raw, srcW, srcH, reliefOptions(360)).overhang);
+  $('rot-note').hidden = !(raw && (rot.x || rot.y) && processDepthGrid(heights(), srcW, srcH, reliefOptions(360)).overhang);
   if (stageMode === 'crop') renderCrop();
   if (stageMode === 'preview') {
     if (viewMode === '2d' || viewMode === 'split') render2dPreview();
@@ -1497,10 +1510,10 @@ $('btn-stl').addEventListener('click', () => {
       endMeshJob();
       setStatus(`The STL could not be built (${ev.message || 'the mesh worker stopped: out of memory, or it could not load'}).`);
     });
-    job.worker.postMessage({ raw, srcW, srcH, opts, label: fileName });
+    job.worker.postMessage({ raw: heights(), srcW, srcH, opts, label: fileName });
     return;
   }
-  const { tris } = heightmapToMesh(raw, srcW, srcH, opts);
+  const { tris } = heightmapToMesh(heights(), srcW, srcH, opts);
   if (!tris.length) {
     setStatus(NOTHING_TO_EXPORT);
     return;
@@ -1510,7 +1523,7 @@ $('btn-stl').addEventListener('click', () => {
 
 $('btn-step').addEventListener('click', () => {
   if (!raw) return;
-  const stepText = heightmapToStep(raw, srcW, srcH, { ...reliefOptions(64), label: fileName });
+  const stepText = heightmapToStep(heights(), srcW, srcH, { ...reliefOptions(64), label: fileName });
   downloadBlob(new Blob([stepText], { type: 'application/step' }), `${fileName}-relief.step`);
 });
 
@@ -1696,5 +1709,5 @@ getProject('__autosave__').then((rec) => {
 // The ESP board's 3D page: the relief as a height map, 360 points on the long side (16 bits: ~210 KB, ~20 s over Bluetooth,
 // a 128-point map shown first); the board makes its own zoom detail from it.
 const BOARD_MAP_SIDE = 360;
-const boardRelief = () => (raw && stageMode === 'preview' ? reliefHeightMap(raw, srcW, srcH, reliefOptions(BOARD_MAP_SIDE)) : null);
+const boardRelief = () => (raw && stageMode === 'preview' ? reliefHeightMap(heights(), srcW, srcH, reliefOptions(BOARD_MAP_SIDE)) : null);
 import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel({ reliefMap: boardRelief }); }).catch((err) => console.warn('ESP board: not loaded', err));
