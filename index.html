@@ -26,8 +26,9 @@
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px 'IBM Plex Sans', system-ui, -apple-system, sans-serif; }
     .app { display: flex; flex-direction: column; height: 100dvh; }
     header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-    header h1 { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
-    /* Header groups: title + badge | the steps Photo > Analyze > Heightmap with the view switch | file actions (quieter). */
+    /* The app name is the browser tab title; on the page it is kept for screen readers only (Fred, 2026-12-24). */
+    .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+    /* Header groups: badge | the steps Photo > Analyze > Heightmap with the view switch | file actions (quieter). */
     .hdr-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .hdr-flow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
     .steps { display: inline-flex; align-items: center; gap: 4px; }
@@ -199,7 +200,7 @@
       .hdr-files button { padding: 6px 9px; }
       header { column-gap: 10px; }
     }
-    /* Phone: two header rows, title + file actions, then the steps + view switch. */
+    /* Phone: two header rows, badge + file actions, then the steps + view switch. */
     @media (max-width: 780px) {
       .hdr-brand { flex: 1 1 0; }
       .hdr-flow { order: 3; flex-basis: 100%; gap: 8px; }
@@ -215,7 +216,7 @@
       .split-handle::before { content: ''; width: 44px; height: 5px; border-radius: 3px; background: var(--muted); opacity: 0.6; }
       .split-handle.dragging::before, .split-handle:focus-visible::before { background: var(--accent); opacity: 1; }
       header { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
-      header h1 { font-size: 14px; }
+
       header button { padding: 6px 10px; min-height: 34px; font-size: 13px; }
       .hdr-actions { flex-wrap: wrap; justify-content: flex-end; }
       .badge { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
@@ -227,7 +228,7 @@
   <div class="app">
     <header>
       <div class="hdr-brand">
-        <h1>HeightMap Studio</h1>
+        <h1 class="sr-only">HeightMap Studio</h1>
         <span class="badge" id="model-badge">Ready</span>
       </div>
       <div class="hdr-flow">
