@@ -1,0 +1,107 @@
+// tests/layers.test.js — Layer maths for the layered canvas (src/layers.js): blends, opacity, see-through 0, solo,
+// move, effects (blur keeps the volume, grow / shrink by a disc), one undo patch per stroke, and a timing.
+import assert from 'node:assert/strict';
+import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch } from '../src/layers.js';
+
+let checks = 0;
+const ok = (c, m) => { assert.ok(c, m); checks++; console.log(`ok - ${m}`); };
+const near = (a, b, t = 1e-6) => Math.abs(a - b) <= t;
+
+// One pixel, every blend: b = 0.5 under, h = 0.8 or 0.2, opacity 1 and 0.5.
+{
+  const want = { normal: [0.8, 0.2, 0.65], add: [1, 0.7, 0.9], subtract: [0, 0.3, 0.1], highest: [0.8, 0.5, 0.65], lowest: [0.5, 0.2, 0.5] };
+  for (const { id } of BLENDS) {
+    const got = [blendPixel(id, 0.5, 0.8, 1), blendPixel(id, 0.5, 0.2, 1), blendPixel(id, 0.5, 0.8, 0.5)];
+    ok(got.every((v, i) => near(v, want[id][i])), `${id}: ${got.map((v) => v.toFixed(2)).join(' ')} (want ${want[id].join(' ')})`);
+  }
+  ok(BLENDS.every(({ id }) => blendPixel(id, 0.5, 0, 1) === 0.5 && blendPixel(id, 0.5, 0.8, 0) === 0.5), 'a 0 height or a 0 opacity leaves what is under it, in every blend');
+}
+
+// The stack: bottom first, hidden layers skipped, "Show only this", a moved layer.
+{
+  const W = 4, H = 3, fill = (v) => new Float32Array(W * H).fill(v);
+  const photo = newLayer(W, H, { id: 'photo', heights: fill(0.4) });
+  const raise = newLayer(W, H, { id: 'raise', blend: 'add', opacity: 0.5, heights: fill(0) });
+  raise.heights[W + 1] = 0.4; // one dab at (1, 1)
+  const cap = newLayer(W, H, { id: 'cap', blend: 'lowest', heights: fill(0) });
+  cap.heights.fill(0.5, 0, W); // the top row capped at 0.5
+  const out = composite([photo, raise, cap], W, H);
+  ok(near(out[0], 0.4) && near(out[W + 1], 0.6) && near(out[W + 2], 0.4), 'photo 0.4, plus half of a 0.4 dab = 0.6 there, 0.4 elsewhere');
+  photo.heights[1] = 0.9;
+  ok(near(composite([photo, raise, cap], W, H)[1], 0.5), 'Lowest caps the top row at 0.5');
+  raise.visible = false;
+  ok(near(composite([photo, raise, cap], W, H)[W + 1], 0.4), 'a hidden layer is left out');
+  const solo = composite([photo, raise, cap], W, H, { solo: 'raise' });
+  ok(near(solo[W + 1], 0.2) && solo[0] === 0, 'Show only this: that layer alone over nothing (even when hidden), its opacity kept');
+  raise.visible = true; raise.dx = 2; raise.dy = 1;
+  const moved = composite([photo, raise], W, H);
+  ok(near(moved[2 * W + 3], 0.6) && near(moved[W + 1], 0.4), 'moved by (2, 1): the dab is drawn at (3, 2)');
+  raise.dx = -3;
+  ok(composite([newLayer(W, H), raise], W, H).every((v) => v === 0), 'moved off the canvas: nothing of it is drawn');
+}
+
+// The photo's grey.
+{
+  const rgba = new Uint8Array([255, 255, 255, 255, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 0]);
+  const h = photoToHeights(rgba, 4, 1);
+  ok(near(h[0], 1) && near(h[1], 0.2126, 1e-4) && h[2] === 0 && h[3] === 0, 'photo grey: white 1, red 0.21, black 0, see-through 0');
+}
+
+// Effects.
+{
+  const W = 41, H = 41, c = 20 * W + 20, spot = new Float32Array(W * H);
+  spot[c] = 1;
+  const b = blurHeights(spot, W, H, 3);
+  const sum = b.reduce((s, v) => s + v, 0);
+  ok(near(sum, 1, 1e-4) && b[c] < 0.05 && b[c] > b[c + 3] && near(b[c + 3], b[c - 3]) && near(b[c + 3 * W], b[c + 3]), `blur r 3: volume kept (${sum.toFixed(5)}), the peak spread evenly`);
+  const g = morphHeights(spot, W, H, 5, true);
+  const inDisc = (k) => { const x = (k % W) - 20, y = Math.floor(k / W) - 20; return x * x + y * y <= 25; };
+  ok(g.every((v, k) => (v === 1) === inDisc(k)), 'grow r 5: a dot becomes a disc of radius 5');
+  const s = morphHeights(g, W, H, 2, false);
+  const inSmall = (k) => { const x = (k % W) - 20, y = Math.floor(k / W) - 20; return x * x + y * y <= 9; };
+  ok(s.every((v, k) => (v === 1) === inSmall(k)) , 'shrink r 2: that disc becomes radius 3');
+  const plate = new Float32Array(W * H).fill(0.7);
+  ok(morphHeights(plate, W, H, 4, false).every((v) => near(v, 0.7)), 'shrink does not eat in from the canvas border');
+  const L = newLayer(W, H, { heights: spot, effects: [{ kind: 'grow', px: 2 }, { kind: 'blur', px: 1 }] });
+  const e = effectHeights(L, W, H);
+  ok(e !== spot && spot[c] === 1 && spot[c + 1] === 0 && e[c + 1] > 0.5, 'effects run in order on a copy; the painted heights stay');
+  const cache = new Map();
+  const a1 = composite([L], W, H, { cache }), hit = cache.get(L.id).out;
+  composite([L], W, H, { cache });
+  ok(cache.get(L.id).out === hit && near(a1[c], e[c]), 'effects are worked out once while the layer does not change');
+  L.rev = 1;
+  composite([L], W, H, { cache });
+  ok(cache.get(L.id).out !== hit, 'and again after painting (rev)');
+}
+
+// Undo per stroke: the box a stroke touched.
+{
+  const W = 10, H = 8, h = new Float32Array(W * H).map((_, i) => i / 100);
+  const before = Float32Array.from(h);
+  const patch = takePatch(h, W, H, 7.5, -2, 14, 3); // clipped to x 7..10, y 0..3
+  ok(patch.x0 === 7 && patch.y0 === 0 && patch.w === 3 && patch.h === 3, 'the patch box is clipped to the canvas');
+  for (let y = 0; y < 3; y++) for (let x = 7; x < 10; x++) h[y * W + x] = 1; // the stroke
+  const after = Float32Array.from(h);
+  const redo = swapPatch(h, W, patch);
+  ok(h.every((v, i) => v === before[i]), 'undo puts the box back');
+  swapPatch(h, W, redo);
+  ok(h.every((v, i) => v === after[i]), 'the same call redoes it');
+  ok(patch.data.length === 9, 'only the touched box is kept (9 of 80 values)');
+}
+
+// Timing: five 800 x 800 layers, one with a blur.
+{
+  const W = 800, H = 800, Ls = [];
+  for (let k = 0; k < 5; k++) Ls.push(newLayer(W, H, { blend: BLENDS[k].id, opacity: 0.8, heights: new Float32Array(W * H).map((_, i) => ((i * (k + 3)) % 997) / 997) }));
+  Ls[2].effects = [{ kind: 'blur', px: 4 }];
+  const cache = new Map();
+  let t = performance.now();
+  composite(Ls, W, H, { cache });
+  const first = performance.now() - t;
+  t = performance.now();
+  composite(Ls, W, H, { cache });
+  const again = performance.now() - t;
+  ok(again < 400, `five 800 x 800 layers: ${first.toFixed(0)} ms with the blur, ${again.toFixed(0)} ms after (cached)`);
+}
+
+console.log(`layers.test: ${checks} checks passed`);

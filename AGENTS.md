@@ -24,9 +24,10 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG**
 - `src/mesh-worker.js`: Module Web Worker that builds the STL when Simplify mesh is on (the same `heightmapToMesh` + `trisToBinaryStl`), with progress; Cancel terminates it.
 - `src/moving-lamp.js`: Pure "Photos with a moving lamp" (Fred, 2026-12-24; in progress, not yet in the app): any number of hand-held photos of one relief, the lamp moved between shots, to a height map. Done so far: `alignPhotos` (homographies on lighting-proof feature images, coarse to fine with robust weights, only inside the piece's box (`region`; a centred box works on Fred's photos), every pair then a widest-path chain; optional two-mark rough fit `pre` / `similarityFrom2`). Next: lamp falloff, lamp directions, slopes, heights. Prototype (Python, ESP32 FW): esp32-lab `panel/tests/local/moving-lamp/`; Fred's photos there stay out of this repo.
 - `src/brush-profiles.js`: Pure brush profiles: the shape of a dab's slope (Linear, Dome, Soft 1-3 (Soft 2, the default, is the old brush), Spike, Plateau, Ring, Custom: a curve through points, `curveFromPoints`; it starts as Soft 2, `curvePointsFromProfile`). Hardness is the flat top's share for every profile (100% = flat to the edge; Fred, as in bspline's brush). `profileAt`, `brushWeightAt`, `segmentDistance`, `profilePath` (one side: the centre at the left). heightmap.js paints with them (a Raise / Lower stroke reads the profile at each pixel's closest distance to the stroke's path, so a straight stroke's cross-section is the profile); the brush card picks one with a chip beside Hardness that opens a grid of the shapes, and Custom's curve box (kept per device, `hm-brush-curve`). Meant for the layered canvas too.
+- `src/layers.js`: Pure layer maths for the layered canvas (JOB 2, not in the app yet): layers bottom first, `{ visible, opacity, blend, heights, dx, dy, effects }`, a 0 height see-through (as in bspline); blends Normal / Add / Subtract / Highest / Lowest (`blendPixel`), `composite` (hidden layers out, `solo` for "Show only this", a moved layer, effects cached per layer), effects Blur / Grow / Shrink (`blurHeights`, `morphHeights`: a disc), `photoToHeights` (the photo is an ordinary layer: its grey), undo per stroke (`takePatch` / `swapPatch`).
 - `src/bit-reach.js`: Pure bit preview: the lowest a flat / ball / V bit can cut (opening of the air above the surface by the bit's shape); display only.
 - `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `rotateHeightField`, `heightmapToMesh`, `trisToBinaryStl`, `heightmapToStep`, `photometricStereoDepth`, `textureShadingDepth`, `photoDetailLayer`, `reliefHeightMap`, `applyBrushDab`, `applyPhotoBrushDab`, `applyMagicErase`). Keep this file free of DOM/browser globals so Node tests run directly.
-- `tests/`: Node ESM unit tests, one per pure module (`heightmap`, `depth-fill`, `depth-tiles`, `mesh-simplify`, `bit-reach`, `brush-profiles`, `moving-lamp`, `projects`: project files + folder helpers), plus `app.browser.test.js` (headless browser run of the whole app). `npm test` runs them all.
+- `tests/`: Node ESM unit tests, one per pure module (`heightmap`, `depth-fill`, `depth-tiles`, `mesh-simplify`, `bit-reach`, `brush-profiles`, `moving-lamp`, `projects`: project files + folder helpers, `layers`), plus `app.browser.test.js` (headless browser run of the whole app). `npm test` runs them all.
 
 ## Verification
 Run syntax checks and unit tests before every commit:
@@ -40,6 +41,7 @@ node --check src/mesh-simplify.js
 node --check src/bit-reach.js
 node --check src/brush-profiles.js
 node --check src/project-file.js
+node --check src/layers.js
 node --check src/moving-lamp.js
 node --check src/mesh-worker.js
 node --check src/projects.js
@@ -55,6 +57,7 @@ node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake de
 node tests/mesh-simplify.test.js # Simplify mesh: deviation <= tolerance by sampling (watertightness: heightmap.test.js matrix)
 node tests/brush-profiles.test.js # Brush profiles: Soft = the old brush, each shape, a straight stroke's cross-section = the profile (Raise), Smooth / Photo brush take it
 node tests/projects.test.js       # Project files: a record round-trips bit for bit (PNGs, height maps, settings), other files refused; folder tree / trail / free names
+node tests/layers.test.js         # Layers: each blend + opacity, 0 see-through, hide / solo / move, blur keeps volume, grow / shrink by a disc, undo patch, 5 x 800 px timing
 node tests/moving-lamp.test.js   # Moving lamp: synthetic hand-held photos lit from elsewhere align to < 0.5 px; the two-mark fit
 node tests/bit-reach.test.js     # Bit preview: what a flat / ball / V bit can't reach (slot, pocket, valley) + timings
 node tests/esp-panel.test.js     # ESP board profile: vendored client hashes, every named control exists in index.html, text() keeps the page's words; every icon role has its Lucide file + licence
