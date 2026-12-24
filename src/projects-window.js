@@ -2,8 +2,8 @@
 // autosave record stays out), with open, rename, move to a folder, save to a file and delete on each card, Save under a
 // name (into the folder shown), To file (the current work as one .hmproj file) and Open file. Folders (Fred,
 // 2026-12-24): a tap opens one, the trail above the cards goes back up; New folder makes one where you are; a folder is
-// deleted only when empty. Storage is projects.js, the file format project-file.js; what a project holds, and opening
-// one, are the app's (serialize / restore).
+// deleted only when empty. Thumbnails | List, kept per device. Storage is projects.js, the file format project-file.js;
+// what a project holds, and opening one, are the app's (serialize / restore).
 import { saveProject, listLibrary, deleteProject, renameProject, moveProject, createFolder, placeOf, folderTree, folderTrail, uniqueName } from './projects.js';
 import { encodeProjectFile, decodeProjectFile, projectFileName } from './project-file.js';
 import { icon } from './icons.js';
@@ -374,6 +374,20 @@ export function mountProjectsWindow({ restore, serialize, setStatus, errText, ge
     projModal.hidden = false;
   });
   $('btn-proj-close').addEventListener('click', closeProjects);
+  // Thumbnails or a list, kept on this device (Fred, 2026-12-24: "Allow list or thumbnails").
+  const VIEW_KEY = 'hm-proj-view';
+  const setView = (v) => {
+    const list = v === 'list';
+    projListEl.classList.toggle('as-list', list);
+    $('btn-proj-grid').setAttribute('aria-pressed', String(!list));
+    $('btn-proj-list').setAttribute('aria-pressed', String(list));
+    try { localStorage.setItem(VIEW_KEY, list ? 'list' : 'grid'); } catch { /* private mode: this visit only */ }
+  };
+  let savedView = 'grid';
+  try { savedView = localStorage.getItem(VIEW_KEY) || 'grid'; } catch { /* no storage */ }
+  setView(savedView);
+  $('btn-proj-grid').addEventListener('click', () => setView('grid'));
+  $('btn-proj-list').addEventListener('click', () => setView('list'));
   upBtn.addEventListener('click', () => {
     const trail = folderTrail(lib.folders, here);
     goTo(trail.length > 1 ? trail[trail.length - 2].id : null);

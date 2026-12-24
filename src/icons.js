@@ -34,6 +34,8 @@ export const ICONS = {
   'to-file': { lucide: 'file-down' },
   'open-file': { lucide: 'file-up' },
   back: { lucide: 'chevron-left' },
+  'view-grid': { lucide: 'layout-grid' }, // the Projects window: thumbnails or a list (kept per device)
+  'view-list': { lucide: 'list' },
   'view-drawer': { lucide: 'eye' }, // the ESP board's View drawer tab (Fred: eye or sun)
   'light-normal': { lucide: 'sun' }, // the 3D light button, one icon per light (view3d.js)
   'light-low': { lucide: 'sunset' },
@@ -55,14 +57,20 @@ export const iconFile = (role) => { const e = ICONS[role]; return e && (e.custom
 
 const markup = new Map(); // file -> the <svg> element's markup (the licence comment stays in the file)
 // loaded in a page only: Node tests import ICONS / iconFile and read the files themselves
+// A failed load is tried twice more (0.3 s, then 1 s later): ~45 files at once can meet a busy server or a weak phone
+// link, and one refused request would otherwise leave that icon blank until a reload (seen in a local test run).
 export const iconsReady = typeof document === 'undefined' ? Promise.resolve() : Promise.all([...new Set(Object.keys(ICONS).map(iconFile))].map(async (file) => {
-  try {
-    const r = await fetch(new URL(`./${file}`, import.meta.url));
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const text = await r.text();
-    markup.set(file, text.slice(text.indexOf('<svg')).trim());
-  } catch (err) {
-    console.warn(`icons: ${file} not loaded`, err); // a missing icon leaves its placeholder (blank, same size)
+  for (const wait of [0, 300, 1000]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const r = await fetch(new URL(`./${file}`, import.meta.url));
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const text = await r.text();
+      markup.set(file, text.slice(text.indexOf('<svg')).trim());
+      return;
+    } catch (err) {
+      if (wait === 1000) console.warn(`icons: ${file} not loaded`, err); // a missing icon leaves its placeholder (blank, same size)
+    }
   }
 }));
 

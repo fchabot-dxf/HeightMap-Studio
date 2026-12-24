@@ -165,7 +165,7 @@
     /* a card's own buttons, in a row under its name: Move to a folder, To file, Delete (a folder: Delete) */
     .proj-actions { display: flex; gap: 2px; padding: 0 6px 6px; margin-top: auto; }
     /* folders: first in the list, a folder picture instead of a photo; the trail above the cards goes back up */
-    .proj-folder .proj-open { color: #fbbf24; }
+    .proj-folder .proj-open { color: #fbbf24; background: transparent; } /* a folder: just the icon on the card, no picture box (Fred, 2026-12-24) */
     .proj-count { white-space: nowrap; }
     .proj-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .proj-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
@@ -175,6 +175,18 @@
     .proj-crumb:hover { text-decoration: underline; }
     .proj-sep { color: var(--muted); }
     .proj-nav-btns { display: flex; gap: 8px; margin-left: auto; }
+    /* Thumbnails | List (kept per device, hm-proj-view): the list is one row per card, a small picture at its left */
+    .proj-head-sp { flex: 1; }
+    .proj-view { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
+    .proj-view .icon-btn { width: 34px; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); }
+    .proj-view .icon-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
+    .proj-list.as-list { grid-template-columns: 1fr; gap: 6px; }
+    .as-list .proj-card { flex-direction: row; align-items: center; }
+    .as-list .proj-open { width: 64px; margin: 6px 0 6px 6px; border-radius: 6px; }
+    .as-list .proj-open svg { width: 24px; height: 24px; }
+    .as-list .proj-info { flex: 1; padding: 6px 4px 6px 10px; }
+    .as-list .proj-actions { margin: 0; padding: 0 6px 0 0; }
+    .as-list .proj-confirm { flex-direction: row; justify-content: space-between; padding: 6px 10px; text-align: left; }
     /* the "Move to" list: over the window, under the card's folder button */
     .proj-menu { position: fixed; z-index: 60; min-width: 200px; max-width: min(320px, calc(100vw - 16px)); max-height: min(360px, calc(100vh - 16px)); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
     .proj-menu-title { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); }
@@ -585,6 +597,11 @@
     <div class="modal proj-modal" role="dialog" aria-modal="true" aria-labelledby="proj-title">
       <div class="proj-head">
         <h2 id="proj-title">Projects</h2>
+        <span class="proj-head-sp"></span>
+        <div class="proj-view" role="group" aria-label="Show as">
+          <button type="button" class="icon-btn" id="btn-proj-grid" title="Thumbnails" aria-label="Thumbnails" aria-pressed="true"><svg data-icon="view-grid" width="16" height="16"></svg></button>
+          <button type="button" class="icon-btn" id="btn-proj-list" title="List" aria-label="List" aria-pressed="false"><svg data-icon="view-list" width="16" height="16"></svg></button>
+        </div>
         <button type="button" class="icon-btn" id="btn-proj-close" title="Close" aria-label="Close"><svg data-icon="close" width="18" height="18"></svg></button>
       </div>
       <form class="proj-save" id="proj-save-form">

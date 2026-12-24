@@ -1602,6 +1602,17 @@ async function main() {
       const i = document.getElementById('proj-file-in'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
     await waitFor(`document.getElementById('status-line').textContent.includes('Not a HeightMap Studio project file')`, 'refused');
     eq(await projNames(), ['red sign', 'maple', 'oak'], 'nothing added');
+    // Thumbnails | List: one row per card, kept on this device (Fred, 2026-12-24: "Allow list or thumbnails").
+    const view = () => ev(`(() => { const l = document.getElementById('proj-list'), cs = [...l.querySelectorAll('.proj-card')].map((c) => c.getBoundingClientRect());
+      return [l.classList.contains('as-list'), cs.filter((r) => Math.abs(r.top - cs[0].top) < 1).length, document.getElementById('btn-proj-list').getAttribute('aria-pressed'), localStorage.getItem('hm-proj-view')]; })()`);
+    eq((await view()).slice(0, 3), [false, 4, 'false'], 'thumbnails by default (4 side by side here)');
+    await tapAt('#btn-proj-list');
+    eq(await view(), [true, 1, 'true', 'list'], 'List: one card per row, remembered');
+    await ev(`__t.click('btn-proj-close')`);
+    await openProjects();
+    eq((await view())[0], true, 'still a list when the window opens again');
+    await tapAt('#btn-proj-grid');
+    eq(await view(), [false, 4, 'false', 'grid'], 'back to thumbnails');
   });
 
   await test('PH1 phone: a draggable bar between the preview and the settings; tap folds them; kept on this device', async () => {
