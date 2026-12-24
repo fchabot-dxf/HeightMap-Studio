@@ -766,7 +766,7 @@ async function main() {
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
     await ev(`(() => { window.__stl = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__stl.push(b); return make(b); };
-      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); })()`);
+      HTMLAnchorElement.prototype.click = function () {}; document.getElementById('btn-export').click(); })()`);
     eq([await ev(`document.getElementById('in-simplify').checked`), await ev(`__t.shown('simplify-tol-row')`)], [false, false], 'off, no tolerance shown');
     const stl = async () => {
       const n = await ev('window.__stl.length');
@@ -790,7 +790,7 @@ async function main() {
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
     await ev(`__t.setSlider('in-cut', 0)`); await frame();
     await ev(`(() => { window.__blobs = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return make(b); };
-      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); })()`);
+      HTMLAnchorElement.prototype.click = function () {}; document.getElementById('btn-export').click(); })()`);
     const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
     const exportsNow = async () => {
       await ev(`__t.click('btn-stl')`); await ev(`__t.click('btn-png')`);
@@ -825,7 +825,7 @@ async function main() {
     await frame();
     eq(await ev(`document.getElementById('val-res').textContent`), '5.0 px/mm · 640×480', 'export grid 640 x 480');
     await ev(`(() => { window.__stl = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__stl.push(b); return make(b); };
-      HTMLAnchorElement.prototype.click = function () {}; document.querySelector('#edit-tabs [data-pane="export"]').click(); __t.click('in-simplify');
+      HTMLAnchorElement.prototype.click = function () {}; document.getElementById('btn-export').click(); __t.click('in-simplify');
       window.__lt = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push([e.startTime, e.duration]); }).observe({ type: 'longtask' }); })()`);
     // The observer does see a long task on this page (a 120 ms busy loop), so an empty list below means none.
     await ev(`new Promise((res) => setTimeout(() => { const t = performance.now(); while (performance.now() - t < 120); setTimeout(res, 300); }, 0))`);
@@ -858,10 +858,10 @@ async function main() {
     await loadPhoto(800, 600, 'quad'); // Texture Relief 640 x 480: the tint's grid is the full 360 x 270
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
-    await ev(`(() => { document.querySelector('#edit-tabs [data-pane="export"]').click();
+    await ev(`(() => { document.getElementById('btn-export').click();
       const s = document.getElementById('in-bit-shape'); s.value = 'v'; s.dispatchEvent(new Event('change'));
       const d = document.getElementById('in-bit-dia'); d.value = '12.7'; d.dispatchEvent(new Event('change'));
-      __t.click('in-bit-show'); document.querySelector('#edit-tabs [data-pane="size"]').click(); })()`);
+      __t.click('in-bit-show'); document.getElementById('btn-export-close').click(); document.querySelector('#edit-tabs [data-pane="size"]').click(); })()`);
     await frame();
     const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
     const before = await tinted();
@@ -1142,7 +1142,7 @@ async function main() {
   await test('H1 header: steps group, Analyze distinct, file group; fits at 390 x 844 and 844 x 390', async () => {
     await loadPhoto(400, 300, 'quad');
     eq(await ev(`[...document.querySelectorAll('#stage-tabs button')].map((b) => b.dataset.tab || b.id)`), ['crop', 'btn-analyze', 'preview'], 'step order');
-    eq(await ev(`[...document.querySelectorAll('.hdr-files button')].map((b) => b.id)`), ['btn-projects', 'btn-camera', 'btn-upload'], 'file group');
+    eq(await ev(`[...document.querySelectorAll('.hdr-files button')].map((b) => b.id)`), ['btn-clear', 'btn-projects', 'btn-camera', 'btn-upload', 'btn-export'], 'file group (Clear canvas first, Export last)');
     eq(await ev(`!!document.getElementById('view-switch').closest('.hdr-flow')`), true, 'view switch beside the steps');
     const bg = (id) => `getComputedStyle(document.getElementById('${id}')).backgroundColor`;
     const looks = await ev(`[${bg('btn-analyze')}, ${bg('btn-upload')}, ${bg('btn-projects')}, !!document.querySelector('#btn-analyze svg')]`);
@@ -1161,6 +1161,15 @@ async function main() {
         eq(await fits(), { scroll: 0, bad: [] }, `header at ${w} x ${h}`);
       }
       eq(await ev(`[document.getElementById('btn-projects').getAttribute('aria-label'), getComputedStyle(document.querySelector('#btn-projects .lbl')).display]`), ['Projects', 'none'], 'icon-only file actions keep their names');
+      // the Heightmap step adds Export (and Clear stays): still one row of buttons inside the screen
+      await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+      await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+      await waitFor(`__t.shown('edit-group') && __t.shown('btn-export')`, 'height map with Export');
+      for (const [w, h] of [[390, 844], [844, 390]]) {
+        await S('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        await frame();
+        eq(await fits(), { scroll: 0, bad: [] }, `Heightmap step header at ${w} x ${h}`);
+      }
     } finally {
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
     }
@@ -1615,6 +1624,50 @@ async function main() {
     eq(await view(), [false, 4, 'false', 'grid'], 'back to thumbnails');
   });
 
+  await test('N1 New file (templates, base height, absolute heights), the Export window, Clear canvas with one undo, brush size in units', async () => {
+    // Fred, 2026-12-24: "clear canvas in header", "new file in modal" with a base height slider and mm + inch templates,
+    // Export in the header opening a window, "can brush use units too".
+    await ev(`(() => { window.__png = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__png.push(b); return make(b); };
+      HTMLAnchorElement.prototype.click = function () {}; })()`);
+    eq([await ev(`__t.shown('btn-clear')`), await ev(`__t.shown('btn-export')`)], [false, false], 'nothing to clear or export on the empty screen');
+    await openProjects();
+    await ev(`__t.click('btn-proj-newfile')`);
+    await waitFor(`__t.shown('new-modal') && !__t.shown('proj-modal')`, 'New file window instead of Projects');
+    const tiles = await ev(`[...document.querySelectorAll('#new-tpls .tpl')].map((b) => b.querySelector('.dim').textContent)`);
+    eq([tiles.length, tiles.includes('210 × 148 mm'), tiles.includes('10 × 8 in'), tiles.at(-1)], [12, true, true, 'your size'], 'mm and inch templates in one grid, then Custom');
+    await ev(`[...document.querySelectorAll('#new-tpls .tpl')].find((b) => b.querySelector('.dim').textContent === '10 × 8 in').click()`);
+    eq(await ev(`[document.getElementById('in-new-w').value, document.getElementById('in-new-h').value, document.getElementById('new-unit-w').textContent]`), ['254', '203.2', 'mm'], "an inch template in the app's unit (mm)");
+    await ev(`__t.click('btn-new-swap')`);
+    eq(await ev(`[document.getElementById('in-new-w').value, document.getElementById('in-new-h').value]`), ['203.2', '254'], 'the swap button turns it');
+    await ev(`(() => { const w = document.getElementById('in-new-w'); w.value = '100'; w.dispatchEvent(new Event('input')); document.getElementById('in-new-h').value = '50'; })()`);
+    eq(await ev(`document.querySelector('#new-tpls .tpl[aria-pressed="true"] b').textContent`), 'Custom', 'typing a size picks Custom');
+    await ev(`__t.setSlider('in-new-base', 50); __t.click('btn-new-start')`);
+    await waitFor(`!__t.shown('new-modal') && __t.shown('edit-group')`, 'the blank canvas, ready to draw on');
+    eq([await ev(`document.getElementById('in-width').value`), await ev(`__t.shown('btn-export')`), await ev(`__t.shown('btn-clear')`)], ['100', true, true], 'Width follows the new size; Export and Clear in the header');
+    // Export window: the PNG of a flat 50 % canvas is mid grey (absolute heights: no stretch to the floor).
+    await ev(`__t.click('btn-export')`);
+    eq(await ev(`[__t.shown('export-modal'), document.activeElement.id]`), [true, 'btn-stl'], 'the Export window opens on Download STL');
+    await ev(`__t.click('btn-png')`);
+    await waitFor(`window.__png.length > 0`, 'PNG download');
+    const grey = await ev(`createImageBitmap(window.__png.at(-1)).then((b) => { const c = new OffscreenCanvas(b.width, b.height), x = c.getContext('2d'); x.drawImage(b, 0, 0); return [b.width > b.height, x.getImageData(b.width >> 1, b.height >> 1, 1, 1).data[0]]; })`);
+    eq(grey, [true, 128], 'a 2:1 canvas, its flat 50% base mid grey');
+    await key('Escape', 'Escape');
+    eq(await ev(`__t.shown('export-modal')`), false, 'Esc closes the Export window');
+    // Brush size in the app's unit: Size 12 on a 100 mm relief = 2 * 12 / 320 * 100 = 7.5 mm across.
+    await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`);
+    eq(await ev(`document.getElementById('val-brush').textContent`), '7.5 mm', 'brush diameter in mm');
+    // Clear canvas: everything goes in one step; Undo brings it back.
+    await ev(`__t.click('btn-clear')`);
+    await waitFor(`__t.shown('empty-state')`, 'the empty screen');
+    eq([await ev(`__t.shown('btn-undo')`), await ev(`document.getElementById('btn-undo').disabled`), await ev(`__t.shown('btn-export')`)], [true, false, false], 'Undo offered after Clear canvas');
+    await ev(`__t.click('btn-undo')`);
+    await waitFor(`__t.shown('edit-group') && document.getElementById('in-width').value === '100'`, 'the canvas back after Undo');
+    await ev(`__t.click('btn-clear')`);
+    await waitFor(`__t.shown('empty-state')`, 'cleared again');
+    await loadPhoto(120, 80, 'quad');
+    eq(await ev(`[__t.shown('undo-redo') ? document.getElementById('btn-undo').disabled : 'hidden']`), [true], 'new work: the cleared canvas can no longer come back over it');
+  });
+
   await test('PH1 phone: a draggable bar between the preview and the settings; tap folds them; kept on this device', async () => {
     // src/phone-split.js (Fred 2026-12-23: the preview gets the phone's screen, "can we make it draggable"). The test
     // window (760 x 900) is the stacked layout.
@@ -1698,7 +1751,7 @@ async function main() {
     await toHeightmap();
     await linkBoard();
     eq(await pages(), [], 'nothing on the board until the user chooses');
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting still on screen');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt'], placed: [] }, 'every setting still on screen');
     // the first link opens the Board menu (client openMenu): the state, the modes, the pages of this step, the keys
     await waitFor(`!!document.querySelector('.esp-menu')`, 'the first link opens the Board menu');
     eq(await ev(`document.querySelector('.esp-menu-title')?.textContent`), 'Linked · Wi-Fi', 'the menu: linked over Wi-Fi');
@@ -1734,7 +1787,7 @@ async function main() {
     await ev(`__esp.link.openMenu()`); await frame(); await ev(`__esp.link.closeMenu()`);
     const ids = await ev(`__board.ids('tune')`);
     for (const id of ['in-rot-x', 'btn-rot-reset', 'in-cut', 'in-contrast', 'in-mid', 'in-sink', 'in-smooth', 'in-edge', 'in-invert', 'in-holes', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'sculpt', 'export'], placed: ['edit-pane-tune'] }, 'Tune left the screen, its tab too');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'sculpt'], placed: ['edit-pane-tune'] }, 'Tune left the screen, its tab too');
     eq(await ev(`__board.value('in-cut')`), 15, 'the board shows the cutoff');
     const sentBefore = await ev(`__board.rx.length`);
     await ev(`__board.event('in-cut', 'value', { value: 30, final: false })`);
@@ -1828,7 +1881,7 @@ async function main() {
     await ev(`__esp.link.setPlacement('view', 'device')`);
     await linkBoard();
     eq([await pages(), await drawers()], [['view'], []], 'View alone on the board: its own page, no drawer');
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
     const viewAway = () => ev(`['stage-tabs', 'view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`);
     eq(await viewAway(), [true, true, true], 'View off the app (Fred, 2026-12-23: "hide them"): the step buttons, the view switch and the light leave the screen');
     await ev(`__esp.tab.set({ offSite: [] })`);
@@ -1884,7 +1937,7 @@ async function main() {
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'PWR: the relief alone on the board');
     eq(await ev(`(({ type, id, fill, yaw, pitch, zoom }) => ({ type, id, fill, yaw, pitch, zoom }))(__board.layout().pages[0].items[0])`),
       { type: 'model', id: 'relief', fill: true, yaw: -17, pitch: 12, zoom: 1 }, 'the model widget, standing in a three-quarter turn');
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt', 'export'], placed: [] }, 'every setting back on the screen');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt'], placed: [] }, 'every setting back on the screen');
     // a height map (Fred: "les maps de hauteur au lieu d'un modele 3D"), never a mesh: the STL's grid (the test photo is
     // 120 x 80, under the 160 points that would send a quick 128-point map first), its size in mm, the base under it
     await waitFor(`__board.maps().some((m) => !m.key.endsWith('~'))`, 'the relief goes to the board as a height map');
@@ -1931,7 +1984,7 @@ async function main() {
     await ev(`__esp.link.openMenu()`); await frame();
     eq((await menu()).pic.dashed, 1, 'the picture: only the preview dashed (Tune steps aside, back on the screen: client aside)');
     await ev(`__esp.link.closeMenu()`);
-    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt', 'export'], 'every setting there (the board shows the relief alone)');
+    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt'], 'every setting there (the board shows the relief alone)');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: the settings on the board');
     eq((await canvasOff())[0], false, 'the preview back on the screen');
@@ -1963,10 +2016,10 @@ async function main() {
     await toHeightmap();
     await linkBoard();
     eq(await pages(), ['3d'], 'the Canvas was on: the board shows the relief alone');
-    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt', 'export'], 'every setting on the screen meanwhile');
+    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt'], 'every setting on the screen meanwhile');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: Tune on the board (View its drawer)');
-    eq([await drawers(), (await onScreen()).tabs], [['drawer.view'], ['size', 'sculpt', 'export']], 'Tune left the screen, View is the drawer');
+    eq([await drawers(), (await onScreen()).tabs], [['drawer.view'], ['size', 'sculpt']], 'Tune left the screen, View is the drawer');
   });
 
   await test('ESP9 the Canvas follows the 2D / 3D switch: the flat map as a picture in 2D, the relief in 3D, each sent once', async () => {

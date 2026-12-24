@@ -628,4 +628,14 @@ ok(txRes.data[16 * txW + 7] > txRes.data[16 * txW + 5] + 0.5, 'textureShadingDep
   }
 }
 
+// Absolute heights (New file's drawn canvas): no stretch to the floor and Depth Z.
+{
+  const W = 8, H = 6, flat = new Float32Array(W * H).fill(0.5);
+  const rel = processDepthGrid(flat, W, H, { maxSide: 8 }), abs = processDepthGrid(flat, W, H, { maxSide: 8, absolute: true });
+  ok(rel.data.every((v) => v === 0) && abs.data.every((v) => Math.abs(v - 0.5) < 1e-6), 'absolute: a flat 50% base stays at 0.5 (relative maps it to the floor)');
+  const dab = Float32Array.from(flat); dab[3 * W + 4] = 0.6;
+  const a2 = processDepthGrid(dab, W, H, { maxSide: 8, absolute: true });
+  ok(Math.abs(a2.data[3 * W + 4] - 0.6) < 1e-6 && Math.abs(a2.data[0] - 0.5) < 1e-6, 'absolute: a 0.6 dab stays 0.6, the base 0.5 (no stretch)');
+}
+
 console.log(`heightmap.test.js: ${checks} checks passed`);

@@ -1,9 +1,9 @@
 // src/projects-window.js — The Projects window: folders first, then the saved projects as cards (newest first; the
 // autosave record stays out), with open, rename, move to a folder, save to a file and delete on each card, Save under a
-// name (into the folder shown), To file (the current work as one .hmproj file) and Open file. Folders (Fred,
-// 2026-12-24): a tap opens one, the trail above the cards goes back up; New folder makes one where you are; a folder is
-// deleted only when empty. Thumbnails | List, kept per device. Storage is projects.js, the file format project-file.js;
-// what a project holds, and opening one, are the app's (serialize / restore).
+// name (into the folder shown), To file (the current work as one .hmproj file), Open file and New file (new-file.js).
+// Folders (Fred, 2026-12-24): a tap opens one, the trail above the cards goes back up; New folder makes one where you
+// are; a folder is deleted only when empty. Thumbnails | List, kept per device. Storage is projects.js, the file format
+// project-file.js; what a project holds, and opening one, are the app's (serialize / restore).
 import { saveProject, listLibrary, deleteProject, renameProject, moveProject, createFolder, placeOf, folderTree, folderTrail, uniqueName } from './projects.js';
 import { encodeProjectFile, decodeProjectFile, projectFileName } from './project-file.js';
 import { icon } from './icons.js';
@@ -20,8 +20,9 @@ const $ = (id) => document.getElementById(id);
  * @param {(name: string) => void} o.setName
  * @param {() => boolean} o.hasWork  a photo or a height map to save
  * @param {(blob: Blob, name: string) => void} o.downloadBlob  hands a file to the browser's downloads
+ * @param {() => void} o.onNewFile  opens the New file window (new-file.js)
  */
-export function mountProjectsWindow({ restore, serialize, setStatus, errText, getName, setName, hasWork, downloadBlob }) {
+export function mountProjectsWindow({ restore, serialize, setStatus, errText, getName, setName, hasWork, downloadBlob, onNewFile }) {
   const projModal = $('proj-modal'), projListEl = $('proj-list'), projNameIn = $('in-proj-name'), projSaveBtn = $('btn-proj-save');
   const toFileBtn = $('btn-proj-tofile'), trailEl = $('proj-trail'), upBtn = $('btn-proj-up'), fileIn = $('proj-file-in');
   // The cards' icons (src/icons.js).
@@ -397,6 +398,7 @@ export function mountProjectsWindow({ restore, serialize, setStatus, errText, ge
     if (f) renderProjectList(null, f.id);
   });
   $('btn-proj-openfile').addEventListener('click', () => { fileIn.value = ''; fileIn.click(); });
+  $('btn-proj-newfile').addEventListener('click', () => { closeProjects(); onNewFile(); });
   fileIn.addEventListener('change', () => { if (fileIn.files && fileIn.files[0]) openFile(fileIn.files[0]); });
   toFileBtn.addEventListener('click', async () => {
     if (!hasWork()) return;

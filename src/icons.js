@@ -36,6 +36,10 @@ export const ICONS = {
   back: { lucide: 'chevron-left' },
   'view-grid': { lucide: 'layout-grid' }, // the Projects window: thumbnails or a list (kept per device)
   'view-list': { lucide: 'list' },
+  'new-file': { lucide: 'file-plus' }, // New file (a blank canvas: size templates, Base height; new-file.js)
+  swap: { lucide: 'arrow-left-right' }, // New file: turn width x height
+  export: { lucide: 'download' }, // the header's Export button (opens the Export window)
+  'clear-canvas': { lucide: 'brush-cleaning' }, // the header's Clear canvas (one undo step)
   'view-drawer': { lucide: 'eye' }, // the ESP board's View drawer tab (Fred: eye or sun)
   'light-normal': { lucide: 'sun' }, // the 3D light button, one icon per light (view3d.js)
   'light-low': { lucide: 'sunset' },

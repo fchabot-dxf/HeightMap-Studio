@@ -1,6 +1,6 @@
 // src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
 import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
-import { saveProject, getProject } from './projects.js';
+import { saveProject, getProject, deleteProject } from './projects.js';
 import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
 import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
@@ -11,6 +11,7 @@ import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
 import { mountPhoneSplit } from './phone-split.js';
 import { composite } from './layers.js';
+import { mountNewFile } from './new-file.js';
 
 const $ = (id) => document.getElementById(id);
 // Icons: the page's <svg data-icon> placeholders become their icons (src/icons.js, the one table of icons).
@@ -23,6 +24,7 @@ const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || 
 // the grid size it gives).
 const maxPxPerMm = 5.0;
 const maxCap = 800;
+const NEW_FILE_MAX_SIDE = 1024; // a New file canvas's longest side in grid points (at Resolution px/mm, capped)
 // A loaded photo is downscaled once to this long side. The largest consumer of photo pixels is High detail at its top
 // level: 4x the largest depth model input (Base, 700 px) = 2800 px (depth-tiles.js). Everything else takes less: Remove BG
 // 1024 px on PC / 768 on phones, Upscale 480 / 320 (depth-worker.js), a plain depth pass 518-700, Texture Relief 640, the
@@ -90,6 +92,8 @@ let depthStale = false; // the photo was rotated or flipped after its depth map 
 // at the depth map's size. Until the Layers panel exists extraLayers stays empty, and heights() is raw unchanged.
 const analysisLayer = { id: 'analysis', name: 'Analysis', visible: true, opacity: 1, blend: 'normal', dx: 0, dy: 0, effects: [] };
 let extraLayers = [];
+// Clear canvas's one undo step: the work as a project record (serializeProject), until new work starts
+let clearedWork = null;
 const layerCache = new Map(); // composite's per-layer effect results
 let hmCrop = null; // the Heightmap step's crop box (0..1 of the relief) while the Crop tool is chosen, else null
 let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Heightmap step's Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
@@ -274,10 +278,11 @@ function reliefOptions(maxSide) {
     rotY: rot.y,
     mask,
     maxSide,
+    absolute: depthKind === 'drawn', // a New file canvas: its heights as painted (no stretch to the floor and Depth Z)
   };
 }
 
-/** Where the current depth map came from: 'ai' (relative nearness from the AI), 'texture' or 'photometric'. */
+/** Where the current depth map came from: 'ai' (relative nearness from the AI), 'texture', 'photometric' or 'drawn' (New file). */
 let depthKind = 'ai';
 /**
  * The photo's luminance (0..255) at the depth map's size, taken when the map arrives so it stays lined up with it; the guide
@@ -495,6 +500,17 @@ function syncDepthStale() {
   $('stale-note').hidden = !(raw && depthStale);
 }
 
+/**
+ * The brush's diameter in the app's unit (Fred, 2026-12-24: brushes in units too): the radius is Size / 320 of the picture's
+ * width (paintStrokeTo), and the relief is Width wide; on the Photo step that width is the crop's.
+ */
+function brushSizeText() {
+  const span = stageMode === 'crop' ? Math.max(0.05, crop.x1 - crop.x0) : 1;
+  const mm = ((2 * (Number(brushEl.value) || 12)) / 320) * (widthMm() / span);
+  if (unitEl.value === 'in') return `${(mm / 25.4).toFixed(2)} in`;
+  return `${mm < 10 ? mm.toFixed(1) : Math.round(mm)} mm`;
+}
+
 function setStage(next) {
   stageMode = next;
   emptyEl.hidden = next !== 'empty';
@@ -506,7 +522,11 @@ function setStage(next) {
   else if (next === 'preview') $('edit-brush-slot').appendChild(brushGroup);
   if (next === 'crop' || next === 'preview') syncBrushLabels(next);
   stageTabs.hidden = next === 'empty';
-  $('undo-redo').hidden = next === 'empty';
+  if (next !== 'empty') clearedWork = null; // new work: a cleared canvas can't come back over it
+  $('undo-redo').hidden = next === 'empty' && !clearedWork;
+  $('btn-clear').hidden = next === 'empty';
+  $('btn-export').hidden = next !== 'preview';
+  if (next !== 'preview') $('export-modal').hidden = true;
   const photoTab = stageTabs.querySelector('[data-tab="crop"]');
   const hmTab = stageTabs.querySelector('[data-tab="preview"]');
   photoTab.disabled = !photoRgba;
@@ -669,6 +689,7 @@ async function render3dPreview() {
 }
 
 function syncUndoButtons() {
+  if (stageMode === 'empty') { undoBtn.disabled = !clearedWork; redoBtn.disabled = true; return; } // after Clear canvas
   undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
   redoBtn.disabled = stageMode === 'crop' ? photoRedoStack.length === 0 : redoStack.length === 0;
 }
@@ -704,7 +725,7 @@ function renderAll() {
   valSmooth.textContent = `${smoothEl.value}`;
   valPBright.textContent = `${pBrightEl.value}`;
   valPCont.textContent = `${pContEl.value}%`;
-  valBrush.textContent = `${brushEl.value} px`;
+  valBrush.textContent = brushSizeText();
   valHard.textContent = `${hardEl.value}%`;
   const isMagic = stageMode === 'crop' && brushMode === 'magic';
   $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
@@ -1284,6 +1305,11 @@ syncBrushCard();
 
 const doUndo = () => {
   flushRender();
+  if (stageMode === 'empty') { // Clear canvas's one undo step: the work back as it was
+    const rec = clearedWork;
+    if (rec) restoreProject(rec).then(() => scheduleAutosave(), (err) => setStatus(`Could not bring the work back: ${errText(err)}`));
+    return;
+  }
   if (stageMode === 'crop') {
     const prev = photoUndoStack.pop();
     if (!prev || !photoRgba) return;
@@ -1696,7 +1722,79 @@ mountPhoneSplit({ main: document.querySelector('main'), handle: $('split-handle'
 mountProjectsWindow({
   restore: restoreProject, serialize: serializeProject, setStatus, errText,
   getName: () => fileName, setName: (name) => { fileName = name; }, hasWork: () => !!(photoRgba || raw), downloadBlob,
+  onNewFile: () => newFile.open(),
 });
+
+// Export window (the header's Export button; Fred, 2026-12-24): the export settings, the downloads and the bit preview.
+const exportModal = $('export-modal');
+$('btn-export').addEventListener('click', () => { if (!raw) return; syncExportOptions(); exportModal.hidden = false; $('btn-stl').focus(); });
+const closeExport = () => { exportModal.hidden = true; };
+$('btn-export-close').addEventListener('click', closeExport);
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !exportModal.hidden) closeExport(); });
+let exportPressOnBackdrop = false;
+exportModal.addEventListener('pointerdown', (ev) => { exportPressOnBackdrop = ev.target === exportModal; });
+exportModal.addEventListener('click', (ev) => { if (ev.target === exportModal && exportPressOnBackdrop) closeExport(); });
+
+// Clear canvas (the header; Fred, 2026-12-24): everything goes for a fresh start, in ONE undo step (no question): Undo,
+// shown on the empty screen, brings the work back as it was (kept as a project record until new work starts).
+$('btn-clear').addEventListener('click', async () => {
+  if (!photoRgba && !raw) return;
+  flushRender();
+  let rec;
+  try {
+    rec = await serializeProject('__cleared__', fileName);
+  } catch (err) {
+    setStatus(`Could not clear the canvas: ${errText(err)}`);
+    return;
+  }
+  abandonJob();
+  clearTimeout(autosaveTimer);
+  photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
+  photoUndoStack.length = 0; photoRedoStack.length = 0;
+  photoChanged();
+  raw = null; origRaw = null; mask = null; origMask = null; depthGuide = null; srcW = 0; srcH = 0; depthStale = false;
+  undoStack.length = 0; redoStack.length = 0;
+  extraLayers = [];
+  fileName = 'relief';
+  autosaveChain = autosaveChain.then(() => deleteProject('__autosave__')).catch(() => {}); // a reload starts empty too
+  setStage('empty');
+  clearedWork = rec;
+  $('undo-redo').hidden = false;
+  syncUndoButtons();
+});
+
+// New file (the Projects window; Fred, 2026-12-24): a blank canvas of a chosen size at a Base height, drawn on with the
+// brushes. Its heights are absolute (depthKind 'drawn'), and Tune starts neutral (no cutoff, no curve, no smoothing).
+const newFile = mountNewFile({ unit: () => unitEl.value, onStart: startNewFile });
+function startNewFile({ wMm, hMm, base }) {
+  abandonJob();
+  setStatus('');
+  let w = Math.round(wMm * pxPerMm()), h = Math.round(hMm * pxPerMm());
+  const k = Math.min(1, NEW_FILE_MAX_SIDE / Math.max(w, h));
+  w = Math.max(16, Math.round(w * k)); h = Math.max(16, Math.round(h * k));
+  photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
+  photoUndoStack.length = 0; photoRedoStack.length = 0;
+  photoChanged();
+  crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  srcW = w; srcH = h;
+  raw = new Float32Array(w * h).fill(Math.max(0, Math.min(1, base)));
+  origRaw = new Float32Array(raw);
+  mask = null; origMask = null; depthStale = false;
+  undoStack.length = 0; redoStack.length = 0;
+  extraLayers = [];
+  widthEl.value = String(Number((wMm / per()).toFixed(unitEl.value === 'in' ? 3 : 1)));
+  if (!(Number(baseEl.value) > 0)) baseEl.value = unitEl.value === 'in' ? '0.125' : '3'; // a back to stand on: at base 0 a 0% canvas would be all holes
+  cutEl.value = '0'; contrastEl.value = '100'; midEl.value = '0'; realismEl.value = '0'; detailEl.value = '0';
+  edgeEl.value = '0'; sinkEl.value = '0'; smoothEl.value = '0'; invertEl.checked = false;
+  setRot({ x: 0, y: 0 });
+  depthKind = 'drawn';
+  depthGuide = null;
+  tuneCommitted = tuneSnapshot();
+  fileName = 'Untitled';
+  srcFileLabel = 'New file';
+  srcOriginLabel = `${Number((wMm / per()).toFixed(2))} × ${Number((hMm / per()).toFixed(2))} ${unitEl.value} · base ${Math.round(base * 100)}%`;
+  setStage('preview');
+}
 
 getProject('__autosave__').then((rec) => {
   if (rec && stageMode === 'empty') return restoreProject(rec);

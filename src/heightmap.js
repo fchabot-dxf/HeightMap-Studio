@@ -31,7 +31,7 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
  * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
  * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
  */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, detail = 0, detailLayer = null, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12 } = {}) {
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, detail = 0, detailLayer = null, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12, absolute = false } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
@@ -72,12 +72,15 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
     }
   }
   if (passes > 0) smoothDepthGrid(grid, W, H, passes, keep, guideGrid, outMask);
+  // A depth map is relative (the AI's nearness): its lowest point becomes the floor and its highest Depth Z. A drawn
+  // canvas (New file, `absolute`) keeps its heights as they are, 0..1 of Depth Z: a flat 50 % base stays at half height.
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < grid.length; i++) {
     if (outMask && !outMask[i]) continue;
     if (grid[i] < mn) mn = grid[i];
     if (grid[i] > mx) mx = grid[i];
   }
+  if (absolute) { mn = 0; mx = 1; }
   const span = mx - mn > 1e-6 ? mx - mn : 1;
   const cut = Math.max(0, Math.min(0.95, Number(cutoff) || 0));
   const curve = heightCurveFn({ midtones, contrast });

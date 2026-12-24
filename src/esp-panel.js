@@ -327,6 +327,8 @@ function syncScreen() {
   const viewAway = boardLink?.state === 'linked' && boardTab?.state.offSite.includes('view')
     && (onDevice.has('view') || (onBoard('view') && get('view.asDrawer')));
   for (const id of VIEW_ON_SCREEN) $(id)?.toggleAttribute('data-esp-away', !!viewAway);
+  // Export is a window behind the header's Export button: the button goes while Export is on the board with "Off the app"
+  $('btn-export')?.toggleAttribute('data-esp-away', away('edit-pane-export'));
   // the Canvas on the board with "Off the app": the preview leaves the screen, the settings take it all (the board shows
   // the relief alone then, so every setting is back on the screen: never an empty window)
   document.querySelector('main').classList.toggle('esp-canvas-off', offScreen.has(PAGE_3D));
