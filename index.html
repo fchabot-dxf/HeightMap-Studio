@@ -57,9 +57,10 @@
     .light-dot { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #fde68a; box-shadow: 0 0 8px #fde68a; pointer-events: none; }
     .light-ctl button { min-height: 26px; padding: 2px 6px; font-size: 11px; width: 100%; }
     #view-2d[hidden], #view-3d[hidden] { display: none; }
-    .undo-redo { position: absolute; top: 8px; left: 8px; z-index: 3; display: inline-flex; gap: 6px; }
+    /* Undo / Redo end the steps row (on a phone, its right end), off the picture: over it they covered the crop box's top-left handle. */
+    .undo-redo { display: inline-flex; gap: 4px; margin-left: auto; }
     .undo-redo[hidden] { display: none; }
-    .undo-redo button { width: 44px; min-height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(22,27,38,0.88); }
+    .undo-redo button { width: 38px; min-height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
     .empty { text-align: center; color: var(--muted); max-width: 320px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
     .empty[hidden] { display: none; }
     .progress-box { position: absolute; inset: auto 16px 16px 16px; max-width: 360px; margin: 0 auto; background: rgba(22,27,38,0.95); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -174,7 +175,9 @@
     /* Phone: two header rows, title + file actions, then the steps + view switch. */
     @media (max-width: 780px) {
       .hdr-brand { flex: 1 1 0; }
-      .hdr-flow { order: 3; flex-basis: 100%; }
+      .hdr-flow { order: 3; flex-basis: 100%; gap: 8px; }
+      /* a bit narrower, so Photo > Analyze > Heightmap and Undo / Redo share one row on a 390 px phone */
+      .steps button[data-tab], button.analyze { padding: 6px 10px; }
     }
     @media (max-width: 780px) {
       main { grid-template-columns: 1fr; grid-template-rows: minmax(140px, 1fr) auto min(calc(var(--split, 0.4) * 100%), calc(100% - 168px)); }
@@ -214,6 +217,10 @@
           <button type="button" data-mode="3d" aria-pressed="false">3D</button>
           <button type="button" data-mode="split" aria-pressed="false" class="desktop-only">Split</button>
         </div>
+          <span class="undo-redo" id="undo-redo" hidden>
+            <button type="button" id="btn-undo" title="Undo" aria-label="Undo" disabled><svg data-icon="undo" width="20" height="20"></svg></button>
+            <button type="button" id="btn-redo" title="Redo" aria-label="Redo" disabled><svg data-icon="redo" width="20" height="20"></svg></button>
+          </span>
       </div>
       <div class="hdr-actions hdr-files">
         <span id="esp-connect"></span>
@@ -236,10 +243,6 @@
           <button type="button" id="btn-ps-empty" style="width:100%">Photometric (4 Lights)</button>
         </div>
         <canvas id="view-2d" hidden></canvas>
-        <span class="undo-redo" id="undo-redo" hidden>
-          <button type="button" id="btn-undo" title="Undo" aria-label="Undo" disabled><svg data-icon="undo" width="20" height="20"></svg></button>
-          <button type="button" id="btn-redo" title="Redo" aria-label="Redo" disabled><svg data-icon="redo" width="20" height="20"></svg></button>
-        </span>
         <div id="view-3d" hidden>
           <div class="light-ctl" id="light-ctl" title="3D view light: drag the dot (centre = overhead, edge = low from that side). Kept on this device; exports are not affected.">
             <span>Light</span>

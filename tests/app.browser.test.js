@@ -1133,8 +1133,8 @@ async function main() {
     const n3 = await note();
     eq(n3, 'Sharper detail. Each step is slower and uses more memory. For this crop: 2× = 7 AI runs, 3× = 13, 4× = 13.', '3x fits a 1600 px crop: no warning');
     eq(await ev(`document.getElementById('in-hi-detail').value`), '2', 'the level is kept');
-    // from just inside the corner (the grab reaches 8 % in): with the preview taller (phone split) Undo / Redo sit over the very corner
-    await dragNorm([0.05, 0.05], [0.6, 0.6]); // crop to 640 x 480
+    // from the very corner: Undo / Redo are in the steps row now, nothing covers the crop box's handle
+    await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to 640 x 480
     const small = await note();
     if (!small.endsWith('This crop is too small for 3× to add detail (same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
     // A whole large photo (3000 x 2250, kept at 2800 x 2100) gets the full 4x with both models: no "small" note.
