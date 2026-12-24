@@ -165,7 +165,18 @@
     /* a card's own buttons, in a row under its name: Move to a folder, To file, Delete (a folder: Delete) */
     .proj-actions { display: flex; gap: 2px; padding: 0 6px 6px; margin-top: auto; }
     /* folders: first in the list, a folder picture instead of a photo; the trail above the cards goes back up */
-    .proj-folder .proj-open { color: #fbbf24; background: transparent; } /* a folder: just the icon on the card, no picture box (Fred, 2026-12-24) */
+    /* a folder: no tile, just the icon and the labels; rename and delete as on a project (Fred, 2026-12-24) */
+    .proj-card.proj-folder { background: transparent; border-color: transparent; }
+    @media (hover: hover) { .proj-card.proj-folder:hover { border-color: transparent; background: rgba(255,255,255,0.05); } }
+    .proj-card.proj-folder:active { background: rgba(255,255,255,0.07); }
+    .proj-folder .proj-open { color: #fbbf24; background: transparent; }
+    .proj-folder .proj-open svg { width: 64px; height: 64px; }
+    /* a card's own buttons (rename, move, to file, delete) show while the pointer is over the card or a key focus is in
+       it (Fred, 2026-12-24); a touch screen has no hover, so they stay shown there */
+    @media (hover: hover) {
+      .proj-card button.proj-icon { opacity: 0; transition: opacity 0.12s; }
+      .proj-card:hover button.proj-icon, .proj-card:focus-within button.proj-icon { opacity: 1; }
+    }
     .proj-count { white-space: nowrap; }
     .proj-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .proj-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
