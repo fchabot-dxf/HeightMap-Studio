@@ -260,6 +260,7 @@ async function main() {
         const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
         const dt = new DataTransfer(); dt.items.add(new File([blob], name, { type: 'image/png' }));
         const input = document.getElementById('file-input');
+        for (const r of document.querySelectorAll('#layer-list .layer-row')) r.__old = true; // the new photo draws new rows
         input.files = dt.files; input.dispatchEvent(new Event('change'));
       },
       px(x, y) { const c = document.getElementById('view-2d'); return Array.from(c.getContext('2d').getImageData(x, y, 1, 1).data.slice(0, 3)); },
@@ -282,6 +283,12 @@ async function main() {
       },
       shown(id) { const el = document.getElementById(id); return !!el && !el.hidden && el.getClientRects().length > 0; },
       click(id) { document.getElementById(id).click(); },
+      // the layered canvas (no steps): a height map's row, the photo chosen, choose a layer, pick a tool
+      hasMap() { return !!document.querySelector('#layer-list [data-id="analysis"]'); },
+      onPhoto() { return this.shown('photo-opts'); },
+      choose(id) { document.querySelector('#layer-list [data-id="' + id + '"]').click(); },
+      tool(t) { document.querySelector('#tool-bar [data-tool="' + t + '"]').click(); },
+      layerNames() { return [...document.querySelectorAll('#layer-list .layer-row')].map((r) => r.querySelector('.layer-name, .layer-rename').textContent ?? ''); },
     };` });
 
   // ESP board: the tests never reach the real one. Its address and the cloud hub the client can link through (pairing
@@ -374,8 +381,19 @@ async function main() {
   const nearBox = (got, want, msg) => { for (const k of ['x0', 'x1', 'y0', 'y1']) near(+got[k].toFixed(3), want[k], 0.03, `${msg} ${k} (box ${JSON.stringify(got)})`); };
   const loadPhoto = async (w, h, kind, name) => {
     await ev(`__t.loadPhoto(${w}, ${h}, ${JSON.stringify(kind)}, ${JSON.stringify(name || 'test.png')})`);
-    await waitFor(`__t.shown('crop-group') && document.getElementById('src-origin').textContent.includes('${w}×${h}')`, 'crop stage');
+    // the new photo alone on a new canvas: a fresh row, the 2D view at its size (fitted in 700 px, never enlarged)
+    const k = Math.min(1, 700 / Math.max(w, h)), vw = w * k, vh = h * k;
+    await waitFor(`__t.onPhoto() && !__t.hasMap() && (() => { const rows = document.querySelectorAll('#layer-list .layer-row'), [cw, ch] = __t.size();
+      return rows.length === 1 && !rows[0].__old && Math.abs(cw - ${vw}) <= 1 && Math.abs(ch - ${vh}) <= 1; })()`, 'the photo, alone on a new canvas');
     await frame();
+  };
+  // a field of the autosaved record, read in the page: `(${autosavedRec})('photoW')` is a promise of it (undefined if none)
+  const autosavedRec = `(k) => new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(g.result?.[k]); r.result.close(); }; }; })`;
+  // the Crop tool: the box's top-left corner dragged to `to`, then Apply crop (the photo's crop box shrinks with it)
+  const cropFromCorner = async (to) => {
+    await ev(`__t.tool('crop')`);
+    await dragNorm([0.01, 0.01], to);
+    await ev(`__t.click('btn-hm-crop'); __t.tool('off')`); await frame();
   };
   const dragNorm = async (from, to) => {
     const r = await ev(`(() => { const b = document.getElementById('view-2d').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
@@ -428,20 +446,25 @@ async function main() {
     eq(await ev(`document.getElementById('in-pbright').value`), '30', 'slider after redo');
   });
 
-  // Item 3: Flip mirrors the crop box, Rotate rotates it, and an analyzed height map is marked stale.
-  await test('3 flip/rotate carry the crop box and mark the height map stale', async () => {
-    await loadPhoto(200, 100, '#808080');
+  // Item 3: the Crop tool trims the canvas (the photo's crop box); Flip / Rotate carry that box with the photo, and a
+  // height map made before is marked old.
+  await test('3 crop, then flip/rotate carry the crop box and mark the height map stale', async () => {
+    await loadPhoto(200, 100, 'quad'); // red | green over blue | white
+    await ev(`__t.tool('crop')`);
     await dragNorm([0.99, 0.99], [0.5, 0.6]);
     await dragNorm([0.01, 0.01], [0.1, 0.2]);
-    nearBox(await ev('__t.cropBox()'), { x0: 0.1, x1: 0.5, y0: 0.2, y1: 0.6 }, 'crop set');
+    await ev(`__t.click('btn-hm-crop')`); await frame();
+    eq(await ev('__t.size()'), [80, 40], 'the canvas is the box: 0.1-0.5 x 0.2-0.6 of the photo');
+    eq(await ev('[__t.px(10, 5), __t.px(10, 35)]'), [[255, 0, 0], [0, 0, 255]], 'red over blue inside the box');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`); await frame();
+    await waitFor(`__t.hasMap()`, 'texture height map');
+    // the photo alone again (eyes), so the view shows it in colour
+    await ev(`document.querySelector('#layer-list [data-id="analysis"] .layer-eye').click()`);
+    await ev(`document.querySelector('#layer-list [data-id="photo"] .layer-eye').click(); __t.choose('photo'); __t.tool('off')`); await frame();
     await ev(`__t.click('btn-flip')`); await frame();
-    nearBox(await ev('__t.cropBox()'), { x0: 0.5, x1: 0.9, y0: 0.2, y1: 0.6 }, 'crop after Flip H');
+    eq(await ev('[__t.size(), __t.px(10, 5), __t.px(70, 35)]'), [[80, 40], [255, 0, 0], [0, 0, 255]], 'after Flip H the box shows the same part (mirrored), not green / white');
     await ev(`__t.click('btn-rotate')`); await frame();
-    nearBox(await ev('__t.cropBox()'), { x0: 0.4, x1: 0.8, y0: 0.5, y1: 0.9 }, 'crop after Rotate');
-    await ev(`document.querySelector('#stage-tabs [data-tab="preview"]').click()`); await frame();
+    eq(await ev('[__t.size(), __t.px(5, 40), __t.px(35, 40)]'), [[40, 80], [0, 0, 255], [255, 0, 0]], 'after Rotate the box turned with it');
     if (!(await ev(`__t.shown('stale-note')`))) throw new Error('height map not marked stale after rotate/flip');
   });
 
@@ -455,14 +478,14 @@ async function main() {
     const depth = 'new Float32Array(Array.from({ length: 16 }, (_, i) => i / 15))';
     await ev(`__fake.workers[${first.worker}].emit({ id: ${first.id}, type: 'done', W: 4, H: 4, data: ${depth}, mask: null })`);
     await frame();
-    if (await ev(`__t.shown('edit-group')`)) throw new Error('old job result replaced the new photo (stage went to preview)');
-    eq(await ev(`document.querySelector('#stage-tabs [data-tab="preview"]').disabled`), true, 'Heightmap tab stays disabled');
+    if (await ev(`__t.hasMap()`)) throw new Error('old job result replaced the new photo (stage went to preview)');
+    eq(await ev(`__t.layerNames()`), ['Photo'], 'still the photo alone');
     await ev(`__t.click('btn-analyze')`);
     await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === 2`, 'second job posted');
     const second = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     if (!(second.id > first.id)) throw new Error(`new job id ${second.id} not after ${first.id}`);
     await ev(`__fake.workers[${second.worker}].emit({ id: ${second.id}, type: 'done', W: 4, H: 4, data: ${depth}, mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'current job result shown');
+    await waitFor(`__t.hasMap()`, 'current job result shown');
   });
 
   // Item 5: a worker crash ends "Loading…" with a visible message and returns to the photo.
@@ -472,7 +495,7 @@ async function main() {
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     await ev(`__fake.workers[${job.worker}].fail('out of memory')`);
-    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'back to the photo');
+    await waitFor(`__t.onPhoto() && !__t.shown('progress-box')`, 'back to the photo');
     const msg = await ev(`__t.shown('status-line') ? document.getElementById('status-msg').textContent : ''`);
     if (!/out of memory/.test(msg)) throw new Error(`no visible crash message (status: ${JSON.stringify(msg)})`);
   });
@@ -528,7 +551,7 @@ async function main() {
     eq(await ended(3), true, 'stream that arrived after Close is stopped');
   });
 
-  // The 4-Light window (src/ps-capture.js) hands its depth to the app (onBuild): a relief, undo cleared, the source card says so.
+  // The 4-Light window (src/ps-capture.js) hands its depth to the app (onBuild): a height map layer of its own.
   await test('6b Photometric: four files, Build -> a height map from them', async () => {
     await ev(`__t.click('btn-ps-empty')`);
     eq(await ev(`[__t.shown('ps-modal'), document.getElementById('btn-ps-build').disabled]`), [true, true], 'window open, Build waits for 4 shots');
@@ -552,18 +575,18 @@ async function main() {
     }
     eq(await ev(`[document.getElementById('btn-ps-build').disabled, document.getElementById('btn-ps-build').textContent]`), [false, 'Build Heightmap'], 'Build ready');
     await ev(`__t.click('btn-ps-build')`);
-    await waitFor(`!__t.shown('ps-modal') && !document.getElementById('edit-group').hidden`, 'the height map step');
-    eq(await ev(`[document.getElementById('model-badge').textContent, document.getElementById('src-origin').textContent, document.getElementById('btn-undo').disabled]`),
-      ['Photometric · 4-Light', '4 shots · 512×384', true], 'badge, source card (shots decoded at 512 px wide), no undo yet');
-    eq(await ev(`document.getElementById('src-thumb').src === document.querySelector('#ps-grid img').src`), true, 'the source card shows the first shot');
+    await waitFor(`!__t.shown('ps-modal') && __t.hasMap()`, 'the height map step');
+    eq(await ev(`[document.getElementById('model-badge').textContent, __t.layerNames(), document.getElementById('btn-undo').disabled]`),
+      ['Photometric · 4-Light', ['Photometric'], true], 'badge, its layer, no undo yet (it started the canvas)');
+    await waitFor(`(${autosavedRec})('srcW').then((v) => v === 512)`, 'the shots decoded at 512 px wide (the grid, autosaved)', 8000);
   });
 
   // Item 7: the loaded photo is downscaled once to 2800 px (High detail 4x of the Base model's 700 px); undo memory is capped by bytes.
   await test('7 photo downscaled on load; undo capped by bytes', async () => {
     await loadPhoto(3000, 1500, '#808080', 'big.png');
-    const origin = await ev(`document.getElementById('src-origin').textContent`);
-    if (!origin.includes('2800×1400 (from 3000×1500)')) throw new Error(`source label: ${origin}`);
-    eq(await ev('__t.size()'), [700, 350], 'crop canvas size');
+    await waitFor(`(${autosavedRec})('photoW').then((v) => v === 2800)`, 'the autosave holds the photo at 2800 px', 8000);
+    eq(await ev(`(${autosavedRec})('photoH')`), 1400, 'downscaled to 2800 x 1400 (from 3000 x 1500)');
+    eq(await ev('__t.size()'), [700, 350], 'the photo shown at 700 px');
     await loadPhoto(2048, 2048, '#808080', 'square.png');
     for (let i = 0; i < 15; i++) await ev(`__t.click('btn-flip')`);
     let undos = 0;
@@ -578,9 +601,9 @@ async function main() {
     await sleep(1500); // first autosave
     await ev(`__count.draw2d = 0; const el = document.getElementById('in-brush'); for (let i = 0; i < 20; i++) { el.value = String(3 + i); el.dispatchEvent(new Event('input')); }`);
     await frame();
-    eq(await ev('__count.draw2d'), 1, 'crop redraws for 20 slider inputs in one frame');
+    eq(await ev('__count.draw2d'), 1, 'photo redraws for 20 slider inputs in one frame');
     const c0 = await ev('__count.toBlob');
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); document.getElementById('in-brush').dispatchEvent(new Event('change'))`);
+    await ev(`__t.choose('photo'); document.getElementById('in-brush').dispatchEvent(new Event('change'))`);
     await sleep(1500);
     eq((await ev('__count.toBlob')) - c0, 0, 'encodes for an autosave with an unchanged photo');
     const saved = await ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!(g.result && g.result.photoBlob && g.result.photoBlob.size > 0)); r.result.close(); }; }; })`);
@@ -601,7 +624,7 @@ async function main() {
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     eq((await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).detail, 0, 'default job: High detail Off');
     await ev(`__t.click('btn-cancel-job')`);
-    await waitFor(`__t.shown('crop-group')`, 'back to the photo');
+    await waitFor(`__t.onPhoto()`, 'back to the photo');
     await ev(`__t.setSlider('in-hi-detail', 1)`);
     eq(await ev(`__t.shown('hi-detail-note')`), true, 'the note says what High detail does');
     await ev(`__t.click('btn-analyze')`);
@@ -615,11 +638,11 @@ async function main() {
     eq([await ev(`document.getElementById('progress-msg').textContent`), await ev(`document.getElementById('progress-bar').style.width`)],
       ['Running Small (webgpu)… tile 3 of 6', '50%'], 'tile 3 of 6');
     await ev(`__t.click('btn-cancel-job')`);
-    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'Cancel goes back to the photo');
+    await waitFor(`__t.onPhoto() && !__t.shown('progress-box')`, 'Cancel goes back to the photo');
     eq(await ev(`${w}.terminated`), true, 'Cancel stops the worker between tiles');
     await ev(`${w}.emit({ id: ${job.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
     await frame();
-    eq(await ev(`__t.shown('edit-group')`), false, 'a late result of the cancelled job is ignored');
+    eq(await ev(`__t.hasMap()`), false, 'a late result of the cancelled job is ignored');
   });
 
   // HM-E item 2, then Fred 2026-12-24: the 3D view's light is one button. A tap = the next light (Normal, Low light, Follows
@@ -627,7 +650,7 @@ async function main() {
   await test('E2 3D light: one button, a tap for the next light, press and drag to aim, kept on this device', async () => {
     await loadPhoto(120, 80, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '3d').click()`);
     await waitFor(`__t.shown('btn-light') && !!document.querySelector('#btn-light svg')`, 'the light button in the 3D view, its icon drawn');
     const st = () => ev(`(() => { const c = document.getElementById('light-ctl'), t = document.getElementById('light-tag');
@@ -675,25 +698,29 @@ async function main() {
   });
 
   // HM-E item 3: Simplify mesh is an Export option, off by default; on, the STL is smaller (same mesh code as the tests).
-  await test('S1 brush card: one Height tool with Raise | Lower, the profile chip and its grid, the Custom curve, icons, fits the phone', async () => {
+  await test('S1 toolbar + brush card: Height with Raise | Lower, the photo Erase kind, the profile chip and its grid, the Custom curve, icons, fits the phone', async () => {
     await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await frame();
-    const tool = (b) => ev(`document.querySelector('#brush-tools [data-brush="${b}"]').click()`);
-    const card = () => ev(`(() => { const vis = [...document.querySelectorAll('#brush-tools button')].filter((b) => !b.hidden);
+    const tool = (b) => ev(`__t.tool('${b}')`);
+    const card = () => ev(`(() => { const vis = [...document.querySelectorAll('#tool-bar button')].filter((b) => !b.hidden);
       return { tools: vis.map((b) => b.textContent.trim()), icons: vis.map((b) => b.querySelector('svg')?.dataset.iconRole), small: vis.some((b) => b.getBoundingClientRect().width < 44 || b.getBoundingClientRect().height < 44),
-        rows: new Set(vis.map((b) => Math.round(b.getBoundingClientRect().top))).size, dir: __t.shown('brush-dir'), prof: __t.shown('brush-profile-wrap') }; })()`);
+        rows: new Set(vis.map((b) => Math.round(b.getBoundingClientRect().top))).size, dir: __t.shown('brush-dir'), kind: __t.shown('erase-kind'), prof: __t.shown('brush-profile-wrap') }; })()`);
     await loadPhoto(300, 220, 'quad');
-    await ev(`document.querySelector('#crop-tabs [data-pane="brush"]').click()`);
-    await waitFor(`!!document.querySelector('#brush-tools [data-brush="paint"] svg[data-icon-role]')`, 'the tool icons');
-    await tool('burn');
-    eq(await card(), { tools: ['Crop/Off', 'Paint', 'Burn', 'Blur', 'Erase', 'Magic', 'Restore'], icons: ['brush-crop', 'brush-paint', 'brush-burn', 'brush-blur', 'brush-erase', 'brush-magic', 'brush-restore'], small: false, rows: 1, dir: false, prof: true },
-      'Photo step: 7 tools in one row on the phone, Paint and Burn apart, no switch');
+    await waitFor(`!!document.querySelector('#tool-bar [data-tool="paint"] svg[data-icon-role]')`, 'the tool icons');
+    await tool('paint'); await ev(`document.querySelector('#brush-dir [data-mode="lower"]').click()`);
+    eq(await card(), { tools: ['Select', 'Crop', 'Height', 'Blur', 'Erase', 'Restore', 'Size', 'Tune'], icons: ['brush-off', 'brush-crop', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore', 'tool-size', 'tool-tune'], small: false, rows: 1, dir: true, kind: false, prof: true },
+      'one toolbar: 8 tools in one row on the phone, Height with its Raise | Lower switch');
+    eq(await ev(`__t.shown('photo-opts')`), true, 'the photo chosen: its own settings under the layers');
+    await tool('erase');
+    eq([(await card()).kind, (await card()).prof], [true, true], 'Erase on the photo: Brush | Magic');
+    await ev(`document.querySelector('#erase-kind [data-mode="magic"]').click()`);
+    eq([(await card()).prof, await ev(`__t.shown('brush-size-row')`)], [false, false], 'Magic: one tap by colour, no size or profile');
+    await ev(`document.querySelector('#erase-kind [data-mode="brush"]').click()`);
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '2d').click()`);
-    await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`); await frame();
-    eq(await card(), { tools: ['Select', 'Crop', 'Height', 'Blur', 'Erase', 'Restore'], icons: ['brush-off', 'brush-crop', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true },
-      'Heightmap step: Burn became Height');
-    eq(await ev(`document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode`), 'lower', '... with Lower (it was Burn)');
+    await tool('paint'); await frame();
+    eq([await ev(`__t.layerNames()`), (await card()).dir, (await card()).kind], [['Texture', 'Photo'], true, false], 'the height map chosen: Height, no Erase kind');
+    eq(await ev(`document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode`), 'lower', '... still Lower');
     // the profile: one chip beside Hardness, tapped open to the 9 shapes; a shape picked closes it
     const chip = () => ev(`[document.getElementById('brush-profile-chip').textContent.replace('▾', '').trim(), __t.shown('brush-profile'), __t.shown('brush-curve'), document.querySelector('#brush-profile-chip path')?.getAttribute('d')]`);
     const [name0, open0, , d0] = await chip();
@@ -718,7 +745,7 @@ async function main() {
     eq(await dots(), 6, 'a second tap on it removes it');
     await ev(`__t.click('btn-curve-reset')`); await ev(`__t.setSlider('in-hard', 70)`);
     await tool('erase');
-    eq([(await card()).dir, (await card()).prof], [false, false], 'Erase: no switch, no profile (whole pixels)');
+    eq([(await card()).dir, (await card()).kind, (await card()).prof], [false, false, false], 'Erase on the height map: no switch, no profile (whole pixels)');
     // the strokes: Raise lifts the 2D view's grey under the stroke, Lower takes it down
     await tool('paint'); await ev(`__t.click('brush-profile-chip')`); await ev(`document.querySelector('#brush-profile [data-mode="soft2"]').click()`);
     await ev(`document.querySelector('#brush-dir [data-mode="raise"]').click()`);
@@ -728,21 +755,20 @@ async function main() {
     await ev(`document.querySelector('#brush-dir [data-mode="lower"]').click()`);
     await dragNorm([0.2, 0.5], [0.4, 0.5]); await dragNorm([0.2, 0.5], [0.4, 0.5]); const g2 = await grey();
     if (!(g1 > g0 + 10 && g2 < g1 - 10)) throw new Error(`Raise / Lower: grey ${g0} -> ${g1} -> ${g2}`);
-    // back to the Photo step: Height + Lower is Burn there
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`); await frame();
-    eq(await ev(`document.querySelector('#brush-tools [aria-pressed="true"]').dataset.brush`), 'burn', 'Height + Lower is Burn on the photo');
-    // a PC column: the 7 Photo tools in 2 rows, none under 44 px
+    // the photo chosen again: the same tool (Height, Lower: darkens it)
+    await ev(`__t.choose('photo')`); await frame();
+    eq(await ev(`[document.querySelector('#tool-bar [aria-pressed="true"]').dataset.tool, document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode]`), ['paint', 'lower'], 'the photo: Height + Lower');
+    // a PC: the toolbar is a column at the left, one tool a row, none under 44 px
     await S('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await frame();
-    eq([(await card()).rows, (await card()).small], [2, false], 'PC column: 4 + 3');
+    eq([(await card()).rows, (await card()).small], [8, false], 'PC: a column of 8');
   });
-  await test('S2 Heightmap crop: a box on the 2D view, Apply crop trims the relief and the photo box, one undo step', async () => {
+  await test('S2 crop on the height map: a box on the 2D view, Apply crop trims the relief and the photo box, one undo step', async () => {
     await loadPhoto(400, 300, '#808080'); // grey: __t.cropBox() finds the box by it
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '3d').click()`);
-    await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`);
     const [w0, h0] = await ev(`__t.size()`);
-    await ev(`document.querySelector('#brush-tools [data-brush="crop"]').click()`); await frame();
+    await ev(`__t.tool('crop')`); await frame();
     eq(await ev(`[__t.shown('hm-crop-row'), document.getElementById('btn-hm-crop').disabled, __t.shown('brush-profile-wrap'), __t.shown('brush-size-row'), document.querySelector('#view-switch [aria-pressed="true"]').dataset.mode]`),
       [true, true, false, false, '2d'], 'Crop: its row (nothing to crop yet), no profiles or sliders, the 2D view');
     await dragNorm([0.99, 0.5], [0.5, 0.2]); // the right side's handle to the middle: the left half stays (the side only moves)
@@ -755,16 +781,17 @@ async function main() {
     near((await ev(`__t.size()`))[0] / (await ev(`__t.size()`))[1], w0 / h0, 0.02, 'Undo: the whole relief again');
     await ev(`__t.click('btn-redo')`); await frame();
     near((await ev(`__t.size()`))[0] / (await ev(`__t.size()`))[1], (w0 / h0) / 2, 0.06, 'Redo: cropped again');
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
-    await waitFor(`__t.shown('crop-group')`, 'the Photo step');
-    eq(await ev(`document.querySelector('#brush-tools [aria-pressed="true"]').dataset.brush`), 'off', 'no Crop tool on the Photo step');
-    await ev(`document.querySelector('#crop-tabs [data-pane="prep"]').click()`); await frame();
-    nearBox(await ev(`__t.cropBox()`), { x0: 0, x1: 0.5, y0: 0, y1: 1 }, 'the photo box follows (a new Analyze reads the same place)');
+    // the photo box follows (a new Analyze reads the same place): the photo alone shows its crop, the left half (400 x 300)
+    await ev(`__t.tool('off')`);
+    await ev(`document.querySelector('#layer-list [data-id="analysis"] .layer-eye').click()`);
+    await ev(`document.querySelector('#layer-list [data-id="photo"] .layer-eye').click(); __t.choose('photo')`); await frame();
+    const [pw, ph] = await ev(`__t.size()`);
+    near(pw / ph, (400 / 300) / 2, 0.06, 'the photo shows the left half');
   });
   await test('E3 simplify mesh: off by default, smaller STL when on', async () => {
     await loadPhoto(160, 120, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`(() => { window.__stl = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__stl.push(b); return make(b); };
       HTMLAnchorElement.prototype.click = function () {}; document.getElementById('btn-export').click(); })()`);
     eq([await ev(`document.getElementById('in-simplify').checked`), await ev(`__t.shown('simplify-tol-row')`)], [false, false], 'off, no tolerance shown');
@@ -787,7 +814,7 @@ async function main() {
   await test('E4 bit preview: off by default, tints the 2D view, exports unchanged, diameter follows the unit', async () => {
     await loadPhoto(160, 120, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`__t.setSlider('in-cut', 0)`); await frame();
     await ev(`(() => { window.__blobs = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return make(b); };
       HTMLAnchorElement.prototype.click = function () {}; document.getElementById('btn-export').click(); })()`);
@@ -820,7 +847,7 @@ async function main() {
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     const dome = `Float32Array.from({ length: 640 * 480 }, (_, k) => { const x = k % 640, y = Math.floor(k / 640), r2 = ((x - 320) / 260) ** 2 + ((y - 240) / 200) ** 2; return r2 < 1 ? Math.sqrt(1 - r2) : 0; })`;
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 640, H: 480, data: ${dome}, mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`(() => { for (const [id, v] of [['in-width', '128'], ['in-res', '5'], ['in-base', '2']]) { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); } })()`);
     await frame();
     eq(await ev(`document.getElementById('val-res').textContent`), '5.0 px/mm · 640×480', 'export grid 640 x 480');
@@ -836,7 +863,7 @@ async function main() {
     await waitFor(`/Simplifying… pass 1, [0-9]+%/.test(document.getElementById('progress-msg').textContent) && __t.shown('progress-box')`, 'progress', 20000);
     const shownMsg = await ev(`document.getElementById('progress-msg').textContent`);
     await ev(`__t.click('btn-cancel-job')`);
-    eq([await ev(`__t.shown('progress-box')`), await ev(`__t.shown('edit-group')`)], [false, true], 'Cancel hides the progress and keeps the height map');
+    eq([await ev(`__t.shown('progress-box')`), await ev(`__t.hasMap()`)], [false, true], 'Cancel hides the progress and keeps the height map');
     await sleep(3000);
     eq(await ev('window.__stl.length'), 0, `no STL after Cancel (progress was "${shownMsg}")`);
     // A full run: measure the page's longest task from the click to the download.
@@ -857,11 +884,11 @@ async function main() {
   await test('E6 bit preview: no tint work while dragging a slider, back on release (12.7 mm V)', async () => {
     await loadPhoto(800, 600, 'quad'); // Texture Relief 640 x 480: the tint's grid is the full 360 x 270
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`(() => { document.getElementById('btn-export').click();
       const s = document.getElementById('in-bit-shape'); s.value = 'v'; s.dispatchEvent(new Event('change'));
       const d = document.getElementById('in-bit-dia'); d.value = '12.7'; d.dispatchEvent(new Event('change'));
-      __t.click('in-bit-show'); document.getElementById('btn-export-close').click(); document.querySelector('#edit-tabs [data-pane="size"]').click(); })()`);
+      __t.click('in-bit-show'); document.getElementById('btn-export-close').click(); __t.tool('size'); })()`);
     await frame();
     const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
     const before = await tinted();
@@ -908,7 +935,7 @@ async function main() {
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     eq([job.model, job.mobile, job.detail], ['auto', true, 0], 'job message model/mobile/detail');
     await ev(`__t.click('btn-cancel-job')`);
-    await waitFor(`__t.shown('crop-group')`, 'back on the photo');
+    await waitFor(`__t.onPhoto()`, 'back on the photo');
     // High detail on a phone / tablet: offered (Off by default), sent, and the note says it is slow there.
     eq([await ev(`__t.shown('in-hi-detail')`), await ev(`document.getElementById('in-hi-detail').value`)], [true, '0'], 'High detail offered, Off');
     await ev(`__t.setSlider('in-hi-detail', 1); __t.click('btn-analyze')`);
@@ -918,7 +945,7 @@ async function main() {
     if (!/On a phone this can take several minutes[.]/.test(await ev(`document.getElementById('hi-detail-note').textContent`))) throw new Error('no phone line in the High detail note');
     // Grid limits as on a PC: 5 px/mm, cap 800 (was 4.5 and 480 on phones).
     await ev(`__fake.workers[${hi.worker}].emit({ id: ${hi.id}, type: 'done', W: 1000, H: 750, data: Float32Array.from({ length: 750000 }, (_, k) => (k % 1000) / 999), mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     eq(await ev(`document.getElementById('in-res').max`), '5', 'Resolution up to 5 px/mm');
     await ev(`(() => { const w = document.getElementById('in-width'); w.value = '200'; w.dispatchEvent(new Event('input', { bubbles: true })); w.dispatchEvent(new Event('change', { bubbles: true })); })(); __t.setSlider('in-res', 5)`);
     await frame();
@@ -930,7 +957,7 @@ async function main() {
   await test('12 base 0: holes implied, STEP refused in words, no empty STL', async () => {
     await loadPhoto(120, 80, '#808080'); // flat photo -> texture relief that is 0 everywhere
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await ev(`(() => { window.__dl = 0; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { window.__dl++; return; } return click.call(this); }; })()`);
     const state = () => ev(`(() => { const h = document.getElementById('in-holes'), s = document.getElementById('btn-step'), n = document.getElementById('step-note'), t = document.getElementById('holes-hint');
       return { holes: h.checked, holesDisabled: h.disabled, hint: t.hidden ? '' : t.textContent, step: s.disabled, stepNote: n.hidden ? '' : n.textContent }; })()`);
@@ -964,7 +991,7 @@ async function main() {
     // 60 x 40 depth: rows 0..19 a ramp (0 -> 0.3 left to right); rows 20..39 the same ramp plus a 0.5 block in columns 45..59 (peak 0.8).
     const depth = `Float32Array.from({ length: 2400 }, (_, k) => { const i = k % 60, j = Math.floor(k / 60); return 0.3 * i / 59 + (j >= 20 && i >= 45 ? 0.5 : 0); })`;
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: ${depth}, mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0)`); await frame();
     // Relief 0..1 = 0..0.8 of the depth; the ramp rises 0.3 / 0.8 of Depth Z (12 mm) over the 120 mm width.
     const lean = -(Math.atan((0.375 * 12) / 120) * 180) / Math.PI;
@@ -997,7 +1024,7 @@ async function main() {
     await ev(`document.getElementById('in-rot-x').dispatchEvent(new Event('change', { bubbles: true }))`);
     await sleep(1600); // autosave (1 s after the change)
     await S('Page.navigate', { url: `${base}/index.html` }); // same storage: the autosaved project comes back
-    await waitFor(`document.readyState === 'complete' && __t.shown('edit-group')`, 'restored project', 8000);
+    await waitFor(`document.readyState === 'complete' && __t.hasMap()`, 'restored project', 8000);
     await frame();
     eq([(await rotVals())[0], await spread()], [String(Number(lean.toFixed(3))), flat], 'the project keeps Rotate X after a reload');
   });
@@ -1010,7 +1037,7 @@ async function main() {
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     const depth = `Float32Array.from({ length: 2400 }, (_, k) => { const i = k % 60, j = Math.floor(k / 60); return 0.5 + 0.4 * Math.sin(i / 6) * Math.cos(j / 5); })`;
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: ${depth}, mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`document.getElementById('in-base').value = '2'; document.getElementById('in-base').dispatchEvent(new Event('change'))`); await frame(); // Holes can be toggled
     const look = () => ev(`(() => { const v = []; for (let y = 2; y < 40; y += 6) for (let x = 2; x < 60; x += 6) v.push(__t.px(x, y)[0]); return v.join(','); })()`);
     const val = (id) => ev(`(() => { const e = document.getElementById('${id}'); return e.type === 'checkbox' ? String(e.checked) : e.value; })()`);
@@ -1029,7 +1056,12 @@ async function main() {
       eq(await val(steps[k][0]), before[k], `undo ${steps[k][0]}`);
       eq(await look(), looks[k], `undo ${steps[k][0]}: relief as before that change`);
     }
-    eq(await ev(`document.getElementById('btn-undo').disabled`), true, 'one undo step per change, no more');
+    // one undo step per change, no more: the step left is the analysis itself (Undo would take the height map away)
+    eq(await ev(`document.getElementById('btn-undo').disabled`), false, 'the analysis is the step before');
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq([await ev(`__t.hasMap()`), await ev(`document.getElementById('btn-undo').disabled`)], [false, true], 'one undo step per change, no more (the last one: the analysis)');
+    await ev(`__t.click('btn-redo')`); await frame();
+    eq(await ev(`__t.hasMap()`), true, 'Redo: the height map back');
     for (let k = 0; k < steps.length; k++) {
       await ev(`__t.click('btn-redo')`); await frame();
       eq(await val(steps[k][0]), after[k], `redo ${steps[k][0]}`);
@@ -1041,7 +1073,7 @@ async function main() {
   await test('15 old project: Contrast 200% loads as Midtones +80, Contrast 100%', async () => {
     await loadPhoto(120, 80, '#808080');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`document.getElementById('in-cut').dispatchEvent(new Event('change', { bubbles: true }))`);
     // Fire the pending (debounced) autosave now and wait for the save it makes: an earlier save's record would pass at once,
     // and the pending one would then land on top of the edit below (a race that lost on a busy machine).
@@ -1051,7 +1083,7 @@ async function main() {
       const st = r.result.transaction('projects', 'readwrite').objectStore('projects'), g = st.get('__autosave__');
       g.onsuccess = () => { const rec = g.result; rec.settings.contrast = '200'; delete rec.settings.midtones; delete rec.settings.edgeKeep; delete rec.settings.detail; delete rec.guide; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
     await S('Page.navigate', { url: `${base}/index.html` });
-    await waitFor(`document.readyState === 'complete' && __t.shown('edit-group')`, 'restored project', 8000);
+    await waitFor(`document.readyState === 'complete' && __t.hasMap()`, 'restored project', 8000);
     eq(await ev(`[document.getElementById('in-mid').value, document.getElementById('in-contrast').value]`), ['80', '100'], 'old Contrast 200% -> Midtones +80, Contrast 100%');
     eq(await ev(`['in-edge', 'in-detail'].map((id) => document.getElementById(id).value).concat(document.getElementById('detail-fld').hidden)`), ['0', '0', true],
       'saved before Edge keep and Detail: both 0%; no photo guide kept, so Detail is hidden');
@@ -1064,7 +1096,7 @@ async function main() {
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: Float32Array.from({ length: 2400 }, (_, k) => (k % 60) / 59), mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0)`); await frame();
     const look = () => ev(`(() => { const v = []; for (let x = 1; x < 60; x += 4) v.push(__t.px(x, 20)[0]); return v.join(','); })()`);
     eq(await ev(`!document.getElementById('realism-fld').hidden`), true, 'shown for AI depth');
@@ -1074,8 +1106,8 @@ async function main() {
     if (real === before) throw new Error('Depth realism 100% changed nothing on AI depth');
     const mid = await ev(`__t.px(15, 20)[0]`), mid0 = Number(before.split(',')[4]);
     if (!(mid > mid0)) throw new Error(`a quarter of the way up the nearness ramp should rise with realism (${mid0} -> ${mid})`);
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`__t.choose('photo'); document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.hasMap()`, 'texture height map');
     eq(await ev(`[document.getElementById('realism-fld').hidden, document.getElementById('in-realism').value]`), [true, '100'], 'hidden for Texture Relief (value kept)');
     const tex100 = await look();
     await ev(`document.getElementById('in-realism').value = '0'; document.getElementById('in-realism').dispatchEvent(new Event('input'))`); await frame();
@@ -1089,14 +1121,14 @@ async function main() {
       x.fillStyle = '#303030'; x.fillRect(0, 0, 60, 80); x.fillStyle = '#d0d0d0'; x.fillRect(60, 0, 60, 80);
       const b = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([b], 'halves.png', { type: 'image/png' }));
       const i = document.getElementById('file-input'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
-    await waitFor(`__t.shown('crop-group') && document.getElementById('src-origin').textContent.includes('120×80')`, 'crop stage');
+    await waitFor(`__t.onPhoto() && __t.size().join() === '120,80'`, 'the photo');
     await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     // 120 x 80 depth: a step at x = 60 under the photo's edge, another at x = 30 where the photo is flat, plus noise.
     await ev(`(() => { let s = 7; const r = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648) - 0.5;
       __fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 120, H: 80, data: Float32Array.from({ length: 9600 }, (_, k) => 0.2 + ((k % 120) >= 30 ? 0.25 : 0) + ((k % 120) >= 60 ? 0.25 : 0) + 0.06 * r()), mask: null }); })()`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 4)`); await frame();
     // Share of a step that happens between columns x - 1 and x, measured against the plateaus 12 px either side.
     const share = (x) => ev(`(() => { let j = 0, l = 0, r = 0; for (let y = 10; y < 70; y++) { j += __t.px(${x}, y)[0] - __t.px(${x - 1}, y)[0]; l += __t.px(${x - 12}, y)[0]; r += __t.px(${x + 12}, y)[0]; } return j / (r - l); })()`);
@@ -1114,13 +1146,13 @@ async function main() {
       x.putImageData(im, 0, 0);
       const b = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([b], 'stripes.png', { type: 'image/png' }));
       const i = document.getElementById('file-input'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
-    await waitFor(`__t.shown('crop-group') && document.getElementById('src-origin').textContent.includes('120×80')`, 'crop stage');
+    await waitFor(`__t.onPhoto() && __t.size().join() === '120,80'`, 'the photo');
     await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     // Flat at mid-height; one pixel at 0 and one at 1 set the depth's range.
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 120, H: 80, data: Float32Array.from({ length: 9600 }, (_, k) => (k === 0 ? 0 : k === 9599 ? 1 : 0.5)), mask: null })`);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0); __t.setSlider('in-detail', 0)`); await frame();
     eq(await ev(`!document.getElementById('detail-fld').hidden`), true, 'shown when the photo lines up with the depth');
     const row = () => ev(`(() => { const v = []; for (let x = 16; x < 104; x++) v.push(__t.px(x, 40)[0]); return v; })()`);
@@ -1137,13 +1169,12 @@ async function main() {
     eq(await row(), flat, 'Detail 0% gives back the depth as it was');
   });
 
-  // Header: steps Photo > Analyze > Heightmap, Analyze with its own look, file actions in their own group; nothing clipped
-  // and no sideways scroll at phone portrait / landscape sizes.
-  await test('H1 header: steps group, Analyze distinct, file group; fits at 390 x 844 and 844 x 390', async () => {
+  // Header: Analyze (its own look), the view switch and Undo / Redo together, file actions in their own group (no steps:
+  // one canvas of layers); nothing clipped and no sideways scroll at phone portrait / landscape sizes.
+  await test('H1 header: Analyze distinct, view + undo, file group; fits at 390 x 844 and 844 x 390', async () => {
     await loadPhoto(400, 300, 'quad');
-    eq(await ev(`[...document.querySelectorAll('#stage-tabs button')].map((b) => b.dataset.tab || b.id)`), ['crop', 'btn-analyze', 'preview'], 'step order');
+    eq(await ev(`[...document.querySelector('.hdr-flow').children].map((b) => b.id)`), ['btn-analyze', 'view-switch', 'undo-redo'], 'Analyze, view, undo');
     eq(await ev(`[...document.querySelectorAll('.hdr-files button')].map((b) => b.id)`), ['btn-clear', 'btn-projects', 'btn-camera', 'btn-upload', 'btn-export'], 'file group (Clear canvas first, Export last)');
-    eq(await ev(`!!document.getElementById('view-switch').closest('.hdr-flow')`), true, 'view switch beside the steps');
     const bg = (id) => `getComputedStyle(document.getElementById('${id}')).backgroundColor`;
     const looks = await ev(`[${bg('btn-analyze')}, ${bg('btn-upload')}, ${bg('btn-projects')}, !!document.querySelector('#btn-analyze svg')]`);
     if (looks[0] === looks[1] || looks[0] === looks[2] || !looks[3]) throw new Error(`Analyze must look its own (colour + icon): ${JSON.stringify(looks)}`);
@@ -1161,14 +1192,14 @@ async function main() {
         eq(await fits(), { scroll: 0, bad: [] }, `header at ${w} x ${h}`);
       }
       eq(await ev(`[document.getElementById('btn-projects').getAttribute('aria-label'), getComputedStyle(document.querySelector('#btn-projects .lbl')).display]`), ['Projects', 'none'], 'icon-only file actions keep their names');
-      // the Heightmap step adds Export (and Clear stays): still one row of buttons inside the screen
+      // with a height map: still one row of buttons inside the screen
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
       await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-      await waitFor(`__t.shown('edit-group') && __t.shown('btn-export')`, 'height map with Export');
+      await waitFor(`__t.hasMap() && __t.shown('btn-export')`, 'height map with Export');
       for (const [w, h] of [[390, 844], [844, 390]]) {
         await S('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
         await frame();
-        eq(await fits(), { scroll: 0, bad: [] }, `Heightmap step header at ${w} x ${h}`);
+        eq(await fits(), { scroll: 0, bad: [] }, `header with a height map at ${w} x ${h}`);
       }
     } finally {
       await S('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1199,14 +1230,14 @@ async function main() {
     await ev(`${w}.emit({ id: ${job.id}, type: 'progress', phase: 'infer', tile: 3, tiles: 4, backend: 'wasm', modelLabel: 'Small' })`);
     eq(await title(), '75% · HeightMap Studio', 'tile progress in the title');
     await ev(`${w}.emit({ id: ${job.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
-    eq([await ev(`__t.shown('edit-group')`), await ev(`__t.shown('progress-box')`), await title()], [true, false, '✓ Height map ready · HeightMap Studio'], 'result applied while hidden');
+    eq([await ev(`__t.hasMap()`), await ev(`__t.shown('progress-box')`), await title()], [true, false, '✓ Height map ready · HeightMap Studio'], 'result applied while hidden');
     await setHidden(false);
-    eq([await title(), await ev(`__t.shown('edit-group')`), await ev('__fake.posted.filter((m) => m.op === "depth").length')], ['HeightMap Studio', true, 1], 'back: title restored, height map there, nothing re-sent');
+    eq([await title(), await ev(`__t.hasMap()`), await ev('__fake.posted.filter((m) => m.op === "depth").length')], ['HeightMap Studio', true, 1], 'back: title restored, height map there, nothing re-sent');
   });
 
   await test('B2 worker stopped while away: starts again once on return, same photo / crop / model / High detail', async () => {
     await loadPhoto(400, 300, 'quad');
-    await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to the white quarter
+    await cropFromCorner([0.6, 0.6]); // crop to the white quarter
     await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })(); __t.setSlider('in-hi-detail', 3); __t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const first = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
@@ -1224,12 +1255,12 @@ async function main() {
     await setHidden(true);
     await ev(`__fake.workers[${again.worker}].fail('killed again')`);
     await setHidden(false);
-    await waitFor(`__t.shown('crop-group') && !__t.shown('progress-box')`, 'back on the photo after a second stop');
+    await waitFor(`__t.onPhoto() && !__t.shown('progress-box')`, 'back on the photo after a second stop');
     eq(await ev('__fake.posted.filter((m) => m.op === "depth").length'), 2, 'no second restart');
     if (!/killed again/.test(await ev(`document.getElementById('status-msg').textContent`))) throw new Error('no crash message after the second stop');
     // A late reply of the first (stopped) worker is ignored.
     await ev(`__fake.workers[${first.worker}].emit({ id: ${first.id}, type: 'done', W: 4, H: 4, data: new Float32Array(16).fill(0.5), mask: null })`);
-    eq(await ev(`__t.shown('edit-group')`), false, 'late reply of the stopped job ignored');
+    eq(await ev(`__t.hasMap()`), false, 'late reply of the stopped job ignored');
   });
 
   // High detail slider: Off / 2x / 3x / 4x sends that level; the note counts the passes for this crop and says when the
@@ -1243,7 +1274,7 @@ async function main() {
       await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === ${step + 1}`, `job ${label}`);
       eq([(await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`)).detail, await ev(`document.getElementById('val-hi-detail').textContent`)], [level, label], `slider ${label}`);
       await ev(`__t.click('btn-cancel-job')`);
-      await waitFor(`__t.shown('crop-group')`, 'back on the photo');
+      await waitFor(`__t.onPhoto()`, 'back on the photo');
     }
     // 1600 x 1200 with Small (518 px): 2x 1036 x 777 -> 6 tiles, 3x 1554 x 1166 -> 12, 4x the crop own 1600 px -> 12 (+1 run each).
     const n4 = await note();
@@ -1252,8 +1283,8 @@ async function main() {
     const n3 = await note();
     eq(n3, 'Sharper detail. Each step is slower and uses more memory. For this crop: 2× = 7 AI runs, 3× = 13, 4× = 13.', '3x fits a 1600 px crop: no warning');
     eq(await ev(`document.getElementById('in-hi-detail').value`), '2', 'the level is kept');
-    // from the very corner: Undo / Redo are in the steps row now, nothing covers the crop box's handle
-    await dragNorm([0.01, 0.01], [0.6, 0.6]); // crop to 640 x 480
+    // from the very corner: nothing covers the crop box's handle
+    await cropFromCorner([0.6, 0.6]); // crop to 640 x 480
     const small = await note();
     if (!small.endsWith('This crop is too small for 3× to add detail (same as 2×).')) throw new Error(`3x on a 640 px crop: ${small}`);
     // A whole large photo (3000 x 2250, kept at 2800 x 2100) gets the full 4x with both models: no "small" note.
@@ -1272,7 +1303,7 @@ async function main() {
     await loadPhoto(120, 80, '#808080');
     await ev(`document.getElementById('in-model').value = 'small'`);
     const analyze = async (n) => {
-      await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); __t.click('btn-analyze')`);
+      await ev(`__t.choose('photo'); __t.click('btn-analyze')`);
       await waitFor(`__fake.posted.filter((m) => m.op === 'depth').length === ${n}`, `job ${n} posted`);
       return ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
     };
@@ -1280,7 +1311,7 @@ async function main() {
     const dead = (j) => ev(`__fake.workers[${j.worker}].terminated`);
     const a = await analyze(1);
     await finish(a);
-    await waitFor(`__t.shown('edit-group')`, 'height map');
+    await waitFor(`__t.hasMap()`, 'height map');
     await ev(`__clock.advance(${9.9 * MIN})`);
     eq(await dead(a), false, 'kept at 9.9 min');
     await ev(`__clock.advance(${0.2 * MIN})`);
@@ -1290,7 +1321,7 @@ async function main() {
     const b = await analyze(2);
     if (b.worker === a.worker) throw new Error('Analyze after the free must start a new worker');
     await finish(b);
-    await waitFor(`__t.shown('edit-group')`, 'height map 2');
+    await waitFor(`__t.hasMap()`, 'height map 2');
     // A job started at minute 9 keeps the worker past minute 10, and the 10 minutes count again from its end.
     await ev(`__clock.advance(${9 * MIN})`);
     const c = await analyze(3);
@@ -1298,7 +1329,7 @@ async function main() {
     await ev(`__clock.advance(${2 * MIN})`);
     eq(await dead(b), false, 'kept while a job runs (minute 11)');
     await finish(c);
-    await waitFor(`__t.shown('edit-group')`, 'height map 3');
+    await waitFor(`__t.hasMap()`, 'height map 3');
     await ev(`__clock.advance(${9.9 * MIN})`);
     eq(await dead(b), false, 'kept 9.9 min after the last job');
     await ev(`__clock.advance(${0.2 * MIN})`);
@@ -1306,7 +1337,7 @@ async function main() {
     // A phone froze the timers while away: the check runs when the page is shown again. Not a "died while away" case.
     const d = await analyze(4);
     await finish(d);
-    await waitFor(`__t.shown('edit-group')`, 'height map 4');
+    await waitFor(`__t.hasMap()`, 'height map 4');
     await setHidden(true);
     await ev(`__clock.skip(${11 * MIN})`);
     eq(await dead(d), false, 'timers frozen: still loaded while hidden');
@@ -1325,7 +1356,7 @@ async function main() {
 
   await test('C1 page closed during an analysis: started again once on the next start; a second cut-off is not', async () => {
     await loadPhoto(400, 300, 'quad');
-    await dragNorm([0.01, 0.01], [0.6, 0.6]); // the white quarter
+    await cropFromCorner([0.6, 0.6]); // the white quarter
     await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })(); __t.setSlider('in-hi-detail', 1); __t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
     const first = (await depthPosts()).at(-1);
@@ -1343,7 +1374,7 @@ async function main() {
     await waitFor(`__t.shown('status-line') && /stopped twice/.test(document.getElementById('status-msg').textContent)`, 'stopped-twice message');
     eq(await ev(`document.getElementById('status-msg').textContent`), 'The last analysis stopped twice before finishing. Try a lower High detail or a smaller model.', 'message');
     await sleep(500);
-    eq([(await depthPosts()).length, await ev(`__t.shown('crop-group')`)], [0, true], 'no third start; the photo is back');
+    eq([(await depthPosts()).length, await ev(`__t.onPhoto()`)], [0, true], 'no third start; the photo is back');
     for (let i = 0; i < 40 && (await pendingSaved()) !== 'null'; i++) await sleep(50);
     eq(await pendingSaved(), 'null', 'record cleared');
     await reopen();
@@ -1361,10 +1392,10 @@ async function main() {
     for (let i = 0; i < 40 && (await pendingSaved()) !== 'null'; i++) await sleep(50);
     eq(await pendingSaved(), 'null', 'done clears it');
     await reopen();
-    await waitFor(`__t.shown('edit-group')`, 'the height map is back');
+    await waitFor(`__t.hasMap()`, 'the height map is back');
     await sleep(400);
     eq([(await depthPosts()).length, await ev(`__t.shown('status-line')`)], [0, false], 'after done: no restart');
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click(); __t.click('btn-analyze')`);
+    await ev(`__t.choose('photo'); __t.click('btn-analyze')`);
     await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job 2 posted');
     for (let i = 0; i < 40 && (await pendingSaved()) === 'null'; i++) await sleep(50);
     eq(JSON.parse(await pendingSaved()).restarts, 0, 'pending while it runs');
@@ -1428,7 +1459,7 @@ async function main() {
     await ev(`__t.click('btn-proj-close')`);
     await loadPhoto(400, 300, 'quad', 'beta.png');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     for (let i = 0; i < 60 && !(await autosaved()); i++) await sleep(50);
     eq(await autosaved(), true, 'the autosave record exists');
     await openProjects();
@@ -1457,7 +1488,7 @@ async function main() {
     await saveAs('beta');
     eq((await cards()).map((c) => c.name), ['beta', 'alpha'], 'two cards');
     await tapAt('#proj-list .proj-card:nth-child(2) .proj-name'); // a tap on the card (not on a button)
-    await waitFor(`!__t.shown('proj-modal') && document.getElementById('src-name').textContent === 'alpha'`, 'alpha opened and the window closed');
+    await waitFor(`!__t.shown('proj-modal') && (() => { const c = document.getElementById('view-2d'); return __t.px(c.width >> 1, c.height >> 1).join() === '255,0,0'; })()`, 'alpha opened and the window closed');
     await frame();
     eq(await ev(`(() => { const c = document.getElementById('view-2d'); return __t.px(c.width >> 1, c.height >> 1); })()`), [255, 0, 0], 'the red photo is back');
     // Esc closes; a click on the backdrop closes; a click inside the window does not.
@@ -1601,7 +1632,7 @@ async function main() {
     await waitFor(`document.getElementById('proj-trail').textContent.includes('Wood signs')`, 'inside the folder again');
     await ev(`(() => { const dt = new DataTransfer(); dt.items.add(new File([window.__dl.blob], 'red sign.hmproj'));
       const i = document.getElementById('proj-file-in'); i.files = dt.files; i.dispatchEvent(new Event('change')); })()`);
-    await waitFor(`!__t.shown('proj-modal') && document.getElementById('src-name').textContent === 'red sign'`, 'the file opened');
+    await waitFor(`!__t.shown('proj-modal') && (() => { const c = document.getElementById('view-2d'); return __t.px(c.width >> 1, c.height >> 1).join() === '255,0,0'; })()`, 'the file opened');
     await frame();
     eq(await ev(`(() => { const c = document.getElementById('view-2d'); return __t.px(c.width >> 1, c.height >> 1); })()`), [255, 0, 0], 'the red photo from the file');
     await openProjects();
@@ -1642,7 +1673,7 @@ async function main() {
     await ev(`(() => { const w = document.getElementById('in-new-w'); w.value = '100'; w.dispatchEvent(new Event('input')); document.getElementById('in-new-h').value = '50'; })()`);
     eq(await ev(`document.querySelector('#new-tpls .tpl[aria-pressed="true"] b').textContent`), 'Custom', 'typing a size picks Custom');
     await ev(`__t.setSlider('in-new-base', 50); __t.click('btn-new-start')`);
-    await waitFor(`!__t.shown('new-modal') && __t.shown('edit-group')`, 'the blank canvas, ready to draw on');
+    await waitFor(`!__t.shown('new-modal') && __t.hasMap()`, 'the blank canvas, ready to draw on');
     eq([await ev(`document.getElementById('in-width').value`), await ev(`__t.shown('btn-export')`), await ev(`__t.shown('btn-clear')`)], ['100', true, true], 'Width follows the new size; Export and Clear in the header');
     // Export window: the PNG of a flat 50 % canvas is mid grey (absolute heights: no stretch to the floor).
     await ev(`__t.click('btn-export')`);
@@ -1654,14 +1685,14 @@ async function main() {
     await key('Escape', 'Escape');
     eq(await ev(`__t.shown('export-modal')`), false, 'Esc closes the Export window');
     // Brush size in the app's unit: Size 12 on a 100 mm relief = 2 * 12 / 320 * 100 = 7.5 mm across.
-    await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`);
+    await ev(`__t.tool('paint')`);
     eq(await ev(`document.getElementById('val-brush').textContent`), '7.5 mm', 'brush diameter in mm');
     // Clear canvas: everything goes in one step; Undo brings it back.
     await ev(`__t.click('btn-clear')`);
     await waitFor(`__t.shown('empty-state')`, 'the empty screen');
     eq([await ev(`__t.shown('btn-undo')`), await ev(`document.getElementById('btn-undo').disabled`), await ev(`__t.shown('btn-export')`)], [true, false, false], 'Undo offered after Clear canvas');
     await ev(`__t.click('btn-undo')`);
-    await waitFor(`__t.shown('edit-group') && document.getElementById('in-width').value === '100'`, 'the canvas back after Undo');
+    await waitFor(`__t.hasMap() && document.getElementById('in-width').value === '100'`, 'the canvas back after Undo');
     await ev(`__t.click('btn-clear')`);
     await waitFor(`__t.shown('empty-state')`, 'cleared again');
     await loadPhoto(120, 80, 'quad');
@@ -1673,7 +1704,7 @@ async function main() {
     // window (760 x 900) is the stacked layout.
     await loadPhoto(120, 80, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     const geo = () => ev(`(() => { const m = document.querySelector('main').getBoundingClientRect(), h = document.getElementById('split-handle').getBoundingClientRect(),
       a = document.querySelector('main > aside'), s = document.getElementById('stage').getBoundingClientRect();
       return { main: m.height, top: m.top, bottom: m.bottom, handle: h.height, hy: h.top + h.height / 2, aside: a.offsetParent ? a.getBoundingClientRect().height : 0, stage: s.height,
@@ -1723,7 +1754,7 @@ async function main() {
   const toHeightmap = async () => {
     await loadPhoto(120, 80, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await waitFor(`__t.hasMap()`, 'texture height map');
     await espReady();
   };
   const linkBoard = async () => {
@@ -1738,7 +1769,7 @@ async function main() {
     walk((__board.layout().drawers ?? []).find((d) => d.id === ${JSON.stringify(id)})?.items); return out; })()`);
   const onScreen = () => ev(`(() => { const a = document.querySelector('aside'); return {
     aside: getComputedStyle(a).display !== 'none', full: document.querySelector('main').classList.contains('esp-full'),
-    tabs: [...document.querySelectorAll('#edit-tabs button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.dataset.pane),
+    tabs: [...document.querySelectorAll('#tool-bar button')].filter((b) => getComputedStyle(b).display !== 'none' && ['paint', 'size', 'tune'].includes(b.dataset.tool)).map((b) => b.dataset.tool),
     placed: [...document.querySelectorAll('[data-esp-placed="device"]')].map((e) => e.id) }; })()`);
 
   // the Board menu's settings (client boardSettings, Fred 2026-12-23): its page rows, its mode tiles, its picture
@@ -1751,13 +1782,13 @@ async function main() {
     await toHeightmap();
     await linkBoard();
     eq(await pages(), [], 'nothing on the board until the user chooses');
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt'], placed: [] }, 'every setting still on screen');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['paint', 'size', 'tune'], placed: [] }, 'every setting still on screen');
     // the first link opens the Board menu (client openMenu): the state, the modes, the pages of this step, the keys
     await waitFor(`!!document.querySelector('.esp-menu')`, 'the first link opens the Board menu');
     eq(await ev(`document.querySelector('.esp-menu-title')?.textContent`), 'Linked · Wi-Fi', 'the menu: linked over Wi-Fi');
     const m = await menu();
     eq([m.rows, m.offBoxes, m.mode, m.more], [['Size', 'Tune', 'Brush', 'Export', 'View', 'Canvas'], 12, 'Screen', false],
-      'the Heightmap step\'s pages, an "Off the app" box for each (View and Canvas too), Screen mode, no window of our own');
+      'the pages (the height map chosen), an "Off the app" box for each (View and Canvas too), Screen mode, no window of our own');
     eq(await ev(`[...document.querySelectorAll('.esp-menu .esp-settings-row select')].map((s) => s.value)`), ['next', 'canvas', ''], 'BOOT: next page; PWR: Canvas / settings; nothing to swap with');
     eq(await ev(`document.activeElement === document.querySelector('.esp-menu')`), true, 'the menu holds the focus, not Disconnect (Enter must not disconnect)');
     await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
@@ -1787,7 +1818,7 @@ async function main() {
     await ev(`__esp.link.openMenu()`); await frame(); await ev(`__esp.link.closeMenu()`);
     const ids = await ev(`__board.ids('tune')`);
     for (const id of ['in-rot-x', 'btn-rot-reset', 'in-cut', 'in-contrast', 'in-mid', 'in-sink', 'in-smooth', 'in-edge', 'in-invert', 'in-holes', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'sculpt'], placed: ['edit-pane-tune'] }, 'Tune left the screen, its tab too');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['paint', 'size'], placed: ['pane-tune'] }, 'Tune left the screen, its tool too');
     eq(await ev(`__board.value('in-cut')`), 15, 'the board shows the cutoff');
     const sentBefore = await ev(`__board.rx.length`);
     await ev(`__board.event('in-cut', 'value', { value: 30, final: false })`);
@@ -1815,11 +1846,11 @@ async function main() {
     await linkBoard();
     await ev(`__esp.link.closeMenu(); __esp.tab.setMode('all')`);
     await waitFor(`document.querySelector('main').classList.contains('esp-full')`, 'whole window');
-    eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages of the Heightmap step');
+    eq(await pages(), ['size', 'tune', 'brush', 'export'], 'the pages (the height map chosen)');
     eq(await drawers(), ['drawer.view'], 'View is a drawer on every page (other pages are there)');
     eq((await onScreen()).aside, false, 'no side panel');
-    eq(await ev(`['stage-tabs', 'view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`), [true, true, true],
-      'View off the app (All): the step buttons, the view switch and the light leave the screen');
+    eq(await ev(`['view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`), [true, true],
+      'View off the app (All): the view switch and the light leave the screen');
     // the menu's layout picture (client layoutPicture): the settings column dashed while all of this step's pages left
     // the screen (one block for the tabbed column), an upright narrow window drawn as a phone; it follows the boxes
     await ev(`__esp.link.openMenu()`); await frame();
@@ -1832,26 +1863,25 @@ async function main() {
     eq(await ev(`Math.round(document.getElementById('stage').getBoundingClientRect().width) === innerWidth`), true, 'the preview is as wide as the window');
     eq(await ev(`__board.layouts().every((m) => m.bytes < 15360)`), true, 'each layout fits the board over Wi-Fi too (15360 bytes)');
     await ev(`__board.event('tool-paint', 'tap')`);
-    await waitFor(`document.querySelector('#brush-tools [data-brush="paint"]').getAttribute('aria-pressed') === 'true'`, 'a brush tool from the board');
+    await waitFor(`document.querySelector('#tool-bar [data-tool="paint"]').getAttribute('aria-pressed') === 'true'`, 'a brush tool from the board');
     await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
-    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Heightmap Brush', 'the brush page names the step');
+    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Brush', 'the brush page: Brush (no steps)');
     await waitFor(`__board.value('brush-dir') === 'raise' && __board.value('brush-profile') === 'soft2'`, 'Height\'s switch and the profile on the board');
     await ev(`__board.event('brush-dir', 'value', { value: 'lower', final: true })`);
     await waitFor(`document.querySelector('#brush-dir [data-mode="lower"]').getAttribute('aria-pressed') === 'true'`, 'Lower from the board');
     eq(await ev(`__board.values()['brush-profile'].options.map((o) => o.label).join()`), 'Linear,Dome,Soft 1,Soft 2,Soft 3,Spike,Plateau,Ring,Custom', 'the 9 shapes on the board');
     await ev(`__board.event('brush-profile', 'value', { value: 'dome', final: true })`);
     await waitFor(`document.querySelector('#brush-profile [data-mode="dome"]').getAttribute('aria-pressed') === 'true' && /Dome/.test(document.getElementById('brush-profile-chip').textContent)`, 'Dome from the board: the chip says so');
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
-    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
+    await ev(`__t.choose('photo')`);
+    await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","size","tune","brush","export"]'`, 'the photo chosen: its own page joins the others');
     await ev(`__esp.link.openMenu()`); await frame();
-    eq((await menu()).rows, ['Photo', 'Brush', 'View'], 'the menu offers the Photo step\'s pages only');
+    eq((await menu()).rows, ['Photo', 'Size', 'Tune', 'Brush', 'Export', 'View', 'Canvas'], 'the menu offers the Photo page too');
     await ev(`__esp.link.closeMenu()`);
-    eq(await drawers(), ['drawer.view'], 'the View drawer in the Photo step too');
-    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Photo Brush', 'the brush page follows the step');
+    eq(await drawers(), ['drawer.view'], 'the View drawer still');
     eq((await onScreen()).full, true, 'still the whole window');
     await ev(`__esp.link.disconnect()`);
     await waitFor(`!document.querySelector('main').classList.contains('esp-full')`, 'side panel back');
-    eq(await ev(`[document.querySelectorAll('[data-esp-placed="device"]').length, document.querySelectorAll('[data-esp-away]').length, __t.shown('crop-tabs')]`), [0, 0, true], 'every setting back on screen');
+    eq(await ev(`[document.querySelectorAll('[data-esp-placed="device"]').length, document.querySelectorAll('[data-esp-away]').length, __t.shown('tool-bar')]`), [0, 0, true], 'every setting back on screen');
   });
 
   await test('ESP4 board text is the page text as is (the board maps signs since 0.37); icon-only header button on a phone, the header still fits', async () => {
@@ -1861,7 +1891,7 @@ async function main() {
     await waitFor(`__board.layout().pages.length === 4`, 'all pages');
     await ev(`document.getElementById('in-unit').value = 'in'; document.getElementById('in-unit').dispatchEvent(new Event('change'))`);
     await waitFor(`__board.values()['in-width']?.unit === 'in'`, 'the width follows the unit, with no new layout');
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
+    await ev(`__t.choose('photo')`);
     await ev(`(() => { const m = document.getElementById('in-model'); m.value = 'small'; m.dispatchEvent(new Event('change')); })()`); // AI depth: High detail applies
     await ev(`(() => { const s = document.getElementById('in-hi-detail'); s.value = '2'; s.dispatchEvent(new Event('input')); })()`);
     await waitFor(`__board.value('hi-detail-note')?.includes('3× =')`, 'the High detail note on the board');
@@ -1881,13 +1911,13 @@ async function main() {
     await ev(`__esp.link.setPlacement('view', 'device')`);
     await linkBoard();
     eq([await pages(), await drawers()], [['view'], []], 'View alone on the board: its own page, no drawer');
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
-    const viewAway = () => ev(`['stage-tabs', 'view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`);
-    eq(await viewAway(), [true, true, true], 'View off the app (Fred, 2026-12-23: "hide them"): the step buttons, the view switch and the light leave the screen');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['paint', 'size', 'tune'], placed: [] }, 'the screen keeps its settings (View has no panel there)');
+    const viewAway = () => ev(`['view-switch', 'light-ctl'].map((id) => document.getElementById(id).hasAttribute('data-esp-away'))`);
+    eq(await viewAway(), [true, true], 'View off the app (Fred, 2026-12-23: "hide them"): the view switch and the light leave the screen');
     await ev(`__esp.tab.set({ offSite: [] })`);
-    await waitFor(`!document.getElementById('stage-tabs').hasAttribute('data-esp-away')`, 'View on the board only: its buttons back on the screen');
-    eq([await viewAway(), await pages()], [[false, false, false], ['view']], 'on the board and on the screen');
-    eq(await ev(`[__board.value('view.step'), __board.value('view.mode')]`), ['preview', '2d'], 'the board shows the step and the view');
+    await waitFor(`!document.getElementById('view-switch').hasAttribute('data-esp-away')`, 'View on the board only: its buttons back on the screen');
+    eq([await viewAway(), await pages()], [[false, false], ['view']], 'on the board and on the screen');
+    eq(await ev(`__board.value('view.mode')`), '2d', 'the board shows the view');
     eq(await ev(`__board.values()['view.mode'].options.map((o) => [o.id, o.enabled !== false])`), [['2d', true], ['3d', true], ['split', false]], 'Split greyed where the screen has no Split (narrow window)');
     eq(await ev(`__board.ids('view').includes('light.az')`), false, 'no light controls in 2D');
     await ev(`__board.event('view.mode', 'value', { value: '3d', final: true })`);
@@ -1901,8 +1931,6 @@ async function main() {
     await waitFor(`document.getElementById('light-ctl').dataset.mode === 'normal'`, 'the board\'s button: the next light (Normal)');
     await ev(`document.getElementById('btn-light').click()`);
     await waitFor(`__board.value('light.az') === 180 && __board.value('light.el') === 12`, 'Low light on the screen shows on the board');
-    await ev(`__board.event('view.step', 'value', { value: 'crop', final: true })`);
-    await waitFor(`__t.shown('crop-group') && __board.value('view.step') === 'crop'`, 'back to the Photo step from the board');
   });
 
   await test('ESP6 View drawer: with another page on the board, View slides out from every page; alone again, a page', async () => {
@@ -1912,7 +1940,7 @@ async function main() {
     eq([await pages(), await drawers()], [['tune'], ['drawer.view']], 'Tune a page, View its drawer');
     const d = await ev(`(({ edge, at, reserve, icon, label }) => ({ edge, at, reserve, icon: typeof icon, label }))(__board.layout().drawers[0])`);
     eq(d, { edge: 'bottom', at: 1, reserve: true, icon: 'string', label: 'View' }, 'the tab: bottom edge at the right, its strip kept free, the eye icon and View');
-    eq(await drawerIds('drawer.view'), ['view.step', 'view.mode'], 'the step and the view in the drawer (no light in 2D, no undo: the page has it)');
+    eq(await drawerIds('drawer.view'), ['view.mode'], 'the view in the drawer (no light in 2D, no undo: the page has it)');
     await ev(`__board.event('view.mode', 'value', { value: '3d', final: true })`);
     await waitFor(`__t.shown('view-3d')`, '3D from the drawer');
     await waitFor(`__board.layout().drawers?.[0]?.items.some((it) => it.title === '3D light')`, 'the light joins the drawer');
@@ -1937,7 +1965,7 @@ async function main() {
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'PWR: the relief alone on the board');
     eq(await ev(`(({ type, id, fill, yaw, pitch, zoom }) => ({ type, id, fill, yaw, pitch, zoom }))(__board.layout().pages[0].items[0])`),
       { type: 'model', id: 'relief', fill: true, yaw: -17, pitch: 12, zoom: 1 }, 'the model widget, standing in a three-quarter turn');
-    eq(await onScreen(), { aside: true, full: false, tabs: ['size', 'tune', 'sculpt'], placed: [] }, 'every setting back on the screen');
+    eq(await onScreen(), { aside: true, full: false, tabs: ['paint', 'size', 'tune'], placed: [] }, 'every setting back on the screen');
     // a height map (Fred: "les maps de hauteur au lieu d'un modele 3D"), never a mesh: the STL's grid (the test photo is
     // 120 x 80, under the 160 points that would send a quick 128-point map first), its size in mm, the base under it
     await waitFor(`__board.maps().some((m) => !m.key.endsWith('~'))`, 'the relief goes to the board as a height map');
@@ -1965,14 +1993,14 @@ async function main() {
     await waitFor(`__board.maps().at(-1).mask === true`, 'Holes: the cut-outs go as a mask');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR again: the settings back on the board');
-    eq((await onScreen()).placed, ['edit-pane-tune'], 'Tune left the screen again');
+    eq((await onScreen()).placed, ['pane-tune'], 'Tune left the screen again');
     // the Canvas "Off the app" (Fred, 2026-12-23: "off the app means setting take all space"): the preview leaves the
     // screen and the settings take it all; PWR brings the preview back, and the choice comes back with the next flip
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === '3d'`, 'the relief');
     const canvasOff = () => ev(`(() => { const m = document.querySelector('main'), a = document.querySelector('aside');
       return [m.classList.contains('esp-canvas-off'), getComputedStyle(document.getElementById('stage')).display === 'none',
-        getComputedStyle(a).display !== 'none' && a.getBoundingClientRect().height >= m.getBoundingClientRect().height - 1]; })()`);
+        getComputedStyle(a).display !== 'none' && a.getBoundingClientRect().height + document.getElementById('tool-bar').getBoundingClientRect().height >= m.getBoundingClientRect().height - 1]; })()`); // the toolbar and the settings
     eq(await canvasOff(), [false, false, false], 'the Canvas on the board only: the preview stays on the screen');
     await ev(`__esp.link.openMenu()`); await frame();
     eq([(await menu()).pic.dashed, await ev(`document.querySelectorAll('.esp-menu .esp-settings-preview .esp-pic-page[opacity="1"]').length`)], [0, 1],
@@ -1984,7 +2012,7 @@ async function main() {
     await ev(`__esp.link.openMenu()`); await frame();
     eq((await menu()).pic.dashed, 1, 'the picture: only the preview dashed (Tune steps aside, back on the screen: client aside)');
     await ev(`__esp.link.closeMenu()`);
-    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt'], 'every setting there (the board shows the relief alone)');
+    eq((await onScreen()).tabs, ['paint', 'size', 'tune'], 'every setting there (the board shows the relief alone)');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: the settings on the board');
     eq((await canvasOff())[0], false, 'the preview back on the screen');
@@ -1998,12 +2026,12 @@ async function main() {
     await ev(`__board.event('esp.key2', 'press')`);
     await new Promise((r) => setTimeout(r, 300));
     eq(await pages(), ['3d'], 'PWR with nothing else on the board: the relief stays');
+    // no steps: the photo chosen, the Canvas stays and PWR still flips (to the settings, now with Brush)
     await ev(`__esp.link.setPlacement('brush', 'device')`);
-    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
-    await waitFor(`__t.shown('crop-group') && __board.layout().pages.map((p) => p.id).join() === 'brush'`, 'Photo step: no relief yet, the board keeps its settings');
+    await ev(`__t.choose('photo')`);
+    await waitFor(`__t.onPhoto() && __board.layout().pages.map((p) => p.id).join() === '3d'`, 'the photo chosen: the Canvas stays on the board');
     await ev(`__board.event('esp.key2', 'press')`);
-    await new Promise((r) => setTimeout(r, 300));
-    eq(await ev(`__esp.link.placement('3d')`), 'device', 'PWR at the Photo step does nothing (the 3D switch stays as it was)');
+    await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'brush'`, 'PWR: the settings (Brush)');
   });
 
   await test('ESP8 the Board | Screen switches set before the Board menu carry over once: on the board, off the screen only where they were', async () => {
@@ -2016,10 +2044,10 @@ async function main() {
     await toHeightmap();
     await linkBoard();
     eq(await pages(), ['3d'], 'the Canvas was on: the board shows the relief alone');
-    eq((await onScreen()).tabs, ['size', 'tune', 'sculpt'], 'every setting on the screen meanwhile');
+    eq((await onScreen()).tabs, ['paint', 'size', 'tune'], 'every setting on the screen meanwhile');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR: Tune on the board (View its drawer)');
-    eq([await drawers(), (await onScreen()).tabs], [['drawer.view'], ['size', 'sculpt']], 'Tune left the screen, View is the drawer');
+    eq([await drawers(), (await onScreen()).tabs], [['drawer.view'], ['paint', 'size']], 'Tune left the screen, View is the drawer');
   });
 
   await test('ESP9 the Canvas follows the 2D / 3D switch: the flat map as a picture in 2D, the relief in 3D, each sent once', async () => {

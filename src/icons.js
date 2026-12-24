@@ -2,9 +2,10 @@
 //
 // Icons are Lucide (Fred's one UI icon library), copied into src/icons/lucide/ one file per icon with their licence
 // comment (lucide-static 1.94.0, ISC: src/icons/lucide/LICENSE), from https://fchabot-assets.pages.dev/lucide/icons/.
-// Served with the app, so they work offline. A custom icon (none yet) would go in src/icons/custom/, be marked
-// `custom: true` here, start from a real Lucide icon in its style (24 x 24, 2 px stroke, round caps), and only after
-// Fred approved it next to the closest Lucide options (then also shared at fchabot-assets.pages.dev/custom-icons/).
+// Served with the app, so they work offline. A custom icon goes in src/icons/custom/, marked `custom: '<file>'`
+// here, and only after Fred approved it (shared at fchabot-assets.pages.dev/custom-icons/, copied from
+// D:/APPS/fred-assets/custom-icons/ with width / height 24 added so it sizes like the others). One so far: Tune's
+// feature-mesh, coloured (it keeps its own fills).
 //
 // In the page: <svg data-icon="role" width="16" height="16"></svg> is a placeholder of the right size, replaced by the
 // icon (its other attributes, such as class, kept). In code: icon(role, size) gives the markup once iconsReady resolved.
@@ -56,6 +57,15 @@ export const ICONS = {
   'brush-restore': { lucide: 'history' },
   'brush-raise': { lucide: 'arrow-up-from-line' }, // Height's Raise | Lower switch
   'brush-lower': { lucide: 'arrow-down-to-line' },
+  // the toolbar's Size and Tune (Fred, 2026-12-24: Tune is his feature-mesh, approved 2026-12-23 in b-spline)
+  'tool-size': { lucide: 'ruler' },
+  'tool-tune': { custom: 'feature-mesh' },
+  // the Layers panel (layers-panel.js): its title, each row's eye, add / duplicate / delete
+  layers: { lucide: 'layers' },
+  eye: { lucide: 'eye' },
+  'eye-off': { lucide: 'eye-off' },
+  'layer-add': { lucide: 'plus' },
+  duplicate: { lucide: 'copy' },
 };
 export const iconFile = (role) => { const e = ICONS[role]; return e && (e.custom ? `icons/custom/${e.custom}.svg` : `icons/lucide/${e.lucide}.svg`); };
 

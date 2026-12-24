@@ -626,7 +626,8 @@ function strokeDab(stroke, values, W, H, cx, cy, { radius, hardness, opacity, pr
 /**
  * Apply a single circular brush dab to `raw` (Float32Array [0..1]) and/or `mask` (Uint8Array 0|1) in-place.
  * `mode`: 'paint' (raise) and 'burn' (lower) move by opacity * BRUSH_STROKE_FRACTION from the `stroke` start values
- * (no `stroke`: this dab is a stroke of its own); 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1).
+ * (no `stroke`: this dab is a stroke of its own); 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1),
+ * 'clear' (a drawn layer's Erase: heights toward 0, its see-through, by the brush's weight and opacity).
  */
 export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius = 10, hardness = 0.7, opacity = 0.5, stroke = null, profile = DEFAULT_PROFILE } = {}) {
   if (mode === 'paint' || mode === 'burn') {
@@ -647,6 +648,17 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
         if ((x - cx) * (x - cx) + dy * dy <= r2) mask[y * W + x] = val;
+      }
+    }
+    return;
+  }
+
+  if (mode === 'clear') {
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        const w = brushWeight(x - cx, dy, rad, hard, profile) * op;
+        if (w > 0) raw[y * W + x] *= 1 - w;
       }
     }
     return;

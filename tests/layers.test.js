@@ -1,7 +1,7 @@
 // tests/layers.test.js — Layer maths for the layered canvas (src/layers.js): blends, opacity, see-through 0, solo,
 // move, effects (blur keeps the volume, grow / shrink by a disc), one undo patch per stroke, and a timing.
 import assert from 'node:assert/strict';
-import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch } from '../src/layers.js';
+import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch, resampleHeights } from '../src/layers.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; console.log(`ok - ${m}`); };
@@ -102,6 +102,15 @@ const near = (a, b, t = 1e-6) => Math.abs(a - b) <= t;
   composite(Ls, W, H, { cache });
   const again = performance.now() - t;
   ok(again < 400, `five 800 x 800 layers: ${first.toFixed(0)} ms with the blur, ${again.toFixed(0)} ms after (cached)`);
+}
+
+// a new analysis at another size: the drawn layers are stretched to it (corners stay, a ramp stays a ramp)
+{
+  const w0 = 5, h0 = 3, src = new Float32Array(w0 * h0).map((_, i) => (i % w0) / (w0 - 1));
+  const out = resampleHeights(src, w0, h0, 9, 5);
+  ok(out.length === 45 && out[0] === 0 && Math.abs(out[8] - 1) < 1e-6 && Math.abs(out[44] - 1) < 1e-6, 'resample: 5 x 3 -> 9 x 5, the corners kept');
+  ok([...out].every((v, i) => Math.abs(v - (i % 9) / 8) < 1e-6), 'resample: a left-to-right ramp stays the same ramp');
+  ok(resampleHeights(src, w0, h0, w0, h0) !== src && resampleHeights(src, w0, h0, w0, h0).every((v, i) => v === src[i]), 'resample: same size gives a copy');
 }
 
 console.log(`layers.test: ${checks} checks passed`);

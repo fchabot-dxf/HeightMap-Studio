@@ -28,14 +28,9 @@
     header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
     /* The app name is the browser tab title; on the page it is kept for screen readers only (Fred, 2026-12-24). */
     .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-    /* Header groups: badge | the steps Photo > Analyze > Heightmap with the view switch | file actions (quieter). */
+    /* Header groups: badge | Analyze, the view switch, Undo / Redo | file actions (quieter). No steps (Fred, 2026-12-24). */
     .hdr-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .hdr-flow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
-    .steps { display: inline-flex; align-items: center; gap: 4px; }
-    .steps[hidden] { display: none; }
-    .steps button[data-tab] { min-height: 36px; padding: 6px 12px; }
-    .step-sep::before { content: '\203A'; color: var(--muted); font-size: 18px; line-height: 1; padding: 0 2px; }
-    #btn-analyze[hidden] + .step-sep { display: none; }
     button.analyze { display: inline-flex; align-items: center; gap: 6px; background: #f59e0b; border-color: transparent; color: #1c1303; font-weight: 700; min-height: 36px; padding: 6px 14px; box-shadow: 0 0 0 1px rgba(245,158,11,0.35), 0 2px 10px rgba(245,158,11,0.25); }
     button.analyze:hover { background: #fbbf24; }
     button.analyze[hidden] { display: none; }
@@ -48,7 +43,14 @@
     button.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
     button[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: #fff; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
-    main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 320px; }
+    main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: auto 1fr 340px; grid-template-areas: "tools stage aside"; }
+    main > .stage { grid-area: stage; } main > aside { grid-area: aside; } main > .split-handle { grid-area: handle; }
+    /* The toolbar (Fred, 2026-12-24): one row of equal buttons, no side tabs. A column down the picture's left edge on a
+       PC, a row over the settings on a phone. Size and Tune show their settings; with them a touch on the picture does nothing. */
+    .tool-bar { grid-area: tools; display: flex; flex-direction: column; gap: 6px; padding: 8px 6px; background: var(--panel); border-right: 1px solid var(--border); overflow-y: auto; }
+    .tool-bar[hidden] { display: none; }
+    .tool-bar button { width: 58px; min-height: 52px; padding: 5px 0 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; min-width: 0; flex-shrink: 0; }
+    .tool-bar button span { white-space: nowrap; }
     .stage { position: relative; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; background: repeating-conic-gradient(#171c28 0% 25%, #111520 0% 50%) 0 0 / 20px 20px; overflow: hidden; }
     .stage.split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: center; justify-items: center; }
     #view-2d, #view-3d { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
@@ -120,10 +122,43 @@
     .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
     .view-switch[hidden] { display: none; }
     .view-switch button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 10px; }
-    .side-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--field); flex-shrink: 0; }
-    .side-tabs button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; background: transparent; }
-    .side-tabs button[aria-pressed="true"] { background: var(--accent); color: #fff; }
-    .side-pane[hidden] { display: none; }
+    /* The Layers panel (layers-panel.js): top first; a row = eye, picture, name, blend, opacity. Rows drag from anywhere. */
+    .layers-head { display: flex; align-items: center; gap: 8px; }
+    .layers-title { font-weight: 600; }
+    .layers-chosen { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .layers-solo { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #fbbf24; }
+    .layers-solo[hidden] { display: none; }
+    .layers-solo button { min-height: 28px; padding: 2px 10px; font-size: 12px; }
+    .layer-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; max-height: 216px; overscroll-behavior: contain; }
+    .layer-row { display: grid; grid-template-columns: 32px 32px minmax(0, 1fr) auto 38px; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; border: 1px solid transparent; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; flex-shrink: 0; }
+    .layer-row:hover { background: rgba(255,255,255,0.04); }
+    .layer-row.chosen { background: rgba(59,130,246,0.18); border-color: var(--accent); }
+    .layer-row.dim { opacity: 0.45; }
+    .layer-row.lifted, .layer-row.dragging { background: var(--field); box-shadow: 0 6px 18px rgba(0,0,0,0.45); border-color: var(--accent); position: relative; z-index: 1; }
+    .layer-row.dragging { cursor: grabbing; }
+    button.layer-eye, button.layer-eye[aria-pressed] { width: 32px; min-height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: var(--muted); }
+    button.layer-eye[aria-pressed="false"] { color: #64748b; }
+    .layer-thumb { width: 32px; height: 32px; border-radius: 4px; background: #0b0e14; border: 1px solid var(--border); }
+    .layer-name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .layer-rename { height: 30px; min-width: 0; width: 100%; border-radius: 6px; border: 1px solid var(--accent); background: var(--field); color: var(--text); padding: 0 6px; font: inherit; font-size: 13px; }
+    .layer-blend, .layer-op { font-size: 11px; color: var(--muted); text-align: right; white-space: nowrap; }
+    .layers-grip { height: 14px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; }
+    .layers-grip::before { content: ''; width: 36px; height: 4px; border-radius: 2px; background: var(--muted); opacity: 0.5; }
+    .layers-actions { display: flex; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+    .layer-props { display: flex; flex-direction: column; gap: 8px; }
+    .layer-props[hidden] { display: none; }
+    .layer-props-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px; gap: 10px; align-items: end; }
+    .layer-fx-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .layer-fx { display: contents; }
+    .fx-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 2px 2px 10px; border-radius: 99px; background: rgba(59,130,246,0.2); font-size: 12px; }
+    .fx-chip input[type="number"] { width: 46px; height: 26px; padding: 0 4px; font-size: 12px; text-align: right; }
+    .fx-chip button { min-height: 26px; padding: 0 8px; background: transparent; border: 0; }
+    #in-layer-fx-add { width: auto; height: 30px; font-size: 12px; border-style: dashed; padding: 0 8px; }
+    .layer-menu { position: fixed; z-index: 70; min-width: 210px; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+    .layer-menu[hidden] { display: none; }
+    .layer-menu-title { font-size: 11px; color: var(--muted); padding: 4px 8px; }
+    .layer-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 40px; background: transparent; border: 0; text-align: left; }
+    .layer-menu button:hover, .layer-menu button:focus-visible { background: var(--field); }
     .exports { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
     .modal-bg { position: fixed; inset: 0; z-index: 50; background: rgba(6,9,15,0.8); display: flex; align-items: center; justify-content: center; padding: 14px; }
     .modal-bg[hidden] { display: none; }
@@ -243,9 +278,9 @@
        of this step's pages there, the side panel goes and the preview takes the whole window. The Canvas on the board with
        "Off the app": the preview goes and the settings take the whole window (folded or not). */
     [data-esp-away] { display: none !important; }
-    main.esp-full { grid-template-columns: 1fr; grid-template-rows: 1fr; }
-    main.esp-full > aside { display: none; }
-    main.esp-canvas-off { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+    main.esp-full { grid-template-columns: 1fr; grid-template-rows: 1fr; grid-template-areas: "stage"; }
+    main.esp-full > aside, main.esp-full > .tool-bar { display: none; }
+    main.esp-canvas-off { grid-template-columns: auto 1fr; grid-template-rows: 1fr; grid-template-areas: "tools aside"; }
     main.esp-canvas-off > .stage, main.esp-canvas-off > .split-handle { display: none !important; }
     main.esp-canvas-off > aside { display: flex !important; border-left: 0; width: 100%; max-width: 760px; justify-self: center; }
     /* Stacked (phone, narrow window, src/phone-split.js): a bar between the preview and the settings; drag it, or tap it
@@ -260,17 +295,20 @@
       .hdr-files button { padding: 6px 9px; }
       header { column-gap: 10px; }
     }
-    /* Phone: two header rows, badge + file actions, then the steps + view switch. */
+    /* Phone: two header rows, badge + file actions, then Analyze, the view switch and Undo / Redo. */
     @media (max-width: 780px) {
       .hdr-brand { flex: 1 1 0; }
       .hdr-flow { order: 3; flex-basis: 100%; gap: 8px; }
-      /* a bit narrower, so Photo > Analyze > Heightmap and Undo / Redo share one row on a 390 px phone */
-      .steps button[data-tab], button.analyze { padding: 6px 10px; }
+      button.analyze { padding: 6px 10px; }
     }
     @media (max-width: 780px) {
-      main { grid-template-columns: 1fr; grid-template-rows: minmax(140px, 1fr) auto min(calc(var(--split, 0.4) * 100%), calc(100% - 168px)); }
-      main.settings-min { grid-template-rows: minmax(140px, 1fr) auto 0; }
-      main.settings-min > aside { display: none; }
+      main { grid-template-columns: 1fr; grid-template-areas: "stage" "handle" "tools" "aside"; grid-template-rows: minmax(140px, 1fr) auto auto min(calc(var(--split, 0.4) * 100%), calc(100% - 230px)); }
+      main.settings-min { grid-template-rows: minmax(140px, 1fr) auto 0 0; }
+      main.settings-min > aside, main.settings-min > .tool-bar { display: none; }
+      .tool-bar { flex-direction: row; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; padding: 6px 4px; border-right: 0; border-top: 1px solid var(--border); overflow: visible; }
+      .tool-bar[hidden] { display: none; }
+      .tool-bar button { width: auto; min-height: 50px; }
+      main.esp-canvas-off { grid-template-columns: 1fr; grid-template-rows: auto 1fr; grid-template-areas: "tools" "aside"; }
       aside { border-left: 0; min-height: 0; }
       .split-handle { display: flex; align-items: center; justify-content: center; height: 28px; touch-action: none; cursor: ns-resize; background: var(--panel); border-top: 1px solid var(--border); outline: none; }
       .split-handle::before { content: ''; width: 44px; height: 5px; border-radius: 3px; background: var(--muted); opacity: 0.6; }
@@ -292,13 +330,7 @@
         <span class="badge" id="model-badge">Ready</span>
       </div>
       <div class="hdr-flow">
-        <nav class="steps" id="stage-tabs" aria-label="Steps" hidden>
-          <button type="button" data-tab="crop" aria-pressed="true">Photo</button>
-          <span class="step-sep" aria-hidden="true"></span>
-          <button type="button" class="analyze" id="btn-analyze" hidden><svg data-icon="analyze" width="16" height="16"></svg><span>Analyze</span></button>
-          <span class="step-sep" aria-hidden="true"></span>
-          <button type="button" data-tab="preview" aria-pressed="false" disabled>Heightmap</button>
-        </nav>
+        <button type="button" class="analyze" id="btn-analyze" hidden><svg data-icon="analyze" width="16" height="16"></svg><span>Analyze</span></button>
         <div class="view-switch" id="view-switch" hidden>
           <button type="button" data-mode="2d" aria-pressed="true">2D</button>
           <button type="button" data-mode="3d" aria-pressed="false">3D</button>
@@ -322,6 +354,16 @@
     </header>
     <div class="status-line" id="status-line" role="status" hidden><span id="status-msg"></span><button type="button" id="btn-status-close" aria-label="Dismiss"><svg data-icon="close" width="14" height="14"></svg></button></div>
     <main>
+      <div class="tool-bar" id="tool-bar" role="toolbar" aria-label="Tools" hidden>
+        <button type="button" data-tool="off" aria-pressed="true"><svg data-icon="brush-off" width="20" height="20"></svg><span>Select</span></button>
+        <button type="button" data-tool="crop" aria-pressed="false"><svg data-icon="brush-crop" width="20" height="20"></svg><span>Crop</span></button>
+        <button type="button" data-tool="paint" aria-pressed="false"><svg data-icon="brush-paint" width="20" height="20"></svg><span>Height</span></button>
+        <button type="button" data-tool="blur" aria-pressed="false"><svg data-icon="brush-blur" width="20" height="20"></svg><span>Blur</span></button>
+        <button type="button" data-tool="erase" aria-pressed="false"><svg data-icon="brush-erase" width="20" height="20"></svg><span>Erase</span></button>
+        <button type="button" data-tool="restore" aria-pressed="false"><svg data-icon="brush-restore" width="20" height="20"></svg><span>Restore</span></button>
+        <button type="button" data-tool="size" aria-pressed="false"><svg data-icon="tool-size" width="20" height="20"></svg><span>Size</span></button>
+        <button type="button" data-tool="tune" aria-pressed="false"><svg data-icon="tool-tune" width="20" height="20"></svg><span>Tune</span></button>
+      </div>
       <div class="stage" id="stage">
         <div class="empty" id="empty-state">
           <div>Turn any photo or transparent PNG into a 3D relief STL right in your browser (Depth Anything V2).</div>
@@ -350,36 +392,27 @@
       </div>
       <div class="split-handle" id="split-handle" role="separator" aria-orientation="horizontal" aria-label="Settings height: drag, or tap to fold" aria-valuemin="0" aria-valuemax="100" tabindex="0"></div>
       <aside>
-        <div class="card" id="source-card" hidden>
-          <div class="sec-title">Source Image</div>
-          <div style="display:flex;align-items:center;gap:8px;min-width:0">
-            <img id="src-thumb" alt="" style="width:42px;height:42px;object-fit:contain;border-radius:6px;background:#0b0e14;border:1px solid var(--border);flex-shrink:0">
-            <div style="min-width:0;flex:1">
-              <div id="src-name" style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">relief</div>
-              <div id="src-origin" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Picked file</div>
+        <div class="note warn" id="stale-note" hidden>Old height map: the photo was rotated or flipped after it was analyzed. Press Analyze to update it.</div>
+        <div class="card layers-card" id="layers-card" hidden>
+          <div class="layers-head"><svg data-icon="layers" width="16" height="16"></svg><span class="layers-title">Layers</span><span class="layers-chosen" id="layers-chosen"></span></div>
+          <div class="layers-solo" id="layers-solo" hidden><span>Showing only <b id="layers-solo-name"></b></span><button type="button" id="btn-layers-showall">Show all</button></div>
+          <div class="layer-list" id="layer-list" role="listbox" aria-label="Layers, top first"></div>
+          <div class="layers-grip" id="layers-grip" role="separator" aria-orientation="horizontal" aria-label="Layer list height: drag"></div>
+          <div class="layers-actions">
+            <button type="button" class="icon-btn" id="btn-layer-add" title="New layer" aria-label="New layer"><svg data-icon="layer-add" width="18" height="18"></svg></button>
+            <button type="button" class="icon-btn" id="btn-layer-dup" title="Duplicate" aria-label="Duplicate layer"><svg data-icon="duplicate" width="18" height="18"></svg></button>
+            <button type="button" class="icon-btn" id="btn-layer-del" title="Delete" aria-label="Delete layer"><svg data-icon="delete" width="18" height="18"></svg></button>
+          </div>
+          <div class="layer-props" id="layer-props">
+            <div class="layer-props-row">
+              <label class="fld"><span class="lbl-top"><span>Opacity</span><span id="val-layer-op">100%</span></span><input type="range" id="in-layer-op" min="0" max="100" value="100"></label>
+              <label class="fld"><span>Blend</span><select id="in-layer-blend"></select></label>
             </div>
-            <button type="button" id="btn-replace" title="Replace image" aria-label="Replace image" style="min-height:34px;padding:6px 8px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">
-              <svg data-icon="replace" width="16" height="16"></svg>
-            </button>
-            <button type="button" id="btn-replace-cam" title="Take photo" aria-label="Take photo" style="min-height:34px;padding:6px 8px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">
-              <svg data-icon="take-photo" width="16" height="16"></svg>
-            </button>
+            <div class="layer-fx-row"><span class="note" style="margin:0">Effects</span><span class="layer-fx" id="layer-fx"></span><select id="in-layer-fx-add" aria-label="Add an effect"></select></div>
           </div>
         </div>
-        <div class="group" id="crop-group" hidden>
-          <div class="side-tabs" id="crop-tabs">
-            <button type="button" data-pane="prep" aria-pressed="true">
-              <svg data-icon="tab-prep" width="14" height="14"></svg>
-              <span>Prep</span>
-            </button>
-            <button type="button" data-pane="brush" aria-pressed="false">
-              <svg data-icon="tab-brush" width="14" height="14"></svg>
-              <span>Brush</span>
-            </button>
-          </div>
-          <div class="side-pane group" id="crop-pane-prep">
-            <div class="card">
-              <div class="sec-title">Photo Prep & AI</div>
+        <div class="card" id="photo-opts" hidden>
+              <div class="sec-title">Photo</div>
               <div class="row2">
                 <button type="button" id="btn-rmbg">Remove BG</button>
                 <button type="button" id="btn-upscale">Upscale 2x</button>
@@ -414,33 +447,9 @@
                   <input type="range" id="in-pcont" min="50" max="200" value="100">
                 </label>
               </div>
-              <div class="row2">
-                <button type="button" id="btn-reset-crop">Reset Crop</button>
-                <button type="button" id="btn-ps-open">Photometric 4-Shot</button>
-              </div>
-            </div>
-          </div>
-          <div class="side-pane group" id="crop-pane-brush" hidden>
-            <div class="group" id="brush-slot"></div>
-          </div>
+              <button type="button" id="btn-ps-open">Photometric 4-Shot</button>
         </div>
-        <div class="group" id="edit-group" hidden>
-          <div class="note warn" id="stale-note" hidden>Old height map: the photo was rotated or flipped after it was analyzed. Go to Photo and press Analyze to update it.</div>
-          <div class="side-tabs" id="edit-tabs">
-            <button type="button" data-pane="size" aria-pressed="true">
-              <svg data-icon="tab-size" width="14" height="14"></svg>
-              <span>Size</span>
-            </button>
-            <button type="button" data-pane="tune" aria-pressed="false">
-              <svg data-icon="tab-tune" width="14" height="14"></svg>
-              <span>Tune</span>
-            </button>
-            <button type="button" data-pane="sculpt" aria-pressed="false">
-              <svg data-icon="tab-sculpt" width="14" height="14"></svg>
-              <span>Brush</span>
-            </button>
-          </div>
-          <div class="side-pane group" id="edit-pane-size">
+        <div class="group" id="pane-size" hidden>
             <div class="card">
               <div class="sec-title">Dimensions</div>
               <div class="row2">
@@ -459,8 +468,8 @@
                 <input type="range" id="in-res" min="1.5" max="5.0" step="0.5" value="3.0">
               </label>
             </div>
-          </div>
-          <div class="side-pane group" id="edit-pane-tune" hidden>
+        </div>
+        <div class="group" id="pane-tune" hidden>
             <div class="card">
               <div class="sec-title">Relief Tuning</div>
               <div class="lbl-top rot-top"><span class="note">Rotate the relief, e.g. to remove a lean the AI adds.</span><button type="button" id="btn-rot-reset">Reset</button></div>
@@ -509,25 +518,16 @@
               <label class="chk"><input type="checkbox" id="in-holes"><span>Cut out 0 (Holes)</span></label>
               <div class="note" id="holes-hint" hidden>Base 0: nothing is left where the relief is 0</div>
             </div>
-          </div>
-          <div class="side-pane group" id="edit-pane-sculpt" hidden>
-            <div class="group" id="edit-brush-slot"></div>
-          </div>
-          <div class="card" id="brush-group" hidden>
+        </div>
+        <div class="card" id="brush-group" hidden>
             <div class="lbl-top" style="align-items:center"><span class="sec-title" id="brush-title">Brush Tools</span></div>
-            <div class="brush-tools" id="brush-tools">
-              <button type="button" data-brush="off" aria-pressed="true"><svg data-icon="brush-crop" width="20" height="20"></svg><span>Crop/Off</span></button>
-              <button type="button" data-brush="crop" aria-pressed="false" hidden><svg data-icon="brush-crop" width="20" height="20"></svg><span>Crop</span></button>
-              <button type="button" data-brush="paint" aria-pressed="false"><svg data-icon="brush-paint" width="20" height="20"></svg><span>Paint</span></button>
-              <button type="button" data-brush="burn" aria-pressed="false"><svg data-icon="brush-burn" width="20" height="20"></svg><span>Burn</span></button>
-              <button type="button" data-brush="blur" aria-pressed="false"><svg data-icon="brush-blur" width="20" height="20"></svg><span>Blur</span></button>
-              <button type="button" data-brush="erase" aria-pressed="false"><svg data-icon="brush-erase" width="20" height="20"></svg><span>Erase</span></button>
-              <button type="button" data-brush="magic" aria-pressed="false"><svg data-icon="brush-magic" width="20" height="20"></svg><span>Magic</span></button>
-              <button type="button" data-brush="restore" aria-pressed="false"><svg data-icon="brush-restore" width="20" height="20"></svg><span>Restore</span></button>
-            </div>
             <div class="brush-dir" id="brush-dir" hidden>
               <button type="button" data-mode="raise" aria-pressed="true"><svg data-icon="brush-raise" width="18" height="18"></svg><span>Raise</span></button>
               <button type="button" data-mode="lower" aria-pressed="false"><svg data-icon="brush-lower" width="18" height="18"></svg><span>Lower</span></button>
+            </div>
+            <div class="brush-dir" id="erase-kind" hidden>
+              <button type="button" data-mode="brush" aria-pressed="true"><svg data-icon="brush-erase" width="18" height="18"></svg><span>Brush</span></button>
+              <button type="button" data-mode="magic" aria-pressed="false"><svg data-icon="brush-magic" width="18" height="18"></svg><span>Magic</span></button>
             </div>
             <div class="hm-crop-row" id="hm-crop-row" hidden>
               <span class="note" style="margin:0">Drag the box on the picture, then crop. Undo brings it back.</span>
@@ -561,10 +561,10 @@
             </div>
             <button type="button" id="btn-restore" style="min-height:32px;font-size:12px">Reset Edits</button>
           </div>
-        </div>
       </aside>
     </main>
   </div>
+  <div class="layer-menu" id="layer-menu" role="menu" aria-label="Layer" hidden></div>
   <div class="modal-bg" id="ps-modal" hidden>
     <div class="modal">
       <div class="lbl-top" style="align-items:center">

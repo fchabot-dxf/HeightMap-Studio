@@ -638,4 +638,13 @@ ok(txRes.data[16 * txW + 7] > txRes.data[16 * txW + 5] + 0.5, 'textureShadingDep
   ok(Math.abs(a2.data[3 * W + 4] - 0.6) < 1e-6 && Math.abs(a2.data[0] - 0.5) < 1e-6, 'absolute: a 0.6 dab stays 0.6, the base 0.5 (no stretch)');
 }
 
+// A drawn layer's Erase ('clear'): full opacity and hardness empties the disc to 0 (see-through), the outside stays
+{
+  const h = new Float32Array(20 * 20).fill(0.6);
+  applyBrushDab(h, null, 20, 20, 10, 10, { mode: 'clear', radius: 4, hardness: 1, opacity: 1 });
+  ok(h[10 * 20 + 10] === 0 && h[10 * 20 + 13] === 0 && Math.abs(h[0] - 0.6) < 1e-6, 'clear: the disc goes to 0, the rest stays');
+  const g = new Float32Array(20 * 20).fill(0.6);
+  applyBrushDab(g, null, 20, 20, 10, 10, { mode: 'clear', radius: 4, hardness: 1, opacity: 0.5 });
+  ok(Math.abs(g[10 * 20 + 10] - 0.3) < 1e-6, 'clear at 50% opacity halves the height');
+}
 console.log(`heightmap.test.js: ${checks} checks passed`);

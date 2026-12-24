@@ -179,3 +179,22 @@ export function swapPatch(arr, W, patch) {
   }
   return { x0, y0, w, h, data: old };
 }
+
+// ---- the canvas changes size (a new analysis at its own size): the drawn layers follow ----
+
+/** heights (w0 x h0) stretched to w1 x h1, bilinear (the corners map to the corners). Returns a new array. */
+export function resampleHeights(src, w0, h0, w1, h1) {
+  if (w0 === w1 && h0 === h1) return Float32Array.from(src);
+  const out = new Float32Array(w1 * h1);
+  const kx = w1 > 1 ? (w0 - 1) / (w1 - 1) : 0, ky = h1 > 1 ? (h0 - 1) / (h1 - 1) : 0;
+  for (let y = 0; y < h1; y++) {
+    const fy = y * ky, y0 = Math.floor(fy), y1 = Math.min(h0 - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < w1; x++) {
+      const fx = x * kx, x0 = Math.floor(fx), x1 = Math.min(w0 - 1, x0 + 1), tx = fx - x0;
+      const a = src[y0 * w0 + x0] + (src[y0 * w0 + x1] - src[y0 * w0 + x0]) * tx;
+      const b = src[y1 * w0 + x0] + (src[y1 * w0 + x1] - src[y1 * w0 + x0]) * tx;
+      out[y * w1 + x] = a + (b - a) * ty;
+    }
+  }
+  return out;
+}

@@ -33,18 +33,21 @@ const $ = (id) => document.getElementById(id);
 export const text = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // ---------- reading the page ----------
-// A ref is an element id, or `tool-<mode>` for a brush tool button (they have data-brush, no id).
-const el = (ref) => (ref.startsWith('tool-') ? document.querySelector(`#brush-tools [data-brush="${ref.slice(5)}"]`) : $(ref));
+// A ref is an element id, or `tool-<tool>` for a toolbar button (they have data-tool, no id).
+const el = (ref) => (ref.startsWith('tool-') ? document.querySelector(`#tool-bar [data-tool="${ref.slice(5)}"]`) : $(ref));
 // Shown inside its own pane: a pane's tab and the board placement do not count (a page on the board shows its controls).
 function shown(ref) {
   for (let e = el(ref); e; e = e.parentElement) {
-    if (e.matches('.side-pane, #brush-group')) return true; // the pane itself may be behind another tab: it still counts
+    if (e.matches('#pane-size, #pane-tune, #brush-group, #photo-opts')) return true; // the pane itself may wait for its tool: it still counts
     if (e.hidden) return false;
   }
   return !!el(ref); // outside the side panel (Analyze, Undo): shown when nothing above it is hidden
 }
 const valueOf = (e) => (e.type === 'checkbox' ? e.checked : e.type === 'range' || e.type === 'number' ? Number(e.value) : e.value);
-const stage = () => (!$('crop-group').hidden ? 'crop' : !$('edit-group').hidden ? 'preview' : 'other');
+// No steps since the layered canvas (Fred, 2026-12-24): 'photo' while the photo is the chosen layer (its settings show),
+// 'layer' while another layer is, 'other' with nothing on the canvas.
+const stage = () => (!$('photo-opts').hidden ? 'photo' : !$('tool-bar').hidden ? 'layer' : 'other');
+const WORK = { bind: 'stage', in: ['photo', 'layer'] };
 const unitIn = () => $('in-unit').value === 'in';
 
 // State keys: `kind:ref`. v = the control's value, sv = the same as a string (a choice), en = not disabled,
@@ -57,8 +60,8 @@ const NAMED = {
   'light.az': () => Math.round(((Number($('light-ctl').dataset.az) || 0) + 360) % 360),
   'light.el': () => Math.round(Number($('light-ctl').dataset.el) || 0),
   'light.label': () => $('light-ctl').dataset.label || '',
-  // the board shows the 3D relief instead of its controls (the '3d' page placed there, at the Heightmap step)
-  'board.3d': () => onBoard(PAGE_3D) && stage() === 'preview',
+  // the board shows the 3D relief instead of its controls (the '3d' page placed there, with something on the canvas)
+  'board.3d': () => onBoard(PAGE_3D) && stageIs(WORK),
   // the Canvas follows the screen's 2D / 3D switch (Fred, 2026-12-23): the flat map as a picture in 2D, the relief to turn
   // in 3D and Split (where the screen shows the 3D too)
   'board.2d': () => get('group:view-switch') === '2d',
@@ -77,7 +80,7 @@ const NAMED_SET = {
   'light.az': (v) => $('light-ctl').dispatchEvent(new CustomEvent('hm-set-light', { detail: { az: Number(v) } })),
   'light.el': (v) => $('light-ctl').dispatchEvent(new CustomEvent('hm-set-light', { detail: { el: Number(v) } })),
 };
-// A button group (the view switch, the step tabs): its buttons carry the choice in data-mode / data-tab, the pressed one is
+// A button group (the view switch, Height's Raise | Lower): its buttons carry the choice in data-mode / data-tab, the pressed one is
 // the current choice; choosing = clicking that button, as on the screen.
 const groupButtons = (ref) => [...el(ref).querySelectorAll('button[data-mode], button[data-tab]')];
 const choiceOf = (b) => b.dataset.mode ?? b.dataset.tab;
@@ -116,14 +119,13 @@ function set(key, v, ev) {
   if (kind === 'group') { const b = groupButtons(ref).find((x) => choiceOf(x) === v); if (b && !b.disabled && b.getAttribute('aria-pressed') !== 'true') b.click(); return; }
   if (kind === 'v' || kind === 'sv') drive(el(ref), v, ev?.final);
 }
-// PWR (by default): the Canvas or the controls on the board, at the Heightmap step (at the Photo step there is no relief:
-// it does nothing, and the Canvas box stays as it was). Back to the controls only when some are placed there for this
-// step: else the board would be left with nothing, and no key to come back (a key only reaches the app through a page
-// the board shows). Not the client's swap, which keeps neither guard. The Canvas's "Off the app" is kept across flips:
+// PWR (by default): the Canvas or the controls on the board, while there is something on the canvas (with nothing it
+// does nothing, and the Canvas box stays as it was). Back to the controls only when some are placed there now: else the
+// board would be left with nothing, and no key to come back (a key only reaches the app through a page the board shows). Not the client's swap, which keeps neither guard. The Canvas's "Off the app" is kept across flips:
 // off the board the client drops it (and the mode would read Custom), so this device remembers it for the next flip.
 const CANVAS_OFF_KEY = 'hm-esp-canvas-off';
 function flip3d() {
-  if (stage() !== 'preview' || !boardTab) return;
+  if (!stageIs(WORK) || !boardTab) return;
   const { board, offSite } = boardTab.state, to3d = !board.includes(PAGE_3D);
   if (!to3d && !controlsOnBoard()) return;
   const without = (a) => a.filter((id) => id !== PAGE_3D);
@@ -161,14 +163,12 @@ const START_POSE = { yaw: -17, pitch: 12, zoom: 1 };
 const settings = (p) => ({ ...p, step: p.when, when: { all: [p.when, { not: 'board.3d' }] } });
 
 const MODEL_WORDS = { auto: 'AI Auto', small: 'AI Small (fast)', base: 'AI Base', large: 'AI Large (detail)', texture: 'Texture relief', photometric: 'Photometric (4 lights)' };
-const BRUSHES = ['off', 'paint', 'burn', 'blur', 'erase', 'magic', 'restore']; // not the Heightmap step's Crop: its box is dragged on the screen
+const BRUSHES = ['off', 'paint', 'blur', 'erase', 'restore']; // the toolbar's brushes; not Crop: its box is dragged on the screen
 
-// The View controls: the step, 2D / 3D / Split, the 3D light. A page when alone on the board, else a drawer.
-const VIEW_WHEN = { bind: 'stage', in: ['crop', 'preview'] };
+// The View controls: 2D / 3D / Split, the 3D light. A page when alone on the board, else a drawer.
+const VIEW_WHEN = WORK;
 const VIEW_ITEMS = [
-  { type: 'select', id: 'view.step', label: 'Step', bind: 'group:stage-tabs', options: groupOptions('stage-tabs') },
-  { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }),
-    when: { bind: 'stage', eq: 'preview' } },
+  { type: 'select', id: 'view.mode', label: 'View', bind: 'group:view-switch', options: groupOptions('view-switch', { split: 'Split' }) },
   { type: 'section', title: '3D light', when: 'show:btn-light', items: [
     { type: 'dial', id: 'light.az', label: 'From', bind: 'light.az', min: 0, max: 355, step: 5, unit: '°', wrap: true },
     { type: 'slider', id: 'light.el', label: 'Height', bind: 'light.el', min: 2, max: 90, step: 1, unit: '°' },
@@ -189,7 +189,7 @@ export const PROFILE = {
   },
   panels: [
     settings({
-      id: 'photo', title: 'Photo', element: '#crop-pane-prep', when: { bind: 'stage', eq: 'crop' },
+      id: 'photo', title: 'Photo', element: '#photo-opts', when: { bind: 'stage', eq: 'photo' },
       items: [
         { type: 'row', items: [button('btn-analyze', 'Analyze', { tone: 'warn', icon: 'analyze' }), button('btn-rmbg', 'Remove BG'), button('btn-upscale', 'Upscale 2x')] },
         choice('in-model', 'Depth', optionsOf('in-model', MODEL_WORDS), { picker: true }),
@@ -198,11 +198,11 @@ export const PROFILE = {
         { type: 'row', items: [button('btn-rotate', 'Rotate 90'), button('btn-flip', 'Flip H')] },
         slider('in-pbright', 'Brightness'),
         slider('in-pcont', 'Contrast', '%'),
-        { type: 'row', items: [button('btn-reset-crop', 'Reset crop'), button('btn-ps-open', 'Photometric 4-shot')] },
+        button('btn-ps-open', 'Photometric 4-shot'),
       ],
     }),
     settings({
-      id: 'size', title: 'Size', element: '#edit-pane-size', when: { bind: 'stage', eq: 'preview' },
+      id: 'size', title: 'Size', element: '#pane-size', when: WORK,
       items: [
         note('stale-note'),
         choice('in-unit', 'Unit', [{ id: 'mm', label: 'mm' }, { id: 'in', label: 'in' }], { inline: true }),
@@ -218,7 +218,7 @@ export const PROFILE = {
       ],
     }),
     settings({
-      id: 'tune', title: 'Tune', element: '#edit-pane-tune', when: { bind: 'stage', eq: 'preview' },
+      id: 'tune', title: 'Tune', element: '#pane-tune', when: WORK,
       items: [
         { type: 'section', title: 'Rotate', items: [
           slider('in-rot-x', 'Rotate X', '°'),
@@ -245,18 +245,17 @@ export const PROFILE = {
       ],
     }),
     settings({
-      id: 'brush', title: 'Brush', element: '#brush-group', when: { bind: 'stage', in: ['crop', 'preview'] },
-      header: (g) => g('txt:brush-title'),
+      id: 'brush', title: 'Brush', element: '#brush-group', when: WORK,
+      header: () => 'Brush',
       items: [
         // 3 a row: Select / Height / Blur / Erase / Restore keep the large font (at 4 the grid drops to the small one)
         { type: 'grid', cols: 3, items: BRUSHES.map((b) => ({
-          type: 'button', id: `tool-${b}`,
-          // 'Crop/Off' on the photo screen; on the board just Off (cropping is done on the screen; the long word would put the
-          // whole grid in the small font, Palette 0.37: one label size per grid); Select at the Heightmap step, as on screen
-          label: b === 'off' ? () => (stage() === 'preview' ? 'Select' : 'Off') : () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
+          type: 'button', id: `tool-${b}`, label: () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`,
+          enabled: `en:tool-${b}`, when: `show:tool-${b}`,
         })) },
-        // the Heightmap step's Height tool: Raise | Lower; the dab's profile (both groups of data-mode buttons)
+        // the Height tool: Raise | Lower; the photo's Erase: a brush or Magic; the dab's profile (groups of data-mode buttons)
         { type: 'select', id: 'brush-dir', label: 'Height', bind: 'group:brush-dir', options: groupOptions('brush-dir'), when: 'show:brush-dir' },
+        { type: 'select', id: 'erase-kind', label: 'Erase', bind: 'group:erase-kind', options: groupOptions('erase-kind'), when: 'show:erase-kind' },
         { type: 'select', id: 'brush-profile', label: 'Profile', bind: 'group:brush-profile', options: groupOptions('brush-profile'), when: 'show:brush-profile-wrap' }, // the screen's grid may be folded: its chip says
         slider('in-brush', 'Size', 'px'),
         slider('in-hard', 'Hardness', '%'),
@@ -266,7 +265,7 @@ export const PROFILE = {
       ],
     }),
     settings({
-      id: 'export', title: 'Export', element: '#edit-pane-export', when: { bind: 'stage', eq: 'preview' },
+      id: 'export', title: 'Export', element: '#edit-pane-export', when: WORK,
       items: [
         choice('in-stl-mode', 'Geometry', [{ id: 'solid', label: 'Solid' }, { id: 'surface', label: 'Surface only' }]),
         toggle('in-simplify', 'Simplify mesh'),
@@ -286,7 +285,7 @@ export const PROFILE = {
       ],
     }),
     {
-      // What stays on the screen besides the preview (the steps, the view switch, the 3D light), so with every page on
+      // What stays on the screen besides the preview (the view switch, the 3D light), so with every page on
       // the board the phone can be nothing but the preview. No screen element: these controls are small and stay there.
       // Its switch puts them on the board; with another page there too they are a drawer on every page (one tap from
       // any setting), alone they are this page.
@@ -311,46 +310,44 @@ export const PROFILE = {
   }],
 };
 
-// ---------- the screen side: tabs and the side panel follow what is on the board ----------
-const PANE_PANEL = {
-  'crop-pane-prep': 'photo', 'crop-pane-brush': 'brush',
-  'edit-pane-size': 'size', 'edit-pane-tune': 'tune', 'edit-pane-sculpt': 'brush', 'edit-pane-export': 'export',
+// ---------- the screen side: the toolbar and the side panel follow what is on the board ----------
+// Each settings page's parts on the screen (toolbar buttons as tool-<tool>, elements by id): hidden while that page is on
+// the board with "Off the app". The brush page takes its tools along (Select and Crop stay: no settings of their own).
+const PAGE_ON_SCREEN = {
+  photo: ['photo-opts'],
+  size: ['tool-size'],
+  tune: ['tool-tune'],
+  brush: ['tool-paint', 'tool-blur', 'tool-erase', 'tool-restore', 'brush-group'],
 };
 // The View controls' parts on the screen: hidden while View is on the board (a page or the drawer) with "Off the app".
-const VIEW_ON_SCREEN = ['stage-tabs', 'view-switch', 'light-ctl'];
+const VIEW_ON_SCREEN = ['view-switch', 'light-ctl'];
 // onLayoutChange's two lists: the pages the board shows, and those of them that left the screen ("Off the app")
 let onDevice = new Set(), offScreen = new Set();
 function syncScreen() {
-  const away = (pane) => offScreen.has(PANE_PANEL[pane]);
+  const away = (page) => offScreen.has(page);
   // View has no element of its own (its controls sit in the header and over the 3D view): it is away while the board
   // shows it, as its page or as the drawer on the other pages, and its "Off the app" box is ticked
   const viewAway = boardLink?.state === 'linked' && boardTab?.state.offSite.includes('view')
     && (onDevice.has('view') || (onBoard('view') && get('view.asDrawer')));
   for (const id of VIEW_ON_SCREEN) $(id)?.toggleAttribute('data-esp-away', !!viewAway);
   // Export is a window behind the header's Export button: the button goes while Export is on the board with "Off the app"
-  $('btn-export')?.toggleAttribute('data-esp-away', away('edit-pane-export'));
+  $('btn-export')?.toggleAttribute('data-esp-away', away('export'));
   // the Canvas on the board with "Off the app": the preview leaves the screen, the settings take it all (the board shows
   // the relief alone then, so every setting is back on the screen: never an empty window)
   document.querySelector('main').classList.toggle('esp-canvas-off', offScreen.has(PAGE_3D));
-  for (const [barId, prefix] of [['crop-tabs', 'crop-pane'], ['edit-tabs', 'edit-pane']]) {
-    const bar = $(barId), tabs = [...bar.querySelectorAll('button[data-pane]')];
-    for (const t of tabs) t.toggleAttribute('data-esp-away', away(`${prefix}-${t.dataset.pane}`));
-    const left = tabs.filter((t) => !t.hasAttribute('data-esp-away'));
-    // the open tab went to the board: open the first one left on screen (the app's own tab click)
-    if (left.length && !left.some((t) => t.getAttribute('aria-pressed') === 'true')) left[0].click();
-    bar.toggleAttribute('data-esp-away', left.length < tabs.length && left.length < 2);
-  }
-  // none of this step's settings left on screen: the preview takes the whole window (kept as it is between the steps,
-  // while an analysis runs, so the side panel does not come and go)
+  for (const [page, parts] of Object.entries(PAGE_ON_SCREEN)) for (const ref of parts) el(ref)?.toggleAttribute('data-esp-away', away(page));
+  // a chosen tool whose button went to the board stays chosen: picked on the board, it paints on the screen's canvas
+  // none of the settings left on screen: the preview takes the whole window (kept as it is while an analysis runs, so
+  // the side panel does not come and go)
   const s = stage();
   if (s === 'other') return;
-  const panes = Object.keys(PANE_PANEL).filter((p) => p.startsWith(s === 'crop' ? 'crop-' : 'edit-'));
-  document.querySelector('main').classList.toggle('esp-full', panes.every(away));
+  const pages = ['size', 'tune', 'brush', ...(s === 'photo' ? ['photo'] : [])];
+  document.querySelector('main').classList.toggle('esp-full', pages.every(away));
 }
 
 // ---------- the Board menu: the client's boardSettings (Fred, 2026-12-23: "build the menu") ----------
 // One type per board page: its kind gives the shared name and icon (esp32-lab PANEL_TYPES), its panel is the page, and
-// it is offered only at the steps where the page can show (`when`). The menu draws one layout picture of the set in use:
+// it is offered only while the page can show (`when`). The menu draws one layout picture of the set in use:
 // the board with its pages' icons beside HeightMap's window, a region dashed while what it holds is off the screen.
 // the window's regions (0-100 of it), as index.html lays it out: side by side, or stacked under 780 px wide. The header
 // never moves (parts); the preview and the settings column can leave (the Canvas's and the settings' "Off the app").
@@ -373,7 +370,7 @@ export function boardSettingsSpec(old = {}) {
   return {
     types: Object.keys(KIND).map((id) => ({
       id, kind: KIND[id], ...(LABEL[id] ? { label: LABEL[id] } : {}), panels: [id],
-      when: id === PAGE_3D ? () => stage() === 'preview' : () => stageIs(pageStep(id)), // the relief: only once there is one
+      when: id === PAGE_3D ? () => stageIs(WORK) : () => stageIs(pageStep(id)), // the relief: only once there is something on the canvas
       // the settings and View step aside while the Canvas has the board (the board shows the relief alone, they are back on
       // the screen): the picture draws them there, the boxes keep the choice (client 56d5366)
       ...(id === PAGE_3D ? {} : { aside: () => get('board.3d') }),

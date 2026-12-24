@@ -1,4 +1,5 @@
-// src/app.js — Main UI controller for HeightMap Studio (Crop -> Depth Anything V2 -> 2D/3D + Eraser -> STL/PNG export).
+// src/app.js — Main UI controller for HeightMap Studio: one canvas of layers (the photo, the AI height map, drawn layers),
+// one toolbar, the AI jobs, 2D / 3D views, undo, autosave and the STL / STEP / PNG exports.
 import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, deleteProject } from './projects.js';
 import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
@@ -10,7 +11,8 @@ import { createView3d } from './view3d.js';
 import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
 import { mountPhoneSplit } from './phone-split.js';
-import { composite } from './layers.js';
+import { composite, newLayer, resampleHeights, photoToHeights } from './layers.js';
+import { mountLayersPanel } from './layers-panel.js';
 import { mountNewFile } from './new-file.js';
 
 const $ = (id) => document.getElementById(id);
@@ -36,6 +38,8 @@ const UNDO_MAX_STEPS = 15;
 const UNDO_MAX_BYTES = (isMobile ? 96 : 384) * 2 ** 20;
 // Photometric 4-light build works at this long side; frames are decoded at this width.
 const PS_BUILD_SIDE = 512;
+// A canvas with the photo and no height map yet: its grid, the photo's crop at this long side.
+const PHOTO_GRID_SIDE = 640;
 
 const badgeEl = $('model-badge');
 const stageEl = $('stage');
@@ -44,13 +48,11 @@ const cameraIn = $('camera-input');
 const emptyEl = $('empty-state');
 const canvas2d = $('view-2d');
 const view3dEl = $('view-3d');
-const stageTabs = $('stage-tabs');
 const viewSwitch = $('view-switch');
 const progBox = $('progress-box');
 const progMsg = $('progress-msg');
 const progBar = $('progress-bar');
-const cropGroup = $('crop-group');
-const editGroup = $('edit-group');
+const toolBar = $('tool-bar');
 const modelEl = $('in-model');
 const statusEl = $('status-line'), statusMsg = $('status-msg');
 const dlAsk = $('dl-ask'), dlAskMsg = $('dl-ask-msg'), dlYes = $('btn-dl-yes'), dlNo = $('btn-dl-no');
@@ -64,8 +66,7 @@ const valRes = $('val-res'), valCut = $('val-cut'), valContrast = $('val-contras
 const pBrightEl = $('in-pbright'), pContEl = $('in-pcont'), valPBright = $('val-pbright'), valPCont = $('val-pcont');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
-const undoBtn = $('btn-undo'), redoBtn = $('btn-redo'), brushToolsEl = $('brush-tools'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
-$('brush-slot').appendChild(brushGroup);
+const undoBtn = $('btn-undo'), redoBtn = $('btn-redo'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
 
 resEl.max = String(maxPxPerMm);
 badgeEl.textContent = isMobile ? 'Mobile' : 'PC';
@@ -83,23 +84,30 @@ let photoRgba = null, origPhotoRgba = null, photoW = 0, photoH = 0, fileName = '
 let photoGen = 0; // bumped on every change of the photo's pixels or size
 let tone = { b: 0, c: 100 }; // Brightness / Contrast slider values the photo currently carries
 let crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
-let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
-let viewMode = '2d'; // '2d' | '3d'
+let stageMode = 'empty'; // 'empty' | 'loading' (an AI job runs; the settings wait) | 'work'
+let viewMode = '2d'; // '2d' | '3d' | 'split'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let depthStale = false; // the photo was rotated or flipped after its depth map was made
-// Layers (src/layers.js; JOB 2, step 1 of the layered canvas, Fred 2026-12-24). The relief is the layers joined,
-// bottom first: the Analysis layer is the depth map itself (raw, its cut-outs in mask), the others sit in extraLayers
-// at the depth map's size. Until the Layers panel exists extraLayers stays empty, and heights() is raw unchanged.
-const analysisLayer = { id: 'analysis', name: 'Analysis', visible: true, opacity: 1, blend: 'normal', dx: 0, dy: 0, effects: [] };
-let extraLayers = [];
+// Layers (src/layers.js, the Layers panel in src/layers-panel.js; Fred, 2026-12-24): no Photo / Heightmap steps, one
+// canvas of layers, bottom first. The relief is every visible layer joined (heights()), what you see is what you export.
+// { id, kind, name, visible, opacity, blend, dx, dy, effects, heights }; kind:
+//   'photo'    the photo (photoRgba, its own size): its grey at the canvas grid (photoHeights), in colour when it shows alone
+//   'analysis' the height map (raw, its cut-outs in mask): AI, Texture, Photometric, or a New file's flat Base
+//   'paint'    a drawn layer: its own heights (0 = see-through), at the canvas grid
+// The photo row exists while there is a photo, the analysis row while there is a height map (syncLayerList). The canvas
+// grid is srcW x srcH: the height map's size, else the photo's crop at PHOTO_GRID_SIDE; drawn layers follow it.
+let layers = [];
+let chosenId = null; // the layer the tools work on
+let solo = null; // "Show only this": a layer id shown (and exported) alone, until Show all
 // Clear canvas's one undo step: the work as a project record (serializeProject), until new work starts
 let clearedWork = null;
 const layerCache = new Map(); // composite's per-layer effect results
-let hmCrop = null; // the Heightmap step's crop box (0..1 of the relief) while the Crop tool is chosen, else null
-let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Heightmap step's Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
-let brushMode = 'off', stroke = null, drag = null; // stroke: the brush stroke in progress (pointer down to up), else null
+let hmCrop = null; // the Crop tool's box (0..1 of the canvas) while it is chosen, else null
+let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
+let eraseKind = 'brush'; // the photo's Erase: a brush, or Magic (by colour, one tap)
+let brushMode = 'off', stroke = null, drag = null; // brushMode: the toolbar's tool; stroke: the brush stroke in progress
+// ONE undo history for everything (Fred: one step per stroke or layer action): each entry holds the parts it changed.
 const undoStack = [], redoStack = [];
-const photoUndoStack = [], photoRedoStack = [];
 let psCapture = null; // the Photometric 4-Light window (src/ps-capture.js), mounted further down
 
 const photoChanged = () => { photoGen++; };
@@ -190,46 +198,17 @@ const pngBlob = (canvas) => new Promise((resolve, reject) => {
   canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
 });
 
-let srcFileLabel = 'relief';
-let srcOriginLabel = 'Picked file';
-let srcThumbUrl = null;
-let thumbGen = -1;
-function updateSourceCard() {
-  const card = $('source-card');
-  if (!card) return;
-  card.hidden = stageMode === 'empty' || (!photoRgba && !raw);
-  if (card.hidden) return;
-  $('src-name').textContent = srcFileLabel || fileName || 'relief';
-  $('src-origin').textContent = srcOriginLabel;
-  const thumbEl = $('src-thumb');
-  if (photoRgba && photoW && photoH) {
-    if (thumbGen === photoGen) return;
-    thumbGen = photoGen;
-    scaledCanvas(photoCanvasNow(), 96).toBlob((blob) => {
-      if (!blob) return;
-      if (srcThumbUrl) URL.revokeObjectURL(srcThumbUrl);
-      srcThumbUrl = URL.createObjectURL(blob);
-      thumbEl.src = srcThumbUrl;
-    }, 'image/png');
-  } else if (psCapture?.firstShotUrl()) { // a Photometric relief: its first shot
-    thumbGen = -1;
-    thumbEl.src = psCapture.firstShotUrl();
-  }
-}
-
 function setTone(t) {
   tone = { b: Number(t.b) || 0, c: Number(t.c) || 100 };
   pBrightEl.value = String(tone.b);
   pContEl.value = String(tone.c);
 }
 
-/** New photo pixels: becomes the original too, clears photo undo and the tone sliders. */
+/** New photo pixels: becomes the original too (what Restore goes back to), and resets the tone sliders. */
 function setPhotoPixels(rgba, w, h) {
   photoW = w; photoH = h;
   photoRgba = rgba;
   origPhotoRgba = new Uint8ClampedArray(rgba);
-  photoUndoStack.length = 0;
-  photoRedoStack.length = 0;
   setTone({ b: 0, c: 100 });
   photoChanged();
 }
@@ -344,8 +323,8 @@ let tuneCommitted = null;
  */
 function commitTune() {
   const now = tuneSnapshot();
-  if (raw && tuneCommitted && JSON.stringify(now) !== JSON.stringify(tuneCommitted)) {
-    pushCapped(undoStack, { ...depthSnapshot(), tune: tuneCommitted });
+  if (tuneCommitted && hasWork() && JSON.stringify(now) !== JSON.stringify(tuneCommitted)) {
+    pushCapped(undoStack, { parts: ['depth'], depth: { ...depthSnapshot(), tune: tuneCommitted } });
     redoStack.length = 0;
     syncUndoButtons();
   }
@@ -378,10 +357,10 @@ unitEl.addEventListener('change', () => {
   renderAll();
 });
 
-for (const b of [$('btn-upload'), $('btn-upload-empty'), $('btn-replace')]) {
+for (const b of [$('btn-upload'), $('btn-upload-empty')]) {
   b.addEventListener('click', () => fileIn.click());
 }
-for (const b of [$('btn-camera'), $('btn-camera-empty'), $('btn-replace-cam')]) {
+for (const b of [$('btn-camera'), $('btn-camera-empty')]) {
   b.addEventListener('click', () => cameraIn.click());
 }
 
@@ -402,164 +381,204 @@ const loadImageFile = async (input, fromCamera = false) => {
   }
   abandonJob();
   setStatus('');
-  srcFileLabel = f.webkitRelativePath || f.name || (fromCamera ? 'camera-photo.jpg' : 'relief');
-  fileName = String(f.name || 'relief').replace(/\.[^.]+$/, '');
-  const { fullW, fullH } = setPhotoFromBitmap(bmp);
-  const from = fullW !== photoW || fullH !== photoH ? ` (from ${fullW}×${fullH})` : '';
-  srcOriginLabel = `${fromCamera ? 'Camera' : 'Picked file'} · ${photoW}×${photoH}${from} (path hidden by browser)`;
+  fileName = String(f.name || (fromCamera ? 'camera-photo' : 'relief')).replace(/\.[^.]+$/, '');
+  setPhotoFromBitmap(bmp);
+  // a new photo starts a new canvas: the photo alone, nothing to undo
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
-  raw = null; mask = null; origMask = null;
-  depthStale = false;
-  setStage('crop');
+  raw = null; origRaw = null; mask = null; origMask = null; depthGuide = null;
+  depthStale = false; depthKind = 'ai';
+  layers = []; solo = null; srcW = 0; srcH = 0;
+  undoStack.length = 0; redoStack.length = 0;
+  syncLayerList();
+  fitGridToPhoto();
+  viewMode = '2d';
+  setStage('work');
 };
 
 fileIn.addEventListener('change', () => loadImageFile(fileIn, false));
 cameraIn.addEventListener('change', () => loadImageFile(cameraIn, true));
 
 function syncViewVisibility() {
-  const show3d = stageMode === 'preview' && (viewMode === '3d' || viewMode === 'split');
-  const show2d = stageMode === 'crop' || stageMode === 'loading' || (stageMode === 'preview' && (viewMode === '2d' || viewMode === 'split'));
-  stageEl.classList.toggle('split', stageMode === 'preview' && viewMode === 'split');
+  const working = stageMode === 'work' || stageMode === 'loading';
+  const show3d = working && (viewMode === '3d' || viewMode === 'split');
+  const show2d = working && (viewMode === '2d' || viewMode === 'split');
+  stageEl.classList.toggle('split', working && viewMode === 'split');
   canvas2d.hidden = !show2d;
   view3dEl.hidden = !show3d;
   for (const b of viewSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === viewMode));
 }
+/** The view a new relief opens in: 2D and 3D side by side on a PC, 2D on a phone. */
+const reliefView = () => (!isMobile && window.innerWidth > 780 ? 'split' : '2d');
 
-// The brush card. Photo step: Crop/Off, Paint (lighter), Burn (darker), Blur, Erase, Magic, Restore. Heightmap step: one
-// Height tool with a Raise | Lower switch (Fred, 2026-12-24: one tool, not two), so Burn is hidden there and the Height
-// tool is the 'paint' button (a Lower stroke paints with 'burn'); Magic is photo-only. Paint and Height: the brush icon.
-// 'off' is no brush: Crop/Off on the photo (the crop box moves), Select on the height map (a touch changes nothing).
-// 'crop' (Heightmap step only): a crop box on the 2D view, Apply crop trims the relief without analysing again.
-const BRUSH_WORDS = {
-  crop: { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' },
-  preview: { off: 'Select', crop: 'Crop', paint: 'Height', blur: 'Blur', erase: 'Erase', restore: 'Restore' },
-};
-const brushDirEl = $('brush-dir'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap'), hmCropRow = $('hm-crop-row'), hmCropBtn = $('btn-hm-crop');
-/** The tool's icon, by role: a placeholder until the icons are loaded, then the icon itself. */
-function setToolIcon(btn, role) {
-  const svg = btn.querySelector('svg');
-  if (!svg || (svg.dataset.icon ?? svg.dataset.iconRole) === role) return;
-  if (svg.dataset.icon) { svg.dataset.icon = role; return; }
-  const html = icon(role, 20);
-  if (!html) return;
-  svg.outerHTML = html;
-  btn.querySelector('svg').dataset.iconRole = role;
+// ---- layers: the rows the photo and the height map make, the canvas grid, the photo's heights ----
+const ANALYSIS_NAMES = { ai: 'Analysis', texture: 'Texture', photometric: 'Photometric', drawn: 'Base' };
+const analysisName = () => ANALYSIS_NAMES[depthKind] || 'Analysis';
+const chosenLayer = () => layers.find((l) => l.id === chosenId) || null;
+const chosenKind = () => chosenLayer()?.kind || null;
+/** There is something on the canvas (a photo, a height map or a drawn layer) and a grid to draw it on. */
+const hasWork = () => layers.length > 0 && srcW > 0 && srcH > 0;
+const visibleLayers = () => layers.filter((l) => (solo ? l.id === solo : l.visible));
+/** The photo row while there is a photo (at the bottom), the analysis row while there is a height map (right above the
+ *  photo); a chosen or solo layer that left is let go. */
+function syncLayerList() {
+  if (!photoRgba) layers = layers.filter((l) => l.kind !== 'photo');
+  else if (!layers.some((l) => l.kind === 'photo')) layers.unshift(newLayer(0, 0, { id: 'photo', kind: 'photo', name: 'Photo' }));
+  if (!raw) layers = layers.filter((l) => l.kind !== 'analysis');
+  else if (!layers.some((l) => l.kind === 'analysis')) layers.splice(layers.findIndex((l) => l.kind === 'photo') + 1, 0, newLayer(0, 0, { id: 'analysis', kind: 'analysis', name: analysisName() }));
+  if (!layers.some((l) => l.id === chosenId)) chosenId = layers.at(-1)?.id ?? null;
+  if (solo && !layers.some((l) => l.id === solo)) solo = null;
 }
-/** The mode a dab paints with: on the Heightmap step the Height tool raises or lowers by the switch. */
-const dabMode = () => (stageMode === 'preview' && brushMode === 'paint' && brushDir === 'lower' ? 'burn' : brushMode);
-/** What the card shows for the chosen tool: the switch (Height only), the profile (the tools that use one), the crop row. */
-function syncBrushCard() {
-  const isPrev = stageMode === 'preview';
-  brushDirEl.hidden = !(isPrev && brushMode === 'paint');
-  hmCropRow.hidden = !(isPrev && brushMode === 'crop');
-  $('brush-size-row').hidden = $('brush-sliders').hidden = isPrev && brushMode === 'crop'; // nothing to size with a crop box
+/** A new height map arrived (raw, srcW / srcH set): its row, named for its source, chosen; the photo's eye goes off so
+ *  its grey stays out of the relief (Fred, 2026-12-24), drawn layers stay as they were. */
+function analysisArrived() {
+  const a = layers.find((l) => l.kind === 'analysis');
+  if (a && Object.values(ANALYSIS_NAMES).includes(a.name)) a.name = analysisName();
+  syncLayerList();
+  const photo = layers.find((l) => l.kind === 'photo');
+  if (photo) photo.visible = false;
+  chosenId = layers.find((l) => l.kind === 'analysis').id;
+  solo = null;
+}
+/** The canvas grid changes size: drawn layers are stretched to it (resampleHeights). */
+function resizeCanvas(w, h) {
+  if (srcW && srcH && (w !== srcW || h !== srcH)) {
+    for (const l of layers) if (l.kind === 'paint') l.heights = resampleHeights(l.heights, srcW, srcH, w, h);
+  }
+  srcW = w; srcH = h;
+}
+/** No height map: the grid is the photo's crop at PHOTO_GRID_SIDE. */
+function fitGridToPhoto() {
+  if (raw || !photoRgba) return;
+  const { sw, sh } = cropPx(), k = Math.min(1, PHOTO_GRID_SIDE / Math.max(sw, sh));
+  resizeCanvas(Math.max(8, Math.round(sw * k)), Math.max(8, Math.round(sh * k)));
+}
+/** The photo's grey (photoToHeights) over its crop at the canvas grid; worked out again only when one of those changed. */
+let photoHeightsMemo = { key: '', h: null };
+function photoHeights() {
+  const key = `${photoGen}|${crop.x0},${crop.y0},${crop.x1},${crop.y1}|${srcW}x${srcH}`;
+  if (photoHeightsMemo.key === key) return photoHeightsMemo.h;
+  const { sx, sy, sw, sh } = cropPx();
+  const c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, srcW, srcH);
+  photoHeightsMemo = { key, h: photoToHeights(ctx.getImageData(0, 0, srcW, srcH).data, srcW, srcH) };
+  return photoHeightsMemo.h;
+}
+/** A layer's heights at the canvas grid. */
+const layerHeights = (l) => (l.kind === 'photo' ? photoHeights() : l.kind === 'analysis' ? raw : l.heights);
+
+// ---- the toolbar (Fred, 2026-12-24): one row of equal buttons for every layer, no side tabs ----
+// Select, Crop, Height, Blur, Erase, Restore, Size, Tune. The brushes work on the chosen layer: on the photo Height
+// lightens (Raise) or darkens (Lower) it and Erase can be Magic (by colour, one tap); on the height map Erase cuts out and
+// Restore puts back; on a drawn layer Erase empties (back to see-through) and Restore has nothing to go back to. Size and
+// Tune show their settings; with them (and Select) a touch on the picture changes nothing. Crop: a box on the 2D view,
+// Apply crop trims every layer.
+const TOOL_WORDS = { off: 'Select', crop: 'Crop', paint: 'Height', blur: 'Blur', erase: 'Erase', restore: 'Restore', size: 'Size', tune: 'Tune' };
+const BRUSHES = new Set(['paint', 'blur', 'erase', 'restore']);
+const brushDirEl = $('brush-dir'), eraseKindEl = $('erase-kind'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap'), hmCropRow = $('hm-crop-row'), hmCropBtn = $('btn-hm-crop');
+const isMagic = () => brushMode === 'erase' && eraseKind === 'magic' && chosenKind() === 'photo';
+/** The mode a dab paints with on the chosen layer. */
+function dabMode() {
+  if (brushMode === 'paint') return brushDir === 'lower' ? 'burn' : 'paint';
+  if (brushMode === 'erase' && chosenKind() === 'paint') return 'clear';
+  return brushMode;
+}
+/** What the settings show for the chosen tool: Size's or Tune's settings, or the brush card (Height's switch, the photo's
+ *  Erase kind, the profile where the tool uses one, the crop row). */
+function syncToolCard() {
+  const k = chosenKind(), brush = BRUSHES.has(brushMode);
+  $('pane-size').hidden = brushMode !== 'size';
+  $('pane-tune').hidden = brushMode !== 'tune';
+  brushGroup.hidden = !(brush || brushMode === 'crop');
+  toolBar.querySelector('[data-tool="restore"]').disabled = k === 'paint';
+  brushTitleEl.textContent = `${TOOL_WORDS[brushMode]}${chosenLayer() && brush ? ` · ${chosenLayer().name}` : ''}`;
+  brushDirEl.hidden = brushMode !== 'paint';
+  eraseKindEl.hidden = !(brushMode === 'erase' && k === 'photo');
+  hmCropRow.hidden = brushMode !== 'crop';
+  $('brush-size-row').hidden = brushMode === 'crop' || isMagic(); // Magic: one tap, by colour (its Tolerance is the Opacity slider)
+  $('brush-sliders').hidden = brushMode === 'crop';
   syncHmCropButton();
   for (const b of brushDirEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushDir));
-  // the Heightmap step's Erase / Restore cut out / put back whole pixels, Magic picks by colour: no profile
-  brushProfileWrap.hidden = brushMode === 'off' || brushMode === 'magic' || brushMode === 'crop' || (isPrev && (brushMode === 'erase' || brushMode === 'restore'));
+  for (const b of eraseKindEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === eraseKind));
+  // the height map's Erase / Restore cut out / put back whole pixels, Magic picks by colour: no profile
+  brushProfileWrap.hidden = !brush || isMagic() || (k === 'analysis' && (brushMode === 'erase' || brushMode === 'restore'));
+  $('hard-row').hidden = isMagic();
   if (brushProfileWrap.hidden) setProfileOpen(false);
   for (const b of brushProfileEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushProfile));
   $('brush-curve').hidden = brushProfileWrap.hidden || brushProfile !== 'custom';
+  restoreBtn.textContent = k === 'photo' ? 'Reset photo edits' : k === 'paint' ? 'Clear this layer' : 'Reset depth edits';
   drawProfiles();
 }
-function selectBrush(mode) {
+function selectTool(mode) {
   brushMode = mode;
-  // the Heightmap step's crop box: the whole relief when the tool is picked, gone when it is left; drawn on the 2D view
-  hmCrop = brushMode === 'crop' && stageMode === 'preview' ? { x0: 0, y0: 0, x1: 1, y1: 1 } : null;
+  // the crop box: the whole canvas when the tool is picked, gone when it is left; drawn on the 2D view
+  hmCrop = brushMode === 'crop' && hasWork() ? { x0: 0, y0: 0, x1: 1, y1: 1 } : null;
   if (hmCrop && viewMode === '3d') viewSwitch.querySelector('[data-mode="2d"]')?.click();
-  for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === brushMode));
-  canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair';
-  syncBrushCard();
+  for (const b of toolBar.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tool === brushMode));
+  canvas2d.style.cursor = BRUSHES.has(brushMode) || brushMode === 'crop' ? 'crosshair' : '';
+  syncToolCard();
 }
-function syncBrushLabels(next) {
-  const isCrop = next === 'crop';
-  brushTitleEl.textContent = isCrop ? 'Photo Brush' : 'Heightmap Brush';
-  restoreBtn.textContent = isCrop ? 'Reset Photo Edits' : 'Reset Depth Edits';
-  const words = BRUSH_WORDS[isCrop ? 'crop' : 'preview'];
-  for (const b of brushToolsEl.querySelectorAll('button')) {
-    const w = words[b.dataset.brush];
-    b.hidden = !w;
-    if (w) b.querySelector('span').textContent = w;
-  }
-  const n = Object.keys(words).length;
-  brushToolsEl.dataset.n = n; // one row, or two when 7 don't fit (index.html)
-  brushToolsEl.style.setProperty('--n', n);
-  setToolIcon(brushToolsEl.querySelector('[data-brush="off"]'), isCrop ? 'brush-crop' : 'brush-off');
-  // a tool the step doesn't have: Burn becomes Height + Lower, Magic turns the brush off
-  if (!isCrop && brushMode === 'burn') { brushDir = 'lower'; selectBrush('paint'); }
-  else if (!isCrop && brushMode === 'magic') selectBrush('off');
-  else if (isCrop && brushMode === 'crop') selectBrush('off');
-  else if (isCrop && brushMode === 'paint' && brushDir === 'lower') selectBrush('burn');
-  else syncBrushCard();
+/** The tools now work on layer `id`. */
+function chooseLayer(id) {
+  if (!layers.some((l) => l.id === id)) return;
+  chosenId = id;
+  if (brushMode === 'restore' && chosenKind() === 'paint') selectTool('off'); // nothing to go back to
+  syncLayers();
+  syncToolCard();
+  renderAll();
 }
 
-/** The Heightmap tab and the edit panel say so when the depth map belongs to the photo before a rotate/flip. */
+/** The stale note says so when the height map belongs to the photo before a rotate / flip. */
 function syncDepthStale() {
-  const hmTab = stageTabs.querySelector('[data-tab="preview"]');
-  hmTab.textContent = raw && depthStale ? 'Heightmap (old)' : 'Heightmap';
   $('stale-note').hidden = !(raw && depthStale);
 }
 
 /**
- * The brush's diameter in the app's unit (Fred, 2026-12-24: brushes in units too): the radius is Size / 320 of the picture's
- * width (paintStrokeTo), and the relief is Width wide; on the Photo step that width is the crop's.
+ * The brush's diameter in the app's unit (Fred, 2026-12-24: brushes in units too): the radius is Size / 320 of the canvas
+ * width (paintStrokeTo), and the canvas is Width wide.
  */
 function brushSizeText() {
-  const span = stageMode === 'crop' ? Math.max(0.05, crop.x1 - crop.x0) : 1;
-  const mm = ((2 * (Number(brushEl.value) || 12)) / 320) * (widthMm() / span);
+  const mm = ((2 * (Number(brushEl.value) || 12)) / 320) * widthMm();
   if (unitEl.value === 'in') return `${(mm / 25.4).toFixed(2)} in`;
   return `${mm < 10 ? mm.toFixed(1) : Math.round(mm)} mm`;
 }
 
+/** The Layers panel and the photo's own settings (shown under it while the photo is the chosen layer). */
+function syncLayers() {
+  const working = stageMode === 'work' || stageMode === 'loading';
+  $('photo-opts').hidden = !(working && chosenKind() === 'photo');
+  if (working) layersPanel.render();
+}
+
 function setStage(next) {
+  syncLayerList();
+  if (next === 'work' && !hasWork()) next = 'empty';
   stageMode = next;
+  const working = next === 'work' || next === 'loading';
   emptyEl.hidden = next !== 'empty';
   progBox.hidden = next !== 'loading';
-  cropGroup.hidden = next !== 'crop';
-  editGroup.hidden = next !== 'preview';
-  brushGroup.hidden = next !== 'crop' && next !== 'preview';
-  if (next === 'crop') $('brush-slot').appendChild(brushGroup);
-  else if (next === 'preview') $('edit-brush-slot').appendChild(brushGroup);
-  if (next === 'crop' || next === 'preview') syncBrushLabels(next);
-  stageTabs.hidden = next === 'empty';
+  toolBar.hidden = !working;
+  $('layers-card').hidden = !working;
+  // while an AI job runs the settings wait: its result is made for this photo and crop
+  toolBar.inert = next === 'loading';
+  document.querySelector('aside').inert = next === 'loading';
   if (next !== 'empty') clearedWork = null; // new work: a cleared canvas can't come back over it
   $('undo-redo').hidden = next === 'empty' && !clearedWork;
   $('btn-clear').hidden = next === 'empty';
-  $('btn-export').hidden = next !== 'preview';
-  if (next !== 'preview') $('export-modal').hidden = true;
-  const photoTab = stageTabs.querySelector('[data-tab="crop"]');
-  const hmTab = stageTabs.querySelector('[data-tab="preview"]');
-  photoTab.disabled = !photoRgba;
-  hmTab.disabled = !raw;
-  photoTab.setAttribute('aria-pressed', String(next === 'crop'));
-  hmTab.setAttribute('aria-pressed', String(next === 'preview'));
-  syncDepthStale();
-  viewSwitch.hidden = next !== 'preview';
-  $('btn-analyze').hidden = next !== 'crop';
+  $('btn-export').hidden = next !== 'work';
+  if (next !== 'work') $('export-modal').hidden = true;
+  viewSwitch.hidden = !working;
+  $('btn-analyze').hidden = !(next === 'work' && photoRgba); // an analysis running: its Cancel is in the progress box
   $('btn-upload').classList.toggle('primary', next === 'empty');
-  canvas2d.style.cursor = (next === 'crop' || next === 'preview') && brushMode !== 'off' ? 'crosshair' : '';
-  if (next === 'preview') {
-    viewMode = !isMobile && window.innerWidth > 780 ? 'split' : '2d';
-  } else {
-    viewMode = '2d';
-  }
+  if (next === 'empty') { layers = []; chosenId = null; solo = null; }
+  if (hmCrop && !working) hmCrop = null;
+  syncLayers();
+  syncToolCard();
+  syncDepthStale();
+  syncHiDetail(); // its note counts the passes for the photo's crop (Apply crop, Undo / Redo, a project opened)
   syncViewVisibility();
-  updateSourceCard();
   renderAll();
-  if (next === 'crop' || next === 'preview') scheduleAutosave();
-}
-
-function renderCrop() {
-  if (!photoRgba || stageMode !== 'crop') return;
-  syncHiDetail(); // its note counts the passes for the crop drawn here
-  const scale = Math.min(1, 700 / Math.max(photoW, photoH));
-  const W = Math.max(40, Math.round(photoW * scale));
-  const H = Math.max(40, Math.round(photoH * scale));
-  canvas2d.width = W; canvas2d.height = H;
-  const ctx = canvas2d.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
-  ctx.drawImage(photoCanvasNow(), 0, 0, W, H);
-  drawCropBox(ctx, W, H, crop);
+  if (next === 'work') scheduleAutosave();
 }
 
 /** A crop box over the drawn picture (0..1 of it): the outside dimmed, the box and its 4 corner handles. */
@@ -582,10 +601,12 @@ function drawCropBox(ctx, W, H, b) {
   }
 }
 
-/** The relief's heights before Tune: every layer joined (composite). The Analysis layer alone (as today) is raw itself. */
+/** The relief's heights before Tune: every visible layer joined (composite). The height map alone, plain, is raw itself. */
 function heights() {
-  if (!raw || !extraLayers.length) return raw;
-  return composite([{ ...analysisLayer, heights: raw }, ...extraLayers], srcW, srcH, { cache: layerCache });
+  if (!hasWork()) return null;
+  const vis = visibleLayers();
+  if (vis.length === 1 && vis[0].kind === 'analysis' && (vis[0].opacity ?? 1) >= 1 && !vis[0].effects?.length && !vis[0].dx && !vis[0].dy) return raw;
+  return composite(layers.map((l) => ({ ...l, heights: vis.includes(l) ? layerHeights(l) : null })), srcW, srcH, { cache: layerCache, solo });
 }
 
 function currentProcessed(maxSide = exportGridSide()) {
@@ -605,8 +626,8 @@ let bitMissMemo = null; // this redraw's { W, H, miss }
 let bitMissLast = null; // the last one worked out
 let bitFrameUsed = false; // one was worked out in this animation frame
 let sliderDrag = false; // a Size or Tune slider is being dragged
-editGroup.addEventListener('pointerdown', (ev) => {
-  if (ev.target.matches('#edit-pane-size input[type="range"], #edit-pane-tune input[type="range"]')) sliderDrag = true;
+document.querySelector('aside').addEventListener('pointerdown', (ev) => {
+  if (ev.target.matches('#pane-size input[type="range"], #pane-tune input[type="range"]')) sliderDrag = true;
 });
 for (const t of ['pointerup', 'pointercancel']) {
   window.addEventListener(t, () => {
@@ -624,7 +645,7 @@ function syncBitUnit() {
   $('bit-unit').textContent = bitUnit;
 }
 function bitMiss() {
-  if (!bitShowEl.checked || !raw || sliderDrag) return null;
+  if (!bitShowEl.checked || !hasWork() || sliderDrag) return null;
   if (bitMissMemo) return bitMissMemo;
   if (bitFrameUsed) {
     requestRender();
@@ -647,8 +668,20 @@ function bitMiss() {
 bitShapeEl.addEventListener('change', () => { $('bit-angle-row').hidden = bitShapeEl.value !== 'v'; renderAll(); });
 for (const el of [bitDiaEl, bitAngleEl, bitShowEl]) el.addEventListener('change', renderAll);
 
+/** The photo shows in colour when it is the only layer showing (its relief is its grey then; the 3D view shows that). */
+const photoView = () => { const v = visibleLayers(); return v.length === 1 && v[0].kind === 'photo' && !!photoRgba; };
 function render2dPreview() {
-  if (!raw || stageMode !== 'preview' || (viewMode !== '2d' && viewMode !== 'split')) return;
+  if (!hasWork() || stageMode === 'empty' || (viewMode !== '2d' && viewMode !== 'split')) return;
+  if (photoView()) {
+    const { sx, sy, sw, sh } = cropPx(), k = Math.min(1, 700 / Math.max(sw, sh));
+    const W = Math.max(40, Math.round(sw * k)), H = Math.max(40, Math.round(sh * k));
+    canvas2d.width = W; canvas2d.height = H;
+    const ctx = canvas2d.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, W, H);
+    if (hmCrop) drawCropBox(ctx, W, H, hmCrop);
+    return;
+  }
   const { W, H, data, mask: outMask, top } = currentProcessed(640);
   const gain = 220 / Math.max(1, top); // a rotated relief can rise above Depth Z: keep its top white
   canvas2d.width = W; canvas2d.height = H;
@@ -680,18 +713,18 @@ function render2dPreview() {
 }
 
 // The 3D view and its light (src/view3d.js).
-const view3d = createView3d({ el: view3dEl, isShown: () => (viewMode === '3d' || viewMode === 'split') && stageMode === 'preview', tint: BIT_TINT });
+const view3d = createView3d({ el: view3dEl, isShown: () => (viewMode === '3d' || viewMode === 'split') && stageMode === 'work', tint: BIT_TINT });
 
 async function render3dPreview() {
-  if (!raw || stageMode !== 'preview' || (viewMode !== '3d' && viewMode !== 'split')) return;
+  if (!hasWork() || stageMode !== 'work' || (viewMode !== '3d' && viewMode !== 'split')) return;
   await view3d.ready();
   view3d.show(heightmapToMesh(heights(), srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)), bitMiss());
 }
 
 function syncUndoButtons() {
   if (stageMode === 'empty') { undoBtn.disabled = !clearedWork; redoBtn.disabled = true; return; } // after Clear canvas
-  undoBtn.disabled = stageMode === 'crop' ? photoUndoStack.length === 0 : undoStack.length === 0;
-  redoBtn.disabled = stageMode === 'crop' ? photoRedoStack.length === 0 : redoStack.length === 0;
+  undoBtn.disabled = undoStack.length === 0;
+  redoBtn.disabled = redoStack.length === 0;
 }
 
 /** Holes toggle and STEP button follow reliefOptions: at base 0 Holes shows on and greyed, STEP says why it can't. */
@@ -710,7 +743,7 @@ function syncExportOptions() {
 function renderAll() {
   bitMissMemo = null; // the relief or the bit may have changed since the last redraw
   syncBitUnit();
-  if (raw) {
+  if (hasWork()) {
     const side = exportGridSide();
     const scale = Math.min(1, side / Math.max(srcW, srcH));
     valRes.textContent = `${pxPerMm().toFixed(1)} px/mm · ${Math.round(srcW * scale)}×${Math.round(srcH * scale)}`;
@@ -727,17 +760,15 @@ function renderAll() {
   valPCont.textContent = `${pContEl.value}%`;
   valBrush.textContent = brushSizeText();
   valHard.textContent = `${hardEl.value}%`;
-  const isMagic = stageMode === 'crop' && brushMode === 'magic';
-  $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
-  valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
+  $('lbl-op').textContent = isMagic() ? 'Tolerance' : 'Opacity';
+  valOp.textContent = isMagic() ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
   baseEl.disabled = stlModeEl.value !== 'solid';
   syncExportOptions();
   syncUndoButtons();
-  $('rot-note').hidden = !(raw && (rot.x || rot.y) && processDepthGrid(heights(), srcW, srcH, reliefOptions(360)).overhang);
-  if (stageMode === 'crop') renderCrop();
-  if (stageMode === 'preview') {
+  $('rot-note').hidden = !(hasWork() && (rot.x || rot.y) && processDepthGrid(heights(), srcW, srcH, reliefOptions(360)).overhang);
+  if (stageMode === 'work' || stageMode === 'loading') {
     if (viewMode === '2d' || viewMode === 'split') render2dPreview();
-    if (viewMode === '3d' || viewMode === 'split') {
+    if (stageMode === 'work' && (viewMode === '3d' || viewMode === 'split')) {
       render3dPreview().catch((err) => setStatus(`3D preview failed: ${errText(err)}`));
     }
   }
@@ -758,21 +789,19 @@ for (const btn of viewSwitch.querySelectorAll('button')) {
 }
 
 window.addEventListener('resize', () => {
-  if (stageMode === 'preview' && viewMode === 'split' && window.innerWidth <= 780) {
+  if (stageMode === 'work' && viewMode === 'split' && window.innerWidth <= 780) {
     viewMode = '2d';
     syncViewVisibility();
     renderAll();
   }
 });
 
-$('btn-reset-crop').addEventListener('click', () => { crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; renderCrop(); });
-
 // Brightness / Contrast: one drag = one undo step. Each drag applies the change from the slider values at its start
 // to the photo as it was at its start, so values never compound across drags.
 let toneDrag = null; // { snap, b0, c0 }
 const beginTone = () => {
   if (!photoRgba || toneDrag) return;
-  pushUndo();
+  pushUndo(['photo']);
   toneDrag = { snap: new Uint8ClampedArray(photoRgba), b0: tone.b, c0: tone.c };
 };
 const applyToneNow = () => {
@@ -797,10 +826,12 @@ const transformCrop = (c, op) => (op === 'fliph'
   ? { x0: 1 - c.x1, y0: c.y0, x1: 1 - c.x0, y1: c.y1 }
   : { x0: 1 - c.y1, y0: c.x0, x1: 1 - c.y0, y1: c.x1 });
 
+/** Rotate / Flip the photo. With a height map it stays as it was (marked old until the next Analyze); without one the
+ *  canvas follows the photo's crop (drawn layers stretched to it). One undo step. */
 const doPhotoTransform = (op) => {
   if (!photoRgba) return;
   flushRender();
-  pushUndo();
+  pushUndo(ALL_PARTS);
   const res = transformPhotoRgba(photoRgba, photoW, photoH, op);
   photoRgba = res.rgba;
   origPhotoRgba = transformPhotoRgba(origPhotoRgba, photoW, photoH, op).rgba;
@@ -808,38 +839,11 @@ const doPhotoTransform = (op) => {
   crop = transformCrop(crop, op);
   photoChanged();
   if (raw) depthStale = true;
-  syncDepthStale();
-  updateSourceCard();
-  renderAll();
-  scheduleAutosave();
+  fitGridToPhoto();
+  setStage('work');
 };
 $('btn-rotate').addEventListener('click', () => doPhotoTransform('rotate90'));
 $('btn-flip').addEventListener('click', () => doPhotoTransform('fliph'));
-for (const btn of stageTabs.querySelectorAll('button[data-tab]')) {
-  btn.addEventListener('click', () => {
-    const t = btn.dataset.tab;
-    if (t === 'crop' && photoRgba) setStage('crop');
-    else if (t === 'preview' && raw) setStage('preview');
-  });
-}
-
-function wireSideTabs(tabBarId, prefix) {
-  const bar = $(tabBarId);
-  if (!bar) return;
-  for (const btn of bar.querySelectorAll('button')) {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.pane;
-      for (const b of bar.querySelectorAll('button')) {
-        const active = b.dataset.pane === target;
-        b.setAttribute('aria-pressed', String(active));
-        const pane = $(`${prefix}-${b.dataset.pane}`);
-        if (pane) pane.hidden = !active;
-      }
-    });
-  }
-}
-wireSideTabs('crop-tabs', 'crop-pane');
-wireSideTabs('edit-tabs', 'edit-pane');
 
 // AI worker jobs. Only ONE job is current; a message for any other job id is ignored.
 // job: { id, op, args: { model, mobile, detail }, title, input, away, restarted, restartOnReturn }. For depth, `input` is
@@ -919,13 +923,13 @@ function abandonJob() {
   clearJob();
   if (had) dropWorker();
 }
-/** The job ended without a result: back to the photo with a plain message. */
+/** The job ended without a result: back to the canvas with a plain message. */
 function endJob(text) {
   clearJob();
   jobEnded();
   if (text) setStatus(text);
   awayTitle('Stopped');
-  setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
+  setStage('work');
 }
 /** Sends the job to the worker; a depth job sends a copy of its kept input, so it can be sent again. */
 async function postJob(j) {
@@ -987,7 +991,7 @@ function onWorkerCrash(ev) {
 $('btn-cancel-job').addEventListener('click', () => {
   if (meshJob) { endMeshJob(); return; } // Cancel stops the STL build, not the stage
   abandonJob();
-  setStage(photoRgba ? 'crop' : (raw ? 'preview' : 'empty'));
+  setStage('work');
 });
 
 // "Download this model?" answers per model weight file: Yes is kept in this browser, No until the page is reloaded.
@@ -1044,23 +1048,26 @@ function onWorkerMessage(ev) {
     clearJob();
     jobEnded();
     awayTitle('✓ Photo ready');
+    pushUndo(ALL_PARTS); // Undo brings the photo back as it was before Remove BG / Upscale
     setPhotoPixels(m.rgba, m.w, m.h);
     crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
-    setStage('crop');
+    fitGridToPhoto();
+    setStage('work');
   } else if (m.type === 'done') {
     clearJob();
     jobEnded();
     awayTitle('✓ Height map ready');
+    pushUndo(['depth', 'layers']); // Undo takes the new height map away (and shows the photo again)
+    resizeCanvas(m.W, m.H);
     raw = m.data; origRaw = new Float32Array(m.data);
     mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
-    undoStack.length = 0;
-    redoStack.length = 0;
-    srcW = m.W; srcH = m.H;
     depthStale = false;
     if (m.hasAlpha) cutEl.value = '0';
     if (m.filled) setStatus(`${m.filled} depth pixels came back empty (NaN) from the model; they were filled from their neighbours.`);
     depthArrived('ai');
-    setStage('preview');
+    analysisArrived();
+    viewMode = reliefView();
+    setStage('work');
   } else if (m.type === 'error') {
     endJob(m.declined ? `${m.message} Pick another model, or reload the page to be asked again.` : `AI step failed: ${m.message}`);
   }
@@ -1082,15 +1089,17 @@ async function runImageOp(op, restarts = 0) {
     const ctx = c.getContext('2d');
     ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, W, H);
     const res = textureShadingDepth(ctx.getImageData(0, 0, W, H).data, W, H);
+    pushUndo(['depth', 'layers']);
+    resizeCanvas(res.W, res.H);
     raw = res.data; origRaw = new Float32Array(res.data);
     mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
-    undoStack.length = 0; redoStack.length = 0;
-    srcW = res.W; srcH = res.H;
     depthStale = false;
     if (res.hasAlpha) cutEl.value = '0';
     badgeEl.textContent = 'Texture Relief · Instant';
     depthArrived('texture');
-    setStage('preview');
+    analysisArrived();
+    viewMode = reliefView();
+    setStage('work');
     return;
   }
 
@@ -1131,15 +1140,22 @@ const normPt = (ev) => {
   return { x: Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width))), y: Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height))) };
 };
 
-// Undo entries. Photo: { rgba, W, H, orig, crop, tone }. `orig` is never written in place, so entries share it.
-// Depth: { raw, mask }. Each stack keeps at most UNDO_MAX_STEPS entries and UNDO_MAX_BYTES (always at least one).
+// Undo: ONE history. An entry holds the parts an action changed, each as it was before it:
+//   photo  { rgba, W, H, orig, crop, tone } or null (no photo); `orig` is never written in place, so entries share it
+//   depth  { raw, mask, tune, W, H, origRaw, origMask, guide, crop, stale, kind }: the height map (raw null: none), the
+//          Tune settings, the canvas grid; the originals and the guide are never written in place, so entries share them
+//   layers { list, chosenId, solo }: every row's settings; a drawn layer's heights array is shared, and a stroke never
+//          paints into an array an entry holds (beginStrokeUndo gives the layer a fresh copy first)
+// Each stack keeps at most UNDO_MAX_STEPS entries and UNDO_MAX_BYTES (always at least one).
+const ALL_PARTS = ['photo', 'depth', 'layers'];
 function stackBytes(stack) {
   const seen = new Set();
   let n = 0;
+  const count = (a) => { if (a && a.buffer && !seen.has(a.buffer)) { seen.add(a.buffer); n += a.byteLength; } };
   for (const e of stack) {
-    for (const a of [e.rgba, e.orig, e.raw, e.mask, e.origRaw, e.origMask, e.guide]) {
-      if (a && !seen.has(a.buffer)) { seen.add(a.buffer); n += a.byteLength; }
-    }
+    if (e.photo) { count(e.photo.rgba); count(e.photo.orig); }
+    if (e.depth) for (const a of [e.depth.raw, e.depth.mask, e.depth.origRaw, e.depth.origMask, e.depth.guide]) count(a);
+    if (e.layers) for (const l of e.layers.list) count(l.heights);
   }
   return n;
 }
@@ -1147,63 +1163,87 @@ function pushCapped(stack, entry) {
   stack.push(entry);
   while (stack.length > 1 && (stack.length > UNDO_MAX_STEPS || stackBytes(stack) > UNDO_MAX_BYTES)) stack.shift();
 }
-const photoSnapshot = () => ({ rgba: new Uint8ClampedArray(photoRgba), W: photoW, H: photoH, orig: origPhotoRgba, crop: { ...crop }, tone: { ...tone } });
+const photoSnapshot = () => (photoRgba ? { rgba: new Uint8ClampedArray(photoRgba), W: photoW, H: photoH, orig: origPhotoRgba, crop: { ...crop }, tone: { ...tone } } : null);
 function applyPhotoSnapshot(s) {
+  if (!s) { photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0; photoChanged(); return; }
   photoRgba = s.rgba; photoW = s.W; photoH = s.H;
   origPhotoRgba = s.orig;
   crop = { ...s.crop };
   setTone(s.tone);
   photoChanged();
 }
-// The size part (W, H, the originals, the photo guide, the photo crop) changes only with the Heightmap step's crop; those
-// arrays are never written in place, so entries share them.
-const depthSnapshot = () => ({ raw: new Float32Array(raw), mask: mask ? new Uint8Array(mask) : null, tune: tuneSnapshot(),
-  W: srcW, H: srcH, origRaw, origMask, guide: depthGuide, crop: { ...crop } });
+const depthSnapshot = () => ({ raw: raw ? new Float32Array(raw) : null, mask: mask ? new Uint8Array(mask) : null, tune: tuneSnapshot(),
+  W: srcW, H: srcH, origRaw, origMask, guide: depthGuide, crop: { ...crop }, stale: depthStale, kind: depthKind });
 function applyDepthSnapshot(s) {
   raw = s.raw; mask = s.mask; applyTune(s.tune);
-  if (s.W) { srcW = s.W; srcH = s.H; origRaw = s.origRaw; origMask = s.origMask; depthGuide = s.guide; crop = { ...s.crop }; }
+  srcW = s.W; srcH = s.H; origRaw = s.origRaw; origMask = s.origMask; depthGuide = s.guide; crop = { ...s.crop };
+  depthStale = !!s.stale; depthKind = s.kind || 'ai';
   if (hmCrop) hmCrop = { x0: 0, y0: 0, x1: 1, y1: 1 };
   syncHmCropButton();
 }
-
-const pushUndo = () => {
-  if (stageMode === 'crop' && photoRgba) {
-    pushCapped(photoUndoStack, photoSnapshot());
-    photoRedoStack.length = 0;
-  } else if (raw) {
-    pushCapped(undoStack, depthSnapshot());
-    redoStack.length = 0;
-  } else {
-    return;
-  }
+const cloneLayer = (l) => ({ ...l, effects: (l.effects || []).map((fx) => ({ ...fx })) });
+const layersSnapshot = () => ({ list: layers.map(cloneLayer), chosenId, solo });
+function applyLayersSnapshot(s) { layers = s.list.map(cloneLayer); chosenId = s.chosenId; solo = s.solo; }
+function takeState(parts) {
+  const s = { parts };
+  if (parts.includes('photo')) s.photo = photoSnapshot();
+  if (parts.includes('depth')) s.depth = depthSnapshot();
+  if (parts.includes('layers')) s.layers = layersSnapshot();
+  return s;
+}
+function applyState(s) {
+  if ('photo' in s) applyPhotoSnapshot(s.photo);
+  if (s.depth) applyDepthSnapshot(s.depth);
+  if (s.layers) applyLayersSnapshot(s.layers);
+}
+/** Before an action: the parts it changes, as they are now, become one undo step (and the redo history goes). */
+function pushUndo(parts) {
+  if (!hasWork()) return;
+  pushCapped(undoStack, takeState(parts));
+  redoStack.length = 0;
   syncUndoButtons();
-};
+}
+/** A stroke on the chosen layer is about to start: one undo step for it (a drawn layer paints into a fresh copy). */
+function beginStrokeUndo() {
+  const L = chosenLayer();
+  pushUndo(L.kind === 'photo' ? ['photo'] : L.kind === 'analysis' ? ['depth'] : ['layers']);
+  if (L.kind === 'paint') L.heights = Float32Array.from(L.heights);
+}
 
+/** One step of the brush stroke on the chosen layer: the photo at its own pixels (inside its crop), the others at the
+ *  canvas grid. The radius is Size / 320 of the canvas width. */
 const paintStrokeTo = (ev) => {
-  if (brushMode === 'off' || brushMode === 'crop') return; // the crop box is dragged, not painted
-  const isCrop = stageMode === 'crop' && photoRgba;
-  const isPrev = stageMode === 'preview' && raw;
-  if (!isCrop && !isPrev) return;
-  const W = isCrop ? photoW : srcW, H = isCrop ? photoH : srcH;
-  const p = normPt(ev), cx = p.x * W, cy = p.y * H;
-  const radius = Math.max(2, (Number(brushEl.value) || 12) * (W / 320));
-  const opts = { mode: dabMode(), radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke, profile: profileNow() };
-  if (isPrev && (brushMode === 'erase' || brushMode === 'restore') && !mask) {
-    mask = new Uint8Array(srcW * srcH).fill(1);
-    if (!origMask) origMask = new Uint8Array(mask);
+  const L = chosenLayer();
+  if (!BRUSHES.has(brushMode) || isMagic() || !L || stageMode !== 'work') return;
+  const p = normPt(ev);
+  const opts = { mode: dabMode(), hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke, profile: profileNow() };
+  if (L.kind === 'photo') {
+    if (!photoRgba) return;
+    const { sx, sy, sw, sh } = cropPx();
+    opts.radius = Math.max(2, (Number(brushEl.value) || 12) * (sw / 320));
+    brushStrokeTo(stroke, sx + p.x * sw, sy + p.y * sh, opts.radius, (x, y) => applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, x, y, opts));
+    photoChanged();
+  } else {
+    opts.radius = Math.max(2, (Number(brushEl.value) || 12) * (srcW / 320));
+    if (L.kind === 'analysis' && (brushMode === 'erase' || brushMode === 'restore') && !mask) {
+      mask = new Uint8Array(srcW * srcH).fill(1);
+      if (!origMask) origMask = new Uint8Array(mask);
+    }
+    const arr = layerHeights(L), m = L.kind === 'analysis' ? mask : null;
+    brushStrokeTo(stroke, p.x * srcW, p.y * srcH, opts.radius, (x, y) => applyBrushDab(arr, m, srcW, srcH, x, y, opts));
+    L.rev = (L.rev || 0) + 1; // its effects are worked out again (composite's cache)
   }
-  brushStrokeTo(stroke, cx, cy, radius, (x, y) => (isCrop
-    ? applyPhotoBrushDab(photoRgba, origPhotoRgba, photoW, photoH, x, y, opts)
-    : applyBrushDab(raw, mask, srcW, srcH, x, y, opts)));
-  if (isCrop) photoChanged();
   requestRender();
 };
 
-for (const btn of brushToolsEl.querySelectorAll('button')) {
-  btn.addEventListener('click', () => { selectBrush(btn.dataset.brush); renderAll(); });
+for (const btn of toolBar.querySelectorAll('button')) {
+  btn.addEventListener('click', () => { selectTool(btn.dataset.tool); renderAll(); });
 }
 for (const btn of brushDirEl.querySelectorAll('button')) {
-  btn.addEventListener('click', () => { brushDir = btn.dataset.mode; syncBrushCard(); });
+  btn.addEventListener('click', () => { brushDir = btn.dataset.mode; syncToolCard(); });
+}
+for (const btn of eraseKindEl.querySelectorAll('button')) {
+  btn.addEventListener('click', () => { eraseKind = btn.dataset.mode; syncToolCard(); renderAll(); });
 }
 // The brush's profile (Fred, 2026-12-24; bspline's picker): one button beside Hardness showing the shape and its name,
 // tapped open to a grid of the shapes (data-mode buttons: the ESP board reads them as a choice). Each shape is drawn one
@@ -1234,7 +1274,7 @@ profileChip.addEventListener('click', () => {
   if (!brushProfileEl.hidden) brushProfileEl.querySelector('[aria-pressed="true"]')?.focus();
 });
 for (const btn of brushProfileEl.querySelectorAll('button')) {
-  btn.addEventListener('click', () => { brushProfile = btn.dataset.mode; setProfileOpen(false); syncBrushCard(); profileChip.focus(); });
+  btn.addEventListener('click', () => { brushProfile = btn.dataset.mode; setProfileOpen(false); syncToolCard(); profileChip.focus(); });
 }
 brushProfileEl.addEventListener('keydown', (ev) => {
   const all = [...brushProfileEl.querySelectorAll('button')], i = all.indexOf(document.activeElement), cols = 5;
@@ -1301,7 +1341,6 @@ curveBox.addEventListener('pointermove', (ev) => {
 for (const t of ['pointerup', 'pointercancel']) curveBox.addEventListener(t, () => { if (curveDrag) { curveDrag = null; setCustom(customPts, true); } });
 $('btn-curve-reset').addEventListener('click', () => setCustom(curvePointsFromProfile(), true));
 drawCurve();
-syncBrushCard();
 
 const doUndo = () => {
   flushRender();
@@ -1310,38 +1349,20 @@ const doUndo = () => {
     if (rec) restoreProject(rec).then(() => scheduleAutosave(), (err) => setStatus(`Could not bring the work back: ${errText(err)}`));
     return;
   }
-  if (stageMode === 'crop') {
-    const prev = photoUndoStack.pop();
-    if (!prev || !photoRgba) return;
-    pushCapped(photoRedoStack, photoSnapshot());
-    applyPhotoSnapshot(prev);
-    updateSourceCard();
-    renderAll();
-    return;
-  }
   const prev = undoStack.pop();
-  if (!prev || !raw) return;
-  pushCapped(redoStack, depthSnapshot());
-  applyDepthSnapshot(prev);
-  renderAll();
+  if (!prev || stageMode !== 'work') { if (prev) undoStack.push(prev); return; }
+  pushCapped(redoStack, takeState(prev.parts));
+  applyState(prev);
+  setStage('work');
 };
 
 const doRedo = () => {
   flushRender();
-  if (stageMode === 'crop') {
-    const next = photoRedoStack.pop();
-    if (!next || !photoRgba) return;
-    pushCapped(photoUndoStack, photoSnapshot());
-    applyPhotoSnapshot(next);
-    updateSourceCard();
-    renderAll();
-    return;
-  }
   const next = redoStack.pop();
-  if (!next || !raw) return;
-  pushCapped(undoStack, depthSnapshot());
-  applyDepthSnapshot(next);
-  renderAll();
+  if (!next || stageMode !== 'work') { if (next) redoStack.push(next); return; }
+  pushCapped(undoStack, takeState(next.parts));
+  applyState(next);
+  setStage('work');
 };
 
 undoBtn.addEventListener('click', doUndo);
@@ -1353,70 +1374,60 @@ window.addEventListener('keydown', (ev) => {
   else if (k === 'y' || (k === 'z' && ev.shiftKey)) { ev.preventDefault(); doRedo(); }
 });
 
-$('btn-restore').addEventListener('click', () => {
+/** Reset edits, on the chosen layer: the photo as it was loaded, the height map as it arrived, a drawn layer emptied. */
+restoreBtn.addEventListener('click', () => {
+  const L = chosenLayer();
+  if (!L || stageMode !== 'work') return;
   flushRender();
-  if (stageMode === 'crop' && photoRgba && origPhotoRgba) {
-    pushUndo();
+  if (L.kind === 'photo') {
+    if (!origPhotoRgba) return;
+    pushUndo(['photo']);
     photoRgba = new Uint8ClampedArray(origPhotoRgba);
     setTone({ b: 0, c: 100 });
     photoChanged();
-    renderAll();
-    return;
+  } else if (L.kind === 'analysis') {
+    if (!origRaw) return;
+    pushUndo(['depth']);
+    raw = new Float32Array(origRaw);
+    mask = origMask ? new Uint8Array(origMask) : null;
+  } else {
+    pushUndo(['layers']);
+    L.heights = new Float32Array(srcW * srcH);
   }
-  if (!raw || !origRaw) return;
-  pushUndo();
-  raw = new Float32Array(origRaw);
-  mask = origMask ? new Uint8Array(origMask) : null;
-  renderAll();
+  setStage('work');
 });
 
 canvas2d.addEventListener('pointerdown', (ev) => {
-  if (stageMode === 'preview' && raw && hmCrop) {
+  if (stageMode !== 'work' || !hasWork()) return;
+  if (hmCrop) {
     const p = normPt(ev), kind = cropHandle(p, hmCrop);
     if (!kind) return;
     canvas2d.setPointerCapture(ev.pointerId);
-    drag = { kind, start: p, orig: { ...hmCrop }, hm: true };
+    drag = { kind, start: p, orig: { ...hmCrop } };
     return;
   }
-  if (stageMode === 'preview' && raw && brushMode !== 'off' && brushMode !== 'crop') {
-    canvas2d.setPointerCapture(ev.pointerId);
-    pushUndo();
-    stroke = beginBrushStroke();
-    paintStrokeTo(ev);
-    return;
-  }
-  if (stageMode !== 'crop' || !photoRgba) return;
-  if (brushMode === 'magic') {
-    const p = normPt(ev);
-    pushUndo();
-    const tol = Math.round(Number(opEl.value) * 0.9);
-    applyMagicErase(photoRgba, photoW, photoH, p.x * photoW, p.y * photoH, tol);
+  if (isMagic()) { // the photo's Erase by colour: one tap, everything close to the colour there (Tolerance)
+    if (!photoRgba) return;
+    const p = normPt(ev), { sx, sy, sw, sh } = cropPx();
+    pushUndo(['photo']);
+    applyMagicErase(photoRgba, photoW, photoH, sx + p.x * sw, sy + p.y * sh, Math.round(Number(opEl.value) * 0.9));
     photoChanged();
-    renderCrop();
+    setStage('work');
     return;
   }
-  if (brushMode !== 'off') {
+  if (BRUSHES.has(brushMode) && chosenLayer() && !(brushMode === 'restore' && chosenKind() === 'paint')) {
     canvas2d.setPointerCapture(ev.pointerId);
-    pushUndo();
+    beginStrokeUndo();
     stroke = beginBrushStroke();
     paintStrokeTo(ev);
-    return;
   }
-  const p = normPt(ev), kind = cropHandle(p, crop);
-  if (!kind) return;
-  canvas2d.setPointerCapture(ev.pointerId);
-  drag = { kind, start: p, orig: { ...crop } };
 });
 
 canvas2d.addEventListener('pointermove', (ev) => {
-  if ((stageMode === 'crop' || stageMode === 'preview') && stroke) { paintStrokeTo(ev); return; }
-  if (!drag) return;
-  if (drag.hm) {
-    if (!hmCrop) return;
-    hmCrop = dragCropBox(drag, normPt(ev));
-    syncHmCropButton();
-  } else if (stageMode === 'crop') crop = dragCropBox(drag, normPt(ev));
-  else return;
+  if (stroke) { paintStrokeTo(ev); return; }
+  if (!drag || !hmCrop) return;
+  hmCrop = dragCropBox(drag, normPt(ev));
+  syncHmCropButton();
   requestRender();
 });
 
@@ -1448,21 +1459,22 @@ function dragCropBox({ kind, start, orig: o }, p) {
   return b;
 }
 
-/** The crop box in relief pixels, or null when it keeps the whole relief. */
+/** The crop box in canvas pixels, or null when it keeps the whole canvas. */
 function hmCropPx() {
-  if (!hmCrop || !raw) return null;
+  if (!hmCrop || !hasWork()) return null;
   const x0 = Math.round(hmCrop.x0 * srcW), x1 = Math.round(hmCrop.x1 * srcW), y0 = Math.round(hmCrop.y0 * srcH), y1 = Math.round(hmCrop.y1 * srcH);
   return x1 - x0 >= 8 && y1 - y0 >= 8 && (x1 - x0 < srcW || y1 - y0 < srcH) ? { x0, x1, y0, y1 } : null;
 }
 function syncHmCropButton() { hmCropBtn.disabled = !hmCropPx(); }
-/** Apply crop: the relief keeps the box only (heights, cut-outs, the originals Restore goes back to). When the photo is
- *  lined up with it (a photo guide: AI and Texture depth), the photo's crop box shrinks to match, so Edge keep / Detail
- *  stay lined up and a new Analyze reads the same place. Width stays: the kept part fills the piece. One undo step. */
+/** Apply crop: every layer keeps the box only (the height map with its cut-outs and the originals Restore goes back to,
+ *  the drawn layers). The photo's crop box shrinks to match while it is lined up with the canvas (no height map yet, or
+ *  one made from it: AI and Texture), so Edge keep / Detail stay lined up and a new Analyze reads the same place. Width
+ *  stays: the kept part fills the piece. One undo step. */
 hmCropBtn.addEventListener('click', () => {
   const b = hmCropPx();
   if (!b) return;
   flushRender();
-  pushUndo();
+  pushUndo(ALL_PARTS);
   const nW = b.x1 - b.x0, nH = b.y1 - b.y0;
   const cut = (a) => {
     if (!a) return a;
@@ -1470,21 +1482,27 @@ hmCropBtn.addEventListener('click', () => {
     for (let y = 0; y < nH; y++) out.set(a.subarray((b.y0 + y) * srcW + b.x0, (b.y0 + y) * srcW + b.x1), y * nW);
     return out;
   };
-  raw = cut(raw); origRaw = cut(origRaw); mask = cut(mask); origMask = cut(origMask);
-  if (depthGuide) {
-    depthGuide = cut(depthGuide);
+  raw = cut(raw); origRaw = cut(origRaw); mask = cut(mask); origMask = cut(origMask); depthGuide = cut(depthGuide);
+  for (const l of layers) if (l.kind === 'paint') l.heights = cut(l.heights);
+  if (photoRgba && (!raw || depthGuide)) {
     const cw = crop.x1 - crop.x0, ch = crop.y1 - crop.y0;
     crop = { x0: crop.x0 + (b.x0 / srcW) * cw, x1: crop.x0 + (b.x1 / srcW) * cw, y0: crop.y0 + (b.y0 / srcH) * ch, y1: crop.y0 + (b.y1 / srcH) * ch };
   }
   srcW = nW; srcH = nH;
+  fitGridToPhoto(); // no height map: the canvas grid is the photo's new crop again
   hmCrop = { x0: 0, y0: 0, x1: 1, y1: 1 };
-  syncHmCropButton();
-  renderAll();
-  scheduleAutosave();
+  setStage('work');
 });
 
-canvas2d.addEventListener('pointerup', () => { drag = null; stroke = null; });
-canvas2d.addEventListener('pointercancel', () => { drag = null; stroke = null; });
+const endStroke = () => {
+  drag = null;
+  if (!stroke) return;
+  stroke = null;
+  syncLayers(); // the row's picture
+  scheduleAutosave();
+};
+canvas2d.addEventListener('pointerup', endStroke);
+canvas2d.addEventListener('pointercancel', endStroke);
 
 function downloadBlob(blob, name) {
   const url = URL.createObjectURL(blob);
@@ -1508,7 +1526,7 @@ function endMeshJob() {
 }
 
 $('btn-stl').addEventListener('click', () => {
-  if (!raw) return;
+  if (!hasWork()) return;
   const simplifyMm = simplifyEl.checked ? Number(simplifyTolEl.value) || 0 : 0;
   const opts = { ...reliefOptions(exportGridSide()), simplifyMm };
   if (simplifyMm > 0) {
@@ -1548,13 +1566,13 @@ $('btn-stl').addEventListener('click', () => {
 });
 
 $('btn-step').addEventListener('click', () => {
-  if (!raw) return;
+  if (!hasWork()) return;
   const stepText = heightmapToStep(heights(), srcW, srcH, { ...reliefOptions(64), label: fileName });
   downloadBlob(new Blob([stepText], { type: 'application/step' }), `${fileName}-relief.step`);
 });
 
 $('btn-png').addEventListener('click', () => {
-  if (!raw) return;
+  if (!hasWork()) return;
   const { W, H, data, top } = currentProcessed();
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d'), img = ctx.createImageData(W, H);
@@ -1571,17 +1589,17 @@ $('btn-png').addEventListener('click', () => {
 psCapture = mountPsCapture({
   setStatus, errText, decodeFailText, buildSide: PS_BUILD_SIDE,
   onBuild(res) {
+    pushUndo(['depth', 'layers']);
+    resizeCanvas(res.W, res.H);
     raw = res.data; origRaw = new Float32Array(res.data);
     mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
-    undoStack.length = 0; redoStack.length = 0;
-    srcW = res.W; srcH = res.H;
     depthStale = false;
-    fileName = 'photometric-relief';
-    srcFileLabel = 'Photometric 4-Light';
-    srcOriginLabel = `4 shots · ${srcW}×${srcH}`;
+    if (!photoRgba) fileName = 'photometric-relief';
     badgeEl.textContent = 'Photometric · 4-Light';
     depthArrived('photometric');
-    setStage('preview');
+    analysisArrived();
+    viewMode = reliefView();
+    setStage('work');
   },
 });
 
@@ -1600,11 +1618,11 @@ async function serializeProject(id, name) {
       savedPhoto = { gen, photoBlob: p, thumbBlob: t };
     }
     ({ photoBlob, thumbBlob } = savedPhoto);
-  } else if (raw && srcW && srcH) {
-    const c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
+  } else if (hasWork()) {
+    const h = heights(), c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
     const ctx = c.getContext('2d'), img = ctx.createImageData(srcW, srcH);
-    for (let i = 0; i < raw.length; i++) {
-      const g = Math.round(raw[i] * 255), p = i * 4;
+    for (let i = 0; i < h.length; i++) {
+      const g = Math.round(h[i] * 255), p = i * 4;
       img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = (mask && !mask[i]) ? 0 : 255;
     }
     ctx.putImageData(img, 0, 0);
@@ -1625,6 +1643,9 @@ async function serializeProject(id, name) {
     origMask: origMask ? new Uint8Array(origMask) : null,
     guide: depthGuide ? new Uint8Array(depthGuide) : null,
     depthStale,
+    // the layers, bottom first: each row's settings, a drawn layer's heights (the photo and the height map are above)
+    layers: layers.map((l) => ({ id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, dx: l.dx, dy: l.dy, effects: l.effects.map((fx) => ({ ...fx })), heights: l.kind === 'paint' ? new Float32Array(l.heights) : null })),
+    chosenLayer: chosenId,
     pendingAnalysis: id === '__autosave__' ? pendingAnalysis : null, // named projects never restart an analysis
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
@@ -1639,13 +1660,10 @@ async function restoreProject(rec) {
   const bmp = rec.photoBlob ? await createImageBitmap(rec.photoBlob) : null;
   abandonJob();
   fileName = rec.name || 'relief';
-  srcFileLabel = rec.name || 'relief';
-  srcOriginLabel = 'Saved project (in browser storage)';
   if (bmp) {
     setPhotoFromBitmap(bmp);
   } else {
     photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
-    photoUndoStack.length = 0; photoRedoStack.length = 0;
     photoChanged();
   }
   crop = rec.crop || { x0: 0, y0: 0, x1: 1, y1: 1 };
@@ -1690,7 +1708,25 @@ async function restoreProject(rec) {
   tuneCommitted = tuneSnapshot();
   // A model this device does not offer (Large on a phone) falls back to Auto.
   modelEl.value = s.model && modelEl.querySelector(`option[value="${s.model}"]`) ? s.model : 'auto';
-  setStage(raw ? 'preview' : (photoRgba ? 'crop' : 'empty'));
+  // the layers as saved; a project from before layers: the photo, and its height map over it (the photo's eye off)
+  solo = null;
+  if (Array.isArray(rec.layers)) {
+    layers = rec.layers.filter((l) => l && ['photo', 'analysis', 'paint'].includes(l.kind)).map((l) => newLayer(srcW, srcH, {
+      id: l.id, kind: l.kind, name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1, blend: l.blend || 'normal', dx: l.dx || 0, dy: l.dy || 0,
+      effects: Array.isArray(l.effects) ? l.effects.map((fx) => ({ ...fx })) : [],
+      heights: l.kind === 'paint' && l.heights && l.heights.length === srcW * srcH ? new Float32Array(l.heights) : undefined,
+    }));
+    chosenId = rec.chosenLayer;
+  } else {
+    layers = [];
+    chosenId = null;
+    syncLayerList();
+    if (raw) analysisArrived();
+  }
+  syncLayerList();
+  if (!raw) fitGridToPhoto();
+  viewMode = raw ? reliefView() : '2d';
+  setStage('work');
   if (rec.pendingAnalysis && photoRgba) resumeAnalysis(rec.pendingAnalysis);
 }
 
@@ -1700,13 +1736,13 @@ let autosaveChain = Promise.resolve();
 function autosaveNow() {
   clearTimeout(autosaveTimer);
   autosaveChain = autosaveChain.then(() => {
-    if (!photoRgba && !raw) return null;
+    if (!hasWork()) return null;
     return serializeProject('__autosave__', fileName).then((rec) => saveProject(rec));
   }).catch((err) => setStatus(`Autosave failed: ${errText(err)}`));
   return autosaveChain;
 }
 function scheduleAutosave() {
-  if (!photoRgba && !raw) return;
+  if (!hasWork()) return;
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(autosaveNow, 1000);
 }
@@ -1721,13 +1757,13 @@ mountPhoneSplit({ main: document.querySelector('main'), handle: $('split-handle'
 // name, project files (.hmproj, src/project-file.js).
 mountProjectsWindow({
   restore: restoreProject, serialize: serializeProject, setStatus, errText,
-  getName: () => fileName, setName: (name) => { fileName = name; }, hasWork: () => !!(photoRgba || raw), downloadBlob,
+  getName: () => fileName, setName: (name) => { fileName = name; }, hasWork, downloadBlob,
   onNewFile: () => newFile.open(),
 });
 
 // Export window (the header's Export button; Fred, 2026-12-24): the export settings, the downloads and the bit preview.
 const exportModal = $('export-modal');
-$('btn-export').addEventListener('click', () => { if (!raw) return; syncExportOptions(); exportModal.hidden = false; $('btn-stl').focus(); });
+$('btn-export').addEventListener('click', () => { if (!hasWork()) return; syncExportOptions(); exportModal.hidden = false; $('btn-stl').focus(); });
 const closeExport = () => { exportModal.hidden = true; };
 $('btn-export-close').addEventListener('click', closeExport);
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !exportModal.hidden) closeExport(); });
@@ -1738,7 +1774,7 @@ exportModal.addEventListener('click', (ev) => { if (ev.target === exportModal &&
 // Clear canvas (the header; Fred, 2026-12-24): everything goes for a fresh start, in ONE undo step (no question): Undo,
 // shown on the empty screen, brings the work back as it was (kept as a project record until new work starts).
 $('btn-clear').addEventListener('click', async () => {
-  if (!photoRgba && !raw) return;
+  if (!hasWork()) return;
   flushRender();
   let rec;
   try {
@@ -1750,11 +1786,10 @@ $('btn-clear').addEventListener('click', async () => {
   abandonJob();
   clearTimeout(autosaveTimer);
   photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
-  photoUndoStack.length = 0; photoRedoStack.length = 0;
   photoChanged();
   raw = null; origRaw = null; mask = null; origMask = null; depthGuide = null; srcW = 0; srcH = 0; depthStale = false;
   undoStack.length = 0; redoStack.length = 0;
-  extraLayers = [];
+  layers = []; chosenId = null; solo = null;
   fileName = 'relief';
   autosaveChain = autosaveChain.then(() => deleteProject('__autosave__')).catch(() => {}); // a reload starts empty too
   setStage('empty');
@@ -1773,7 +1808,6 @@ function startNewFile({ wMm, hMm, base }) {
   const k = Math.min(1, NEW_FILE_MAX_SIDE / Math.max(w, h));
   w = Math.max(16, Math.round(w * k)); h = Math.max(16, Math.round(h * k));
   photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0;
-  photoUndoStack.length = 0; photoRedoStack.length = 0;
   photoChanged();
   crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
   srcW = w; srcH = h;
@@ -1781,7 +1815,7 @@ function startNewFile({ wMm, hMm, base }) {
   origRaw = new Float32Array(raw);
   mask = null; origMask = null; depthStale = false;
   undoStack.length = 0; redoStack.length = 0;
-  extraLayers = [];
+  layers = []; chosenId = null; solo = null;
   widthEl.value = String(Number((wMm / per()).toFixed(unitEl.value === 'in' ? 3 : 1)));
   if (!(Number(baseEl.value) > 0)) baseEl.value = unitEl.value === 'in' ? '0.125' : '3'; // a back to stand on: at base 0 a 0% canvas would be all holes
   cutEl.value = '0'; contrastEl.value = '100'; midEl.value = '0'; realismEl.value = '0'; detailEl.value = '0';
@@ -1791,10 +1825,112 @@ function startNewFile({ wMm, hMm, base }) {
   depthGuide = null;
   tuneCommitted = tuneSnapshot();
   fileName = 'Untitled';
-  srcFileLabel = 'New file';
-  srcOriginLabel = `${Number((wMm / per()).toFixed(2))} × ${Number((hMm / per()).toFixed(2))} ${unitEl.value} · base ${Math.round(base * 100)}%`;
-  setStage('preview');
+  analysisArrived(); // the flat Base layer, chosen
+  viewMode = reliefView();
+  setStage('work');
 }
+
+// The Layers panel (src/layers-panel.js). Each action is one undo step (the layers' settings; deleting the photo or the
+// height map takes them along too). "Show only this" is a way of looking, not an edit: no undo step.
+/** A row's picture: the photo in colour, a height field in grey (see-through where it is 0 or cut out). */
+function drawThumb(L, c) {
+  const ctx = c.getContext('2d'), S = c.width;
+  ctx.clearRect(0, 0, S, S);
+  if (!L) return;
+  if (L.kind === 'photo') {
+    if (!photoRgba) return;
+    const { sx, sy, sw, sh } = cropPx(), k = S / Math.max(sw, sh), w = Math.max(1, Math.round(sw * k)), h = Math.max(1, Math.round(sh * k));
+    ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, (S - w) / 2, (S - h) / 2, w, h);
+    return;
+  }
+  const src = layerHeights(L);
+  if (!src || !srcW || !srcH) return;
+  const k = S / Math.max(srcW, srcH), w = Math.max(1, Math.round(srcW * k)), h = Math.max(1, Math.round(srcH * k));
+  const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(srcH - 1, Math.floor((y + 0.5) / k));
+    for (let x = 0; x < w; x++) {
+      const i = sy * srcW + Math.min(srcW - 1, Math.floor((x + 0.5) / k)), v = src[i], p = (y * w + x) * 4;
+      const out = L.kind === 'analysis' ? !!(mask && !mask[i]) : !(v > 0);
+      const g = Math.round(40 + Math.max(0, Math.min(1, v)) * 215);
+      img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = out ? 0 : 255;
+    }
+  }
+  ctx.putImageData(img, Math.floor((S - w) / 2), Math.floor((S - h) / 2));
+}
+/** After a layer action: the panel, the tools, the views, autosave. */
+const layersChanged = () => setStage('work');
+let opacityDrag = false; // one undo step per opacity drag
+const layersPanel = mountLayersPanel({
+  model: { list: () => layers, chosen: () => chosenId, solo: () => solo },
+  thumb: drawThumb,
+  act: {
+    choose: chooseLayer,
+    eye(id) {
+      const L = layers.find((l) => l.id === id);
+      if (!L) return;
+      pushUndo(['layers']);
+      L.visible = !L.visible;
+      layersChanged();
+    },
+    opacity(v, final) {
+      const L = chosenLayer();
+      if (!L) return;
+      if (!opacityDrag) { pushUndo(['layers']); opacityDrag = true; }
+      L.opacity = Math.max(0, Math.min(1, v));
+      if (final) { opacityDrag = false; layersChanged(); } else requestRender();
+    },
+    blend(v) { const L = chosenLayer(); if (!L || L.blend === v) return; pushUndo(['layers']); L.blend = v; layersChanged(); },
+    addEffect(kind) { const L = chosenLayer(); if (!L) return; pushUndo(['layers']); L.effects = [...L.effects, { kind, px: 2 }]; layersChanged(); },
+    effectPx(i, px) { const L = chosenLayer(); if (!L?.effects[i]) return; pushUndo(['layers']); L.effects = L.effects.map((fx, k) => (k === i ? { ...fx, px } : fx)); layersChanged(); },
+    removeEffect(i) { const L = chosenLayer(); if (!L?.effects[i]) return; pushUndo(['layers']); L.effects = L.effects.filter((_, k) => k !== i); layersChanged(); },
+    add() {
+      if (!hasWork()) return;
+      pushUndo(['layers']);
+      let n = layers.filter((l) => l.kind === 'paint').length + 1;
+      while (layers.some((l) => l.name === `Layer ${n}`)) n++;
+      // Add: Height's Raise raises the relief under it (Normal would replace it with the stroke's own low height)
+      const L = newLayer(srcW, srcH, { kind: 'paint', name: `Layer ${n}`, blend: 'add' });
+      layers.splice(Math.max(0, layers.findIndex((l) => l.id === chosenId)) + 1, 0, L); // right above the chosen one
+      chosenId = L.id;
+      if (!BRUSHES.has(brushMode) || brushMode === 'restore') selectTool('paint'); // a new layer is for drawing
+      layersChanged();
+    },
+    duplicate(id) {
+      const S = layers.find((l) => l.id === id);
+      if (!S || !hasWork()) return;
+      pushUndo(['layers']);
+      // a copy is a drawn layer with the same heights (the photo's grey; the height map without its cut-outs)
+      const h = Float32Array.from(layerHeights(S));
+      if (S.kind === 'analysis' && mask) for (let i = 0; i < h.length; i++) if (!mask[i]) h[i] = 0;
+      const L = newLayer(srcW, srcH, { kind: 'paint', name: `${S.name} copy`, visible: S.visible, opacity: S.opacity, blend: S.blend, effects: S.effects.map((fx) => ({ ...fx })), heights: h });
+      layers.splice(layers.indexOf(S) + 1, 0, L);
+      chosenId = L.id;
+      layersChanged();
+    },
+    remove(id) {
+      const L = layers.find((l) => l.id === id);
+      if (!L || layers.length < 2) return; // the last layer stays (Clear canvas starts over)
+      pushUndo(L.kind === 'paint' ? ['layers'] : ALL_PARTS);
+      layers = layers.filter((l) => l !== L);
+      if (L.kind === 'photo') { photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0; photoChanged(); }
+      if (L.kind === 'analysis') { raw = null; origRaw = null; mask = null; origMask = null; depthGuide = null; depthStale = false; fitGridToPhoto(); }
+      if (chosenId === id) chosenId = layers[Math.max(0, layers.indexOf(L) - 1)]?.id ?? layers.at(-1)?.id;
+      layersChanged();
+    },
+    move(id, to) {
+      const from = layers.findIndex((l) => l.id === id);
+      if (from < 0 || to === from || to < 0 || to >= layers.length) { layersChanged(); return; }
+      pushUndo(['layers']);
+      const [L] = layers.splice(from, 1);
+      layers.splice(to, 0, L);
+      layersChanged();
+    },
+    rename(id, name) { const L = layers.find((l) => l.id === id); if (!L) return; pushUndo(['layers']); L.name = name.slice(0, 40); layersChanged(); },
+    solo(id) { solo = id && layers.some((l) => l.id === id) ? id : null; layersChanged(); },
+  },
+});
+iconsReady.then(() => { if (stageMode !== 'empty') layersPanel.render(); });
 
 getProject('__autosave__').then((rec) => {
   if (rec && stageMode === 'empty') return restoreProject(rec);
@@ -1807,5 +1943,5 @@ getProject('__autosave__').then((rec) => {
 // The ESP board's 3D page: the relief as a height map, 360 points on the long side (16 bits: ~210 KB, ~20 s over Bluetooth,
 // a 128-point map shown first); the board makes its own zoom detail from it.
 const BOARD_MAP_SIDE = 360;
-const boardRelief = () => (raw && stageMode === 'preview' ? reliefHeightMap(heights(), srcW, srcH, reliefOptions(BOARD_MAP_SIDE)) : null);
+const boardRelief = () => (hasWork() && stageMode === 'work' ? reliefHeightMap(heights(), srcW, srcH, reliefOptions(BOARD_MAP_SIDE)) : null);
 import('./esp-panel.js').then(async (m) => { await iconsReady; window.__esp = m.mountEspPanel({ reliefMap: boardRelief }); }).catch((err) => console.warn('ESP board: not loaded', err));

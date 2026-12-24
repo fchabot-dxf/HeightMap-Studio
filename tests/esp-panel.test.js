@@ -22,8 +22,8 @@ for (const f of ['espPanel.js', 'panelProfile.js']) {
 // 2. Every control the profile names exists in index.html (an id renamed there would silently drop off the board).
 const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const pageIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
-const brushes = new Set([...html.matchAll(/data-brush="([^"]+)"/g)].map((m) => m[1]));
-const refOk = (ref) => (ref.startsWith('tool-') ? brushes.has(ref.slice(5)) : pageIds.has(ref));
+const tools = new Set([...html.matchAll(/data-tool="([^"]+)"/g)].map((m) => m[1]));
+const refOk = (ref) => (ref.startsWith('tool-') ? tools.has(ref.slice(5)) : pageIds.has(ref));
 const items = [];
 const walk = (list, page) => { for (const it of list ?? []) { items.push({ ...it, page }); walk(it.items, page); } };
 for (const p of PROFILE.panels) {
