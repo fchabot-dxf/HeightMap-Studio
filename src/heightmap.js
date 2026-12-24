@@ -1,5 +1,6 @@
 // src/heightmap.js — Pure heightmap processing (cutoff, smooth, invert, alpha mask), px/mm sizing, watertight mesh & binary STL writer.
 import { simplifyHeightTriangles } from './mesh-simplify.js';
+import { brushWeightAt, segmentDistance, DEFAULT_PROFILE } from './brush-profiles.js';
 
 const MIN_GRID_SIDE = 96;
 const MAX_GRID_SIDE = 320;
@@ -542,15 +543,14 @@ export function heightmapToMesh(raw, srcW, srcH, opts = {}) {
   return { tris, widthMm: wMm, heightMm: hMm, depthMm: zMm, baseMm: bMm, totalDepthMm: bMm + Math.max(1, top) * zMm, W, H, data };
 }
 
-/** Brush falloff at offset (dx, dy): 1 within `hard * rad`, easing as (1 - u^2)^2 to 0 at `rad`, 0 outside. */
-function brushWeight(dx, dy, rad, hard) {
+/**
+ * Brush strength at offset (dx, dy) from the dab's centre, radius `rad`, hardness `hard`, profile `profile` (brush-profiles.js;
+ * 'soft', the default, is the brush as it always was: 1 within `hard * rad`, easing as (1 - u^2)^2 to 0 at `rad`).
+ */
+function brushWeight(dx, dy, rad, hard, profile) {
   const d2 = dx * dx + dy * dy;
-  if (d2 > rad * rad) return 0;
-  const t = Math.sqrt(d2) / rad;
-  if (t <= hard) return 1;
-  const u = (t - hard) / Math.max(1e-6, 1 - hard);
-  const s = 1 - u * u;
-  return s * s;
+  if (d2 > (rad + 1) * (rad + 1)) return 0;
+  return brushWeightAt(Math.sqrt(d2), rad, hard, profile);
 }
 
 /** Raise / Lower (Paint / Burn) move by at most this fraction of the full range per stroke, times the opacity. */
@@ -558,13 +558,14 @@ export const BRUSH_STROKE_FRACTION = 0.5;
 
 /**
  * One brush stroke (pointer down to up). Holds the dab spacing along the pointer path for every brush, and for Raise / Lower
- * (Paint / Burn) the values at stroke start plus the strongest weight each pixel got in this stroke, so one stroke moves a
- * pixel by `opacity * BRUSH_STROKE_FRACTION * weight` from where it started: the same everywhere the brush fully covered,
- * however slowly or often the pointer passed. The start values are taken at the stroke's first Raise / Lower dab, before it
+ * (Paint / Burn) the values at stroke start plus each pixel's closest distance to the stroke's path (the segments between
+ * its dabs), so one stroke moves a pixel by `opacity * BRUSH_STROKE_FRACTION * profile(distance)` from where it started:
+ * a straight stroke's cross-section is the brush profile all along it, however slowly or often the pointer passed (a
+ * Ring makes two rails, not a filled band). The start values are taken at the stroke's first Raise / Lower dab, before it
  * changes anything (again if that array is replaced mid-stroke); other brushes keep none.
  */
 export function beginBrushStroke() {
-  return { of: null, start: null, weight: null, last: null, carry: 0 };
+  return { of: null, start: null, dist: null, last: null, carry: 0, prevDab: null };
 }
 
 /** Move the stroke to (x, y): `dab(px, py)` at the first point, then every 0.3 * radius of travel along the path. */
@@ -587,7 +588,7 @@ export function brushStrokeTo(stroke, x, y, radius, dab) {
  * Raise (`dir` = 1) or lower (`dir` = -1) inside one dab, from the stroke's start values. `values` holds `stride` numbers
  * per pixel; the first `channels` of them move, within 0..`range`. `mask` (depth Raise only) is set where the dab is strong.
  */
-function strokeDab(stroke, values, W, H, cx, cy, { radius, hardness, opacity }, dir, stride, channels, range, mask) {
+function strokeDab(stroke, values, W, H, cx, cy, { radius, hardness, opacity, profile }, dir, stride, channels, range, mask) {
   const rad = Math.max(1, Number(radius) || 10);
   const hard = Math.max(0, Math.min(1, Number(hardness) ?? 0.7));
   const op = Math.max(0.01, Math.min(1, Number(opacity) ?? 0.5));
@@ -595,16 +596,21 @@ function strokeDab(stroke, values, W, H, cx, cy, { radius, hardness, opacity }, 
   if (stroke.of !== values) { // first Raise / Lower dab of the stroke, or the array was replaced (a new analysis) mid-stroke
     stroke.of = values;
     stroke.start = values.slice();
-    stroke.weight = new Float32Array(W * H);
+    stroke.dist = new Float32Array(W * H).fill(Infinity);
+    stroke.prevDab = null;
   }
-  const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
-  const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
+  // strength from the distance to the path since the last dab, so a stroke's cross-section is the profile all along it
+  const p = stroke.prevDab || { x: cx, y: cy };
+  stroke.prevDab = { x: cx, y: cy };
+  const x0 = Math.max(0, Math.floor(Math.min(cx, p.x) - rad - 1)), x1 = Math.min(W - 1, Math.ceil(Math.max(cx, p.x) + rad + 1));
+  const y0 = Math.max(0, Math.floor(Math.min(cy, p.y) - rad - 1)), y1 = Math.min(H - 1, Math.ceil(Math.max(cy, p.y) + rad + 1));
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
       const idx = y * W + x;
-      const w = brushWeight(x - cx, y - cy, rad, hard);
-      if (w <= stroke.weight[idx]) continue;
-      stroke.weight[idx] = w;
+      const d = segmentDistance(x, y, p.x, p.y, cx, cy);
+      if (d >= stroke.dist[idx]) continue;
+      stroke.dist[idx] = d;
+      const w = brushWeightAt(d, rad, hard, profile);
       for (let c = 0; c < channels; c++) {
         const v = stroke.start[idx * stride + c] + amount * w;
         values[idx * stride + c] = v < 0 ? 0 : v > range ? range : v;
@@ -619,9 +625,9 @@ function strokeDab(stroke, values, W, H, cx, cy, { radius, hardness, opacity }, 
  * `mode`: 'paint' (raise) and 'burn' (lower) move by opacity * BRUSH_STROKE_FRACTION from the `stroke` start values
  * (no `stroke`: this dab is a stroke of its own); 'blur' (local average), 'erase' (mask=0), 'restore' (mask=1).
  */
-export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius = 10, hardness = 0.7, opacity = 0.5, stroke = null } = {}) {
+export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius = 10, hardness = 0.7, opacity = 0.5, stroke = null, profile = DEFAULT_PROFILE } = {}) {
   if (mode === 'paint' || mode === 'burn') {
-    strokeDab(stroke || beginBrushStroke(), raw, W, H, cx, cy, { radius, hardness, opacity }, mode === 'burn' ? -1 : 1, 1, 1, 1, mask);
+    strokeDab(stroke || beginBrushStroke(), raw, W, H, cx, cy, { radius, hardness, opacity, profile }, mode === 'burn' ? -1 : 1, 1, 1, 1, mask);
     return;
   }
   const rad = Math.max(1, Number(radius) || 10);
@@ -652,7 +658,7 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
-        const w = brushWeight(x - cx, dy, rad, hard) * op;
+        const w = brushWeight(x - cx, dy, rad, hard, profile) * op;
         if (w <= 0) continue;
         let sum = 0, cnt = 0;
         for (let ky = -1; ky <= 1; ky++) {
@@ -678,9 +684,9 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
  * `mode`: 'paint' (brighten) and 'burn' (darken) move RGB by opacity * BRUSH_STROKE_FRACTION * 255 from the `stroke` start
  * values (no `stroke`: this dab is a stroke of its own); 'blur', 'erase' (alpha -> 0), 'restore' (restore origRgba + alpha 255).
  */
-export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint', radius = 12, hardness = 0.7, opacity = 0.4, stroke = null } = {}) {
+export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint', radius = 12, hardness = 0.7, opacity = 0.4, stroke = null, profile = DEFAULT_PROFILE } = {}) {
   if (mode === 'paint' || mode === 'burn') {
-    strokeDab(stroke || beginBrushStroke(), rgba, W, H, cx, cy, { radius, hardness, opacity }, mode === 'burn' ? -1 : 1, 4, 3, 255, null);
+    strokeDab(stroke || beginBrushStroke(), rgba, W, H, cx, cy, { radius, hardness, opacity, profile }, mode === 'burn' ? -1 : 1, 4, 3, 255, null);
     return;
   }
   const rad = Math.max(1, Number(radius) || 12);
@@ -701,7 +707,7 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
-        const w = brushWeight(x - cx, dy, rad, hard) * op;
+        const w = brushWeight(x - cx, dy, rad, hard, profile) * op;
         if (w <= 0) continue;
         let r = 0, g = 0, b = 0, cnt = 0;
         for (let ky = -1; ky <= 1; ky++) {
@@ -726,7 +732,7 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
     for (let x = x0; x <= x1; x++) {
-      const w = brushWeight(x - cx, dy, rad, hard) * op;
+      const w = brushWeight(x - cx, dy, rad, hard, profile) * op;
       if (w <= 0) continue;
       const p = (y * W + x) * 4;
       if (mode === 'erase') {

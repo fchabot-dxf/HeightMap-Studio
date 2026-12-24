@@ -1591,7 +1591,7 @@ async function main() {
     await ev(`__board.event('tool-paint', 'tap')`);
     await waitFor(`document.querySelector('#brush-tools [data-brush="paint"]').getAttribute('aria-pressed') === 'true'`, 'a brush tool from the board');
     await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
-    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Sculpt Depth', 'the brush page names the step');
+    eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Heightmap Brush', 'the brush page names the step');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
     await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
     await ev(`__esp.link.openMenu()`); await frame();

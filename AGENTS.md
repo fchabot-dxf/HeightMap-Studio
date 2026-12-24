@@ -4,7 +4,7 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG**
 
 ## Repository Layout
 - `index.html`: Single-page app shell, styles, responsive layout (desktop `2D | 3D | Split` view, mobile `2D | 3D` view).
-- `src/app.js`: UI controller and the app's state, stage flow (`empty` -> `crop` -> `loading` -> `preview`), the AI jobs, pre-analysis `Photo Brush` and post-analysis `Sculpt Depth` tools, undo/redo, bit preview tint, the 2D view, autosave + project serialize / restore, and STL/STEP/PNG exports. Windows and views that need little of its state live in their own modules (below), mounted with what they need passed in; a module that imports a `let` from another can't assign it, so state stays here.
+- `src/app.js`: UI controller and the app's state, stage flow (`empty` -> `crop` -> `loading` -> `preview`), the AI jobs, pre-analysis `Photo Brush` and post-analysis `Heightmap Brush` tools (the Heightmap step's Brush tab, `edit-pane-sculpt`), undo/redo, bit preview tint, the 2D view, autosave + project serialize / restore, and STL/STEP/PNG exports. Windows and views that need little of its state live in their own modules (below), mounted with what they need passed in; a module that imports a `let` from another can't assign it, so state stays here.
 - `src/view3d.js`: the 3D preview (Three.js scene + OrbitControls, loaded on first use) and its light (disc, Low light, Reset; kept per device). `app.js` says when it is shown and gives it each relief (`ready()`, `show(mesh, bitMiss)`).
 - `src/ps-capture.js`: the Photometric 4-Light window (live camera / phone camera / files); the depth it builds goes back through `onBuild`, the only place it touches app state.
 - `src/phone-split.js`: the bar between the preview and the settings when they are stacked (phone, under 780 px): drag it to share the window, drag it down or tap it to fold the settings away (Enter / arrows from the keyboard); the share is kept per device (`hm-phone-split`). The layout itself is CSS in `index.html` (`--split`, `main.settings-min`).
@@ -21,9 +21,10 @@ Standalone browser-based **Photo -> AI Heightmap -> 3D Relief STL / STEP / PNG**
 - `src/depth-tiles.js`: Pure tile layout + stitching for "High detail" AI depth (tiles fitted to a whole-image pass by least-squares scale + offset, feather-blended).
 - `src/mesh-simplify.js`: Pure top-surface simplifier for the STL's "Simplify mesh" option (half-edge collapses within a vertical tolerance; border and outline vertices fixed, so the solid stays watertight).
 - `src/mesh-worker.js`: Module Web Worker that builds the STL when Simplify mesh is on (the same `heightmapToMesh` + `trisToBinaryStl`), with progress; Cancel terminates it.
+- `src/brush-profiles.js`: Pure brush profiles (the dab's shape from centre to edge: Soft, the default and the old brush, Dome, Cone, Flat, Chamfer, Ring; `BRUSH_PROFILES` data + `profileAt`, `brushWeightAt`, `segmentDistance`, `profilePath` for the buttons' cross-sections). heightmap.js paints with them; a Raise / Lower stroke reads the profile at each pixel's closest distance to the stroke's path, so a straight stroke's cross-section is the profile. Meant for the layered canvas too.
 - `src/bit-reach.js`: Pure bit preview: the lowest a flat / ball / V bit can cut (opening of the air above the surface by the bit's shape); display only.
 - `src/heightmap.js`: Pure-JS core (`processDepthGrid`, `gridSideForWidth`, `rotateHeightField`, `heightmapToMesh`, `trisToBinaryStl`, `heightmapToStep`, `photometricStereoDepth`, `textureShadingDepth`, `photoDetailLayer`, `reliefHeightMap`, `applyBrushDab`, `applyPhotoBrushDab`, `applyMagicErase`). Keep this file free of DOM/browser globals so Node tests run directly.
-- `tests/`: Node ESM unit tests, one per pure module (`heightmap`, `depth-fill`, `depth-tiles`, `mesh-simplify`, `bit-reach`), plus `app.browser.test.js` (headless browser run of the whole app). `npm test` runs them all.
+- `tests/`: Node ESM unit tests, one per pure module (`heightmap`, `depth-fill`, `depth-tiles`, `mesh-simplify`, `bit-reach`, `brush-profiles`), plus `app.browser.test.js` (headless browser run of the whole app). `npm test` runs them all.
 
 ## Verification
 Run syntax checks and unit tests before every commit:
@@ -35,6 +36,7 @@ node --check src/depth-fill.js
 node --check src/depth-tiles.js
 node --check src/mesh-simplify.js
 node --check src/bit-reach.js
+node --check src/brush-profiles.js
 node --check src/mesh-worker.js
 node --check src/projects.js
 node --check src/esp-panel.js
@@ -47,6 +49,7 @@ node tests/heightmap.test.js
 node tests/depth-fill.test.js
 node tests/depth-tiles.test.js   # High detail tiling + stitching with a fake depth model
 node tests/mesh-simplify.test.js # Simplify mesh: deviation <= tolerance by sampling (watertightness: heightmap.test.js matrix)
+node tests/brush-profiles.test.js # Brush profiles: Soft = the old brush, each shape, a straight stroke's cross-section = the profile (Raise), Smooth / Photo brush take it
 node tests/bit-reach.test.js     # Bit preview: what a flat / ball / V bit can't reach (slot, pocket, valley) + timings
 node tests/esp-panel.test.js     # ESP board profile: vendored client hashes, every named control exists in index.html, text() keeps the page's words; every icon role has its Lucide file + licence
 node tests/app.browser.test.js   # headless Edge/Chrome + python http.server; no AI model is downloaded; a fake ESP board (never the real one); ONLY="^ESP" runs matching cases
@@ -76,5 +79,5 @@ node tools/deploy.mjs
 
 ## Conventions
 - Keep changes minimal, pure-JS, and dependency-free outside CDN ESM imports.
-- Pre-analysis brushes edit `photoRgba` before `Analyze Depth`; post-analysis `Sculpt Depth` edits `raw`/`mask` without mutating the source photo.
+- Pre-analysis brushes edit `photoRgba` before `Analyze Depth`; post-analysis `Heightmap Brush` edits `raw`/`mask` without mutating the source photo.
 - Always commit and push changes to `origin main`.

@@ -412,7 +412,7 @@ function syncViewVisibility() {
 
 function syncBrushLabels(next) {
   const isCrop = next === 'crop';
-  brushTitleEl.textContent = isCrop ? 'Photo Brush' : 'Sculpt Depth';
+  brushTitleEl.textContent = isCrop ? 'Photo Brush' : 'Heightmap Brush';
   restoreBtn.textContent = isCrop ? 'Reset Photo Edits' : 'Reset Depth Edits';
   const labels = isCrop
     ? { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' }
