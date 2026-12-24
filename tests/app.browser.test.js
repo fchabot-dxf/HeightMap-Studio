@@ -788,6 +788,23 @@ async function main() {
     const [pw, ph] = await ev(`__t.size()`);
     near(pw / ph, (400 / 300) / 2, 0.06, 'the photo shows the left half');
   });
+  await test('L1 every eye off: nothing shown, nothing to export (Rotate does not tilt an empty canvas)', async () => {
+    await loadPhoto(200, 150, 'quad');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.hasMap()`, 'texture height map');
+    await ev(`__t.setSlider('in-rot-x', 6)`); await frame();
+    await ev(`document.querySelector('#layer-list [data-id="analysis"] .layer-eye').click()`); await frame();
+    const alpha = () => ev(`(() => { const c = document.getElementById('view-2d'), x = c.getContext('2d'); return [x.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3], x.getImageData(c.width >> 2, c.height >> 2, 1, 1).data[3]]; })()`);
+    eq(await alpha(), [0, 0], 'every eye off: the 2D view is see-through (no tilted floor)');
+    await ev(`__t.click('btn-export')`);
+    eq(await ev(`[__t.shown('export-empty-note'), document.getElementById('btn-stl').disabled, document.getElementById('btn-png').disabled, document.getElementById('btn-step').disabled]`), [true, true, true, true], 'the Export window says why and offers nothing');
+    await ev(`__t.click('btn-export-close')`);
+    await ev(`document.querySelector('#layer-list [data-id="analysis"] .layer-eye').click()`); await frame();
+    eq((await alpha())[0], 255, 'an eye on: the relief is back');
+    await ev(`__t.click('btn-export')`);
+    eq(await ev(`[__t.shown('export-empty-note'), document.getElementById('btn-stl').disabled]`), [false, false], 'and can be exported');
+    await ev(`__t.click('btn-export-close')`);
+  });
   await test('E3 simplify mesh: off by default, smaller STL when on', async () => {
     await loadPhoto(160, 120, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);

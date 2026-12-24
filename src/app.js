@@ -418,6 +418,9 @@ const chosenKind = () => chosenLayer()?.kind || null;
 /** There is something on the canvas (a photo, a height map or a drawn layer) and a grid to draw it on. */
 const hasWork = () => layers.length > 0 && srcW > 0 && srcH > 0;
 const visibleLayers = () => layers.filter((l) => (solo ? l.id === solo : l.visible));
+/** Every eye off: nothing to show or export (Tune's Rotate and Detail would otherwise make a relief out of the empty
+ *  canvas: a tilted floor, the photo's texture). Fred, 2026-12-24: "Is there something when there's nothing". */
+const nothingShown = () => hasWork() && !visibleLayers().length;
 /** The photo row while there is a photo (at the bottom), the analysis row while there is a height map (right above the
  *  photo); a chosen or solo layer that left is let go. */
 function syncLayerList() {
@@ -672,6 +675,15 @@ for (const el of [bitDiaEl, bitAngleEl, bitShowEl]) el.addEventListener('change'
 const photoView = () => { const v = visibleLayers(); return v.length === 1 && v[0].kind === 'photo' && !!photoRgba; };
 function render2dPreview() {
   if (!hasWork() || stageMode === 'empty' || (viewMode !== '2d' && viewMode !== 'split')) return;
+  if (nothingShown()) { // the empty canvas: see-through (the checkerboard), its shape kept
+    const k = Math.min(1, 640 / Math.max(srcW, srcH)), W = Math.max(8, Math.round(srcW * k)), H = Math.max(8, Math.round(srcH * k));
+    canvas2d.width = W; canvas2d.height = H;
+    const ctx = canvas2d.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.setLineDash([6, 6]); ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+    if (hmCrop) drawCropBox(ctx, W, H, hmCrop);
+    return;
+  }
   if (photoView()) {
     const { sx, sy, sw, sh } = cropPx(), k = Math.min(1, 700 / Math.max(sw, sh));
     const W = Math.max(40, Math.round(sw * k)), H = Math.max(40, Math.round(sh * k));
@@ -718,6 +730,11 @@ const view3d = createView3d({ el: view3dEl, isShown: () => (viewMode === '3d' ||
 async function render3dPreview() {
   if (!hasWork() || stageMode !== 'work' || (viewMode !== '3d' && viewMode !== 'split')) return;
   await view3d.ready();
+  if (nothingShown()) { // every eye off: no relief
+    const w = widthMm();
+    view3d.show({ tris: new Float32Array(0), widthMm: w, heightMm: (w * srcH) / srcW, totalDepthMm: depthMm(), W: 0, H: 0, data: null, baseMm: 0, depthMm: 0 }, null);
+    return;
+  }
   view3d.show(heightmapToMesh(heights(), srcW, srcH, reliefOptions(BIT_PREVIEW_SIDE)), bitMiss());
 }
 
@@ -734,10 +751,12 @@ function syncExportOptions() {
   holesEl.checked = opts.holes;
   holesEl.disabled = implied;
   $('holes-hint').hidden = !implied;
-  const why = stepBlockReason(opts);
-  $('btn-step').disabled = !!why;
+  const why = stepBlockReason(opts), empty = nothingShown();
+  $('export-empty-note').hidden = !empty;
+  $('btn-stl').disabled = empty; $('btn-png').disabled = empty;
+  $('btn-step').disabled = !!why || empty;
   $('step-note').textContent = why;
-  $('step-note').hidden = !why;
+  $('step-note').hidden = !why || empty; // nothing to export says it all
 }
 
 function renderAll() {
