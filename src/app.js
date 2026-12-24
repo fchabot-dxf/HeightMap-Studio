@@ -5,7 +5,7 @@ import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
 import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
 import { fillIcons, iconsReady, icon } from './icons.js';
-import { BRUSH_PROFILES, DEFAULT_PROFILE, profilePath } from './brush-profiles.js';
+import { BRUSH_PROFILES, DEFAULT_PROFILE, profilePath, curveFromPoints, curvePointsFromProfile } from './brush-profiles.js';
 import { createView3d } from './view3d.js';
 import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
@@ -435,8 +435,7 @@ function setToolIcon(btn, role) {
 }
 /** The mode a dab paints with: on the Heightmap step the Height tool raises or lowers by the switch. */
 const dabMode = () => (stageMode === 'preview' && brushMode === 'paint' && brushDir === 'lower' ? 'burn' : brushMode);
-/** What the card shows for the chosen tool: the switch (Height only), the profiles (the tools that use them), Hardness
- *  (not for the profiles without one: Cone, Flat). */
+/** What the card shows for the chosen tool: the switch (Height only), the profile (the tools that use one), the crop row. */
 function syncBrushCard() {
   const isPrev = stageMode === 'preview';
   brushDirEl.hidden = !(isPrev && brushMode === 'paint');
@@ -446,11 +445,10 @@ function syncBrushCard() {
   for (const b of brushDirEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushDir));
   // the Heightmap step's Erase / Restore cut out / put back whole pixels, Magic picks by colour: no profile
   brushProfileWrap.hidden = brushMode === 'off' || brushMode === 'magic' || brushMode === 'crop' || (isPrev && (brushMode === 'erase' || brushMode === 'restore'));
+  if (brushProfileWrap.hidden) setProfileOpen(false);
   for (const b of brushProfileEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushProfile));
-  const hasHard = BRUSH_PROFILES.find((p) => p.id === brushProfile)?.hardness !== false;
-  hardEl.disabled = !hasHard;
-  $('hard-row').classList.toggle('off', !hasHard);
-  valHard.textContent = hasHard ? `${hardEl.value}%` : 'none';
+  $('brush-curve').hidden = brushProfileWrap.hidden || brushProfile !== 'custom';
+  drawProfiles();
 }
 function selectBrush(mode) {
   brushMode = mode;
@@ -694,7 +692,7 @@ function renderAll() {
   valPBright.textContent = `${pBrightEl.value}`;
   valPCont.textContent = `${pContEl.value}%`;
   valBrush.textContent = `${brushEl.value} px`;
-  valHard.textContent = hardEl.disabled ? "none" : `${hardEl.value}%`;
+  valHard.textContent = `${hardEl.value}%`;
   const isMagic = stageMode === 'crop' && brushMode === 'magic';
   $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
   valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
@@ -1155,7 +1153,7 @@ const paintStrokeTo = (ev) => {
   const W = isCrop ? photoW : srcW, H = isCrop ? photoH : srcH;
   const p = normPt(ev), cx = p.x * W, cy = p.y * H;
   const radius = Math.max(2, (Number(brushEl.value) || 12) * (W / 320));
-  const opts = { mode: dabMode(), radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke, profile: brushProfile };
+  const opts = { mode: dabMode(), radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke, profile: profileNow() };
   if (isPrev && (brushMode === 'erase' || brushMode === 'restore') && !mask) {
     mask = new Uint8Array(srcW * srcH).fill(1);
     if (!origMask) origMask = new Uint8Array(mask);
@@ -1173,11 +1171,102 @@ for (const btn of brushToolsEl.querySelectorAll('button')) {
 for (const btn of brushDirEl.querySelectorAll('button')) {
   btn.addEventListener('click', () => { brushDir = btn.dataset.mode; syncBrushCard(); });
 }
-// the profile buttons: the profile's cross-section (drawn at a middling hardness) over its name
-brushProfileEl.innerHTML = BRUSH_PROFILES.map((p) => `<button type="button" data-mode="${p.id}" aria-pressed="false" title="${p.label}"><svg width="40" height="16" viewBox="0 0 40 16" aria-hidden="true"><path d="${profilePath(p.id, 0.35)}" fill="currentColor"/></svg><span>${p.label}</span></button>`).join('');
-for (const btn of brushProfileEl.querySelectorAll('button')) {
-  btn.addEventListener('click', () => { brushProfile = btn.dataset.mode; syncBrushCard(); requestRender(); });
+// The brush's profile (Fred, 2026-12-24; bspline's picker): one button beside Hardness showing the shape and its name,
+// tapped open to a grid of the shapes (data-mode buttons: the ESP board reads them as a choice). Each shape is drawn one
+// side only, the centre at the left (Fred), at the Hardness set now, so moving Hardness redraws them.
+const profileChip = $('brush-profile-chip'), curveBox = $('brush-curve-box');
+const CURVE_KEY = 'hm-brush-curve'; // this device's Custom curve: [[u, value], ...]
+let customPts = (() => { try { const p = JSON.parse(localStorage.getItem(CURVE_KEY)); return Array.isArray(p) && p.length >= 2 ? p : null; } catch { return null; } })() ?? curvePointsFromProfile();
+let customFn = curveFromPoints(customPts);
+/** The profile a dab paints with: its id, or the Custom curve itself. */
+const profileNow = () => (brushProfile === 'custom' ? customFn : brushProfile);
+const shapeSvg = (kind, w, h) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="${profilePath(kind, Number(hardEl.value) / 100, w, h)}" fill="currentColor"/></svg>`;
+brushProfileEl.innerHTML = BRUSH_PROFILES.map((p) => `<button type="button" data-mode="${p.id}" aria-pressed="false"><svg></svg><span>${p.label}</span></button>`).join('');
+function drawProfiles() {
+  const label = BRUSH_PROFILES.find((p) => p.id === brushProfile)?.label ?? '';
+  profileChip.innerHTML = `${shapeSvg(profileNow(), 34, 16)}<span>${label}</span><span class="car" aria-hidden="true">▾</span>`;
+  profileChip.setAttribute('aria-label', `Brush profile: ${label}`);
+  if (brushProfileEl.hidden) return;
+  for (const b of brushProfileEl.querySelectorAll('button')) b.querySelector('svg').outerHTML = shapeSvg(b.dataset.mode === 'custom' ? customFn : b.dataset.mode, 46, 20);
 }
+function setProfileOpen(open) {
+  if (open === !brushProfileEl.hidden) return;
+  brushProfileEl.hidden = !open;
+  profileChip.setAttribute('aria-expanded', String(open));
+  if (open) drawProfiles();
+}
+profileChip.addEventListener('click', () => {
+  setProfileOpen(brushProfileEl.hidden);
+  if (!brushProfileEl.hidden) brushProfileEl.querySelector('[aria-pressed="true"]')?.focus();
+});
+for (const btn of brushProfileEl.querySelectorAll('button')) {
+  btn.addEventListener('click', () => { brushProfile = btn.dataset.mode; setProfileOpen(false); syncBrushCard(); profileChip.focus(); });
+}
+brushProfileEl.addEventListener('keydown', (ev) => {
+  const all = [...brushProfileEl.querySelectorAll('button')], i = all.indexOf(document.activeElement), cols = 5;
+  const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[ev.key];
+  if (ev.key === 'Escape') { setProfileOpen(false); profileChip.focus(); ev.preventDefault(); }
+  else if (step && i >= 0) { all[Math.max(0, Math.min(all.length - 1, i + step))].focus(); ev.preventDefault(); }
+});
+document.addEventListener('pointerdown', (ev) => { if (!brushProfileEl.hidden && !brushProfileEl.contains(ev.target) && !profileChip.contains(ev.target)) setProfileOpen(false); });
+hardEl.addEventListener('input', drawProfiles);
+
+// The Custom shape: a curve through points in a box (u: the centre at the left to the edge at the right; value: up). Drag a
+// point (the two ends only up and down); tap the line or the box to add one there; tap a point twice to remove it. It
+// starts as the normal brush (Soft 2, 6 points; Fred) and is kept on this device; Normal puts it back.
+const CB = { W: 300, H: 120, pad: 8 };
+const toBox = ([u, v]) => [u * CB.W, CB.H - CB.pad - v * (CB.H - 2 * CB.pad)];
+const fromEv = (ev) => {
+  const r = curveBox.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * CB.W, y = ((ev.clientY - r.top) / r.height) * CB.H;
+  return [Math.max(0, Math.min(1, x / CB.W)), Math.max(0, Math.min(1, (CB.H - CB.pad - y) / (CB.H - 2 * CB.pad)))];
+};
+function drawCurve() {
+  const line = Array.from({ length: 101 }, (_, i) => toBox([i / 100, Math.max(0, Math.min(1, customFn(i / 100)))]).map((n) => n.toFixed(1)).join(','));
+  const grid = [0.25, 0.5, 0.75].map((g) => `<line x1="${g * CB.W}" y1="0" x2="${g * CB.W}" y2="${CB.H}" stroke="#2a3346"/><line x1="0" y1="${toBox([0, g])[1]}" x2="${CB.W}" y2="${toBox([0, g])[1]}" stroke="#2a3346"/>`).join('');
+  const dots = customPts.map((p, i) => { const [x, y] = toBox(p); return `<circle data-i="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7" fill="#fff" stroke="#3b82f6" stroke-width="2"/>`; }).join('');
+  curveBox.innerHTML = `${grid}<path d="M0,${CB.H} L${line.join(' L')} L${CB.W},${CB.H} Z" fill="rgba(59,130,246,.25)" stroke="#3b82f6" stroke-width="2"/>${dots}`;
+}
+function setCustom(pts, save) {
+  customPts = pts;
+  customFn = curveFromPoints(customPts);
+  drawCurve();
+  drawProfiles();
+  if (save) localStorage.setItem(CURVE_KEY, JSON.stringify(customPts));
+}
+let curveDrag = null, lastTap = { i: -1, at: 0 };
+curveBox.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  const p = fromEv(ev), r = curveBox.getBoundingClientRect(), pxPerU = r.width, pxPerV = r.height * (1 - (2 * CB.pad) / CB.H);
+  let i = -1, best = 16; // the nearest point within 16 px
+  customPts.forEach(([u, v], k) => { const d = Math.hypot((u - p[0]) * pxPerU, (v - p[1]) * pxPerV); if (d < best) { best = d; i = k; } });
+  const now = performance.now();
+  if (i > 0 && i < customPts.length - 1 && lastTap.i === i && now - lastTap.at < 400) { // a second tap: remove it
+    setCustom(customPts.filter((_, k) => k !== i), true);
+    lastTap = { i: -1, at: 0 };
+    return;
+  }
+  if (i < 0 && customPts.length < 12) { // a new point where the finger is (between the ends)
+    const u = Math.max(0.01, Math.min(0.99, p[0]));
+    const pts = [...customPts, [u, p[1]]].sort((a, b) => a[0] - b[0]);
+    i = pts.findIndex((q) => q[0] === u);
+    setCustom(pts, false);
+  }
+  if (i < 0) return;
+  lastTap = { i, at: now };
+  curveDrag = { i };
+  curveBox.setPointerCapture(ev.pointerId);
+});
+curveBox.addEventListener('pointermove', (ev) => {
+  if (!curveDrag) return;
+  const [u, v] = fromEv(ev), i = curveDrag.i, pts = customPts.map((q) => [...q]);
+  const last = pts.length - 1;
+  pts[i][1] = Math.round(v * 1000) / 1000;
+  if (i > 0 && i < last) pts[i][0] = Math.round(Math.max(pts[i - 1][0] + 0.02, Math.min(pts[i + 1][0] - 0.02, u)) * 1000) / 1000;
+  setCustom(pts, false);
+});
+for (const t of ['pointerup', 'pointercancel']) curveBox.addEventListener(t, () => { if (curveDrag) { curveDrag = null; setCustom(customPts, true); } });
+$('btn-curve-reset').addEventListener('click', () => setCustom(curvePointsFromProfile(), true));
+drawCurve();
 syncBrushCard();
 
 const doUndo = () => {

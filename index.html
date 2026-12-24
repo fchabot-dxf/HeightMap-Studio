@@ -75,7 +75,7 @@
     .sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     label.fld[hidden] { display: none; }
-    label.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    label.fld, div.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
     label.fld[hidden] { display: none; }
     .lbl-top { display: flex; justify-content: space-between; }
     .rot-top { align-items: center; gap: 8px; }
@@ -97,13 +97,23 @@
     .brush-dir { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
     .brush-dir[hidden], .brush-profile-wrap[hidden] { display: none; }
     .brush-dir button { border: 0; border-radius: 0; min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; }
-    .brush-profile-wrap, .hm-crop-row { display: flex; flex-direction: column; gap: 4px; }
-    .hm-crop-row[hidden] { display: none; }
+    .hm-crop-row { display: flex; flex-direction: column; gap: 4px; }
+    .hm-crop-row[hidden], .brush-sliders[hidden], .brush-profile[hidden], .brush-curve[hidden] { display: none; }
     .hm-crop-row button { min-height: 40px; }
-    .brush-profile { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
-    .brush-profile button { min-height: 44px; padding: 5px 0 3px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; min-width: 0; }
-    .brush-profile svg { color: var(--muted); }
+    .brush-sliders { display: flex; flex-direction: column; gap: 10px; }
+    .edge-row { display: flex; align-items: center; gap: 10px; }
+    .edge-row input[type="range"] { flex: 1; min-width: 0; }
+    #brush-profile-chip { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 4px 8px; font-size: 12px; color: #cbd5e1; white-space: nowrap; }
+    #brush-profile-chip[aria-expanded="true"] { border-color: var(--accent); }
+    #brush-profile-chip .car { font-size: 10px; color: var(--muted); }
+    .brush-profile { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 6px; margin-top: 4px; background: #121722; border: 1px solid var(--accent); border-radius: 10px; }
+    .brush-profile button { min-height: 50px; padding: 4px 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; min-width: 0; color: #cbd5e1; }
+    .brush-profile svg, #brush-profile-chip svg { color: var(--muted); }
     .brush-profile button[aria-pressed="true"] svg { color: #fff; }
+    .brush-curve { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+    #brush-curve-box { width: 100%; height: auto; background: #121722; border: 1px solid var(--border); border-radius: 8px; touch-action: none; cursor: crosshair; }
+    .curve-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .curve-foot button { min-height: 32px; padding: 4px 10px; font-size: 12px; flex: none; }
     .fld.off { opacity: 0.5; }
     .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
     .view-switch[hidden] { display: none; }
@@ -493,19 +503,27 @@
               <span class="note" style="margin:0">Drag the box on the picture, then crop. Undo brings it back.</span>
               <button type="button" id="btn-hm-crop" disabled>Apply crop</button>
             </div>
-            <div class="brush-profile-wrap" id="brush-profile-wrap" hidden>
-              <span class="note" style="margin:0">Profile</span>
-              <div class="brush-profile" id="brush-profile"></div>
-            </div>
             <label class="fld" id="brush-size-row">
               <span class="lbl-top"><span>Size</span><span id="val-brush">12 px</span></span>
               <input type="range" id="in-brush" min="3" max="32" value="12">
             </label>
-            <div class="row2" id="brush-sliders">
-              <label class="fld" id="hard-row">
+            <div class="brush-sliders" id="brush-sliders">
+              <!-- the brush's edge: its profile (one button, a grid of shapes) beside Hardness, the flat top's share -->
+              <div class="fld" id="hard-row">
                 <span class="lbl-top"><span>Hardness</span><span id="val-hard">70%</span></span>
-                <input type="range" id="in-hard" min="0" max="100" value="70">
-              </label>
+                <div class="edge-row">
+                  <div class="brush-profile-wrap" id="brush-profile-wrap" hidden>
+                    <button type="button" id="brush-profile-chip" aria-haspopup="true" aria-expanded="false" aria-controls="brush-profile"></button>
+                  </div>
+                  <input type="range" id="in-hard" min="0" max="100" value="70" aria-label="Hardness">
+                </div>
+                <div class="brush-profile" id="brush-profile" role="group" aria-label="Brush profile" hidden></div>
+                <div class="brush-curve" id="brush-curve" hidden>
+                  <span class="lbl-top"><span>Custom shape</span><span>centre ← → edge</span></span>
+                  <svg id="brush-curve-box" viewBox="0 0 300 120" role="img" aria-label="Custom shape: drag the points"></svg>
+                  <div class="curve-foot"><span class="note" style="margin:0">Drag a point · tap the line to add one · tap a point twice to remove it</span><button type="button" id="btn-curve-reset">Normal</button></div>
+                </div>
+              </div>
               <label class="fld">
                 <span class="lbl-top"><span id="lbl-op">Opacity</span><span id="val-op">40%</span></span>
                 <input type="range" id="in-op" min="5" max="100" value="40">

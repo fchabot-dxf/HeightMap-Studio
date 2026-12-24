@@ -675,33 +675,52 @@ async function main() {
   });
 
   // HM-E item 3: Simplify mesh is an Export option, off by default; on, the STL is smaller (same mesh code as the tests).
-  await test('S1 brush card: one Height tool with Raise | Lower, profiles, Hardness off for Cone / Flat, icons, fits the phone', async () => {
+  await test('S1 brush card: one Height tool with Raise | Lower, the profile chip and its grid, the Custom curve, icons, fits the phone', async () => {
     await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await frame();
     const tool = (b) => ev(`document.querySelector('#brush-tools [data-brush="${b}"]').click()`);
     const card = () => ev(`(() => { const vis = [...document.querySelectorAll('#brush-tools button')].filter((b) => !b.hidden);
       return { tools: vis.map((b) => b.textContent.trim()), icons: vis.map((b) => b.querySelector('svg')?.dataset.iconRole), small: vis.some((b) => b.getBoundingClientRect().width < 44 || b.getBoundingClientRect().height < 44),
-        rows: new Set(vis.map((b) => Math.round(b.getBoundingClientRect().top))).size, dir: __t.shown('brush-dir'), prof: __t.shown('brush-profile-wrap'), hard: !document.getElementById('in-hard').disabled }; })()`);
+        rows: new Set(vis.map((b) => Math.round(b.getBoundingClientRect().top))).size, dir: __t.shown('brush-dir'), prof: __t.shown('brush-profile-wrap') }; })()`);
     await loadPhoto(300, 220, 'quad');
     await ev(`document.querySelector('#crop-tabs [data-pane="brush"]').click()`);
     await waitFor(`!!document.querySelector('#brush-tools [data-brush="paint"] svg[data-icon-role]')`, 'the tool icons');
     await tool('burn');
-    eq(await card(), { tools: ['Crop/Off', 'Paint', 'Burn', 'Blur', 'Erase', 'Magic', 'Restore'], icons: ['brush-crop', 'brush-paint', 'brush-burn', 'brush-blur', 'brush-erase', 'brush-magic', 'brush-restore'], small: false, rows: 1, dir: false, prof: true, hard: true },
+    eq(await card(), { tools: ['Crop/Off', 'Paint', 'Burn', 'Blur', 'Erase', 'Magic', 'Restore'], icons: ['brush-crop', 'brush-paint', 'brush-burn', 'brush-blur', 'brush-erase', 'brush-magic', 'brush-restore'], small: false, rows: 1, dir: false, prof: true },
       'Photo step: 7 tools in one row on the phone, Paint and Burn apart, no switch');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.shown('edit-group')`, 'texture height map');
     await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '2d').click()`);
     await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`); await frame();
-    eq(await card(), { tools: ['Select', 'Crop', 'Height', 'Blur', 'Erase', 'Restore'], icons: ['brush-off', 'brush-crop', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true, hard: true },
+    eq(await card(), { tools: ['Select', 'Crop', 'Height', 'Blur', 'Erase', 'Restore'], icons: ['brush-off', 'brush-crop', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true },
       'Heightmap step: Burn became Height');
     eq(await ev(`document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode`), 'lower', '... with Lower (it was Burn)');
-    await ev(`document.querySelector('#brush-profile [data-mode="cone"]').click()`);
-    eq([(await card()).hard, await ev(`document.getElementById('val-hard').textContent`)], [false, 'none'], 'Cone: no Hardness');
-    await ev(`document.querySelector('#brush-profile [data-mode="ring"]').click()`);
-    eq((await card()).hard, true, 'Ring: Hardness back');
+    // the profile: one chip beside Hardness, tapped open to the 9 shapes; a shape picked closes it
+    const chip = () => ev(`[document.getElementById('brush-profile-chip').textContent.replace('▾', '').trim(), __t.shown('brush-profile'), __t.shown('brush-curve'), document.querySelector('#brush-profile-chip path')?.getAttribute('d')]`);
+    const [name0, open0, , d0] = await chip();
+    eq([name0, open0], ['Soft 2', false], 'the chip: Soft 2 (the normal brush), the grid folded');
+    await ev(`__t.click('brush-profile-chip')`);
+    eq(await ev(`[__t.shown('brush-profile'), [...document.querySelectorAll('#brush-profile button')].map((b) => b.textContent.trim()).join(), document.activeElement?.dataset.mode]`),
+      [true, 'Linear,Dome,Soft 1,Soft 2,Soft 3,Spike,Plateau,Ring,Custom', 'soft2'], 'tapped open: the 9 shapes, the current one focused');
+    await ev(`document.querySelector('#brush-profile [data-mode="dome"]').click()`);
+    const [name1, open1] = await chip();
+    eq([name1, open1], ['Dome', false], 'a shape picked: the chip says it, the grid folds');
+    await ev(`__t.setSlider('in-hard', 20)`);
+    if ((await chip())[3] === d0) throw new Error('the chip\'s shape should follow Hardness');
+    // Custom: starts as the normal brush (6 points), a tap adds a point, a second tap on it removes it; kept on this device
+    await ev(`__t.click('brush-profile-chip')`); await ev(`document.querySelector('#brush-profile [data-mode="custom"]').click()`); await frame();
+    const dots = () => ev(`document.querySelectorAll('#brush-curve-box circle').length`);
+    eq([(await chip())[2], await dots()], [true, 6], 'Custom: its curve box, 6 points on the normal shape');
+    const at = await ev(`(() => { const r = document.getElementById('brush-curve-box').getBoundingClientRect(); return [r.left + r.width * 0.3, r.top + r.height * 0.15]; })()`);
+    const press = async (x, y) => { await S('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }); await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }); };
+    await press(at[0], at[1]); await frame();
+    eq([await dots(), await ev(`JSON.parse(localStorage.getItem('hm-brush-curve')).length`)], [7, 7], 'a tap in the box adds a point there (and keeps the curve)');
+    await press(at[0], at[1]); await frame();
+    eq(await dots(), 6, 'a second tap on it removes it');
+    await ev(`__t.click('btn-curve-reset')`); await ev(`__t.setSlider('in-hard', 70)`);
     await tool('erase');
     eq([(await card()).dir, (await card()).prof], [false, false], 'Erase: no switch, no profile (whole pixels)');
     // the strokes: Raise lifts the 2D view's grey under the stroke, Lower takes it down
-    await tool('paint'); await ev(`document.querySelector('#brush-profile [data-mode="soft"]').click()`);
+    await tool('paint'); await ev(`__t.click('brush-profile-chip')`); await ev(`document.querySelector('#brush-profile [data-mode="soft2"]').click()`);
     await ev(`document.querySelector('#brush-dir [data-mode="raise"]').click()`);
     const grey = async () => { await frame(); await sleep(250); const [w, h] = await ev(`__t.size()`); return (await ev(`__t.px(${Math.round(w * 0.3)}, ${Math.round(h * 0.5)})`))[0]; };
     const g0 = await grey();
@@ -1683,11 +1702,12 @@ async function main() {
     await waitFor(`document.querySelector('#brush-tools [data-brush="paint"]').getAttribute('aria-pressed') === 'true'`, 'a brush tool from the board');
     await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Heightmap Brush', 'the brush page names the step');
-    await waitFor(`__board.value('brush-dir') === 'raise' && __board.value('brush-profile') === 'soft'`, 'Height\'s switch and the profile on the board');
+    await waitFor(`__board.value('brush-dir') === 'raise' && __board.value('brush-profile') === 'soft2'`, 'Height\'s switch and the profile on the board');
     await ev(`__board.event('brush-dir', 'value', { value: 'lower', final: true })`);
     await waitFor(`document.querySelector('#brush-dir [data-mode="lower"]').getAttribute('aria-pressed') === 'true'`, 'Lower from the board');
-    await ev(`__board.event('brush-profile', 'value', { value: 'flat', final: true })`);
-    await waitFor(`document.getElementById('in-hard').disabled && __board.values()['in-hard']?.enabled === false`, 'Flat from the board: no Hardness, greyed on both');
+    eq(await ev(`__board.values()['brush-profile'].options.map((o) => o.label).join()`), 'Linear,Dome,Soft 1,Soft 2,Soft 3,Spike,Plateau,Ring,Custom', 'the 9 shapes on the board');
+    await ev(`__board.event('brush-profile', 'value', { value: 'dome', final: true })`);
+    await waitFor(`document.querySelector('#brush-profile [data-mode="dome"]').getAttribute('aria-pressed') === 'true' && /Dome/.test(document.getElementById('brush-profile-chip').textContent)`, 'Dome from the board: the chip says so');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
     await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
     await ev(`__esp.link.openMenu()`); await frame();

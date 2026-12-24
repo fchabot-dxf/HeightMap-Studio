@@ -257,9 +257,9 @@ export const PROFILE = {
         })) },
         // the Heightmap step's Height tool: Raise | Lower; the dab's profile (both groups of data-mode buttons)
         { type: 'select', id: 'brush-dir', label: 'Height', bind: 'group:brush-dir', options: groupOptions('brush-dir'), when: 'show:brush-dir' },
-        { type: 'select', id: 'brush-profile', label: 'Profile', bind: 'group:brush-profile', options: groupOptions('brush-profile'), when: 'show:brush-profile' },
+        { type: 'select', id: 'brush-profile', label: 'Profile', bind: 'group:brush-profile', options: groupOptions('brush-profile'), when: 'show:brush-profile-wrap' }, // the screen's grid may be folded: its chip says
         slider('in-brush', 'Size', 'px'),
-        slider('in-hard', 'Hardness', '%', { enabled: 'en:in-hard' }),
+        slider('in-hard', 'Hardness', '%'),
         slider('in-op', 'Opacity', '%', { label: () => get('txt:lbl-op') }),
         button('btn-restore', 'Reset edits', { label: () => get('txt:btn-restore'), tone: 'danger' }),
         undoRow('brush'),
