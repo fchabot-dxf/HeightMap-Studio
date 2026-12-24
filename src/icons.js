@@ -34,7 +34,7 @@ export const ICONS = {
   'light-custom': { lucide: 'lamp-desk' },
   // the brush card's tools (app.js syncBrushLabels; Fred, 2026-12-24: Paint and Height both the brush)
   'brush-crop': { lucide: 'crop' }, // the Photo step's Off (the picture is cropped then)
-  'brush-off': { lucide: 'hand' },
+  'brush-off': { lucide: 'mouse-pointer-2' }, // the Heightmap step's Select (no brush; Fred, 2026-12-24)
   'brush-paint': { lucide: 'brush' }, // Photo Paint, Heightmap Height
   'brush-burn': { lucide: 'flame' },
   'brush-blur': { lucide: 'droplet' }, // Photo Blur, Heightmap Smooth

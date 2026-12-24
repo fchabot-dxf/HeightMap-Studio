@@ -415,9 +415,10 @@ function syncViewVisibility() {
 // The brush card. Photo step: Crop/Off, Paint (lighter), Burn (darker), Blur, Erase, Magic, Restore. Heightmap step: one
 // Height tool with a Raise | Lower switch (Fred, 2026-12-24: one tool, not two), so Burn is hidden there and the Height
 // tool is the 'paint' button (a Lower stroke paints with 'burn'); Magic is photo-only. Paint and Height: the brush icon.
+// 'off' is no brush: Crop/Off on the photo (the crop box moves), Select on the height map (a touch changes nothing).
 const BRUSH_WORDS = {
   crop: { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' },
-  preview: { off: 'Off', paint: 'Height', blur: 'Smooth', erase: 'Erase', restore: 'Restore' },
+  preview: { off: 'Select', paint: 'Height', blur: 'Smooth', erase: 'Erase', restore: 'Restore' },
 };
 const brushDirEl = $('brush-dir'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap');
 /** The tool's icon, by role: a placeholder until the icons are loaded, then the icon itself. */

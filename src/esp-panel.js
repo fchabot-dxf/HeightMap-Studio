@@ -251,9 +251,9 @@ export const PROFILE = {
         // 3 a row: Smooth / Flatten / Restore keep the large font (at 4 the grid drops to the small one)
         { type: 'grid', cols: 3, items: BRUSHES.map((b) => ({
           type: 'button', id: `tool-${b}`,
-          // 'Crop/Off' on the screen; on the board it only turns the brush off (cropping is done on the screen), and its
-          // long word would put the whole grid in the small font (Palette 0.37: one label size per grid)
-          label: b === 'off' ? 'Off' : () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
+          // 'Crop/Off' on the photo screen; on the board just Off (cropping is done on the screen; the long word would put the
+          // whole grid in the small font, Palette 0.37: one label size per grid); Select at the Heightmap step, as on screen
+          label: b === 'off' ? () => (stage() === 'preview' ? 'Select' : 'Off') : () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
         })) },
         // the Heightmap step's Height tool: Raise | Lower; the dab's profile (both groups of data-mode buttons)
         { type: 'select', id: 'brush-dir', label: 'Height', bind: 'group:brush-dir', options: groupOptions('brush-dir'), when: 'show:brush-dir' },
