@@ -675,6 +675,47 @@ async function main() {
   });
 
   // HM-E item 3: Simplify mesh is an Export option, off by default; on, the STL is smaller (same mesh code as the tests).
+  await test('S1 brush card: one Height tool with Raise | Lower, profiles, Hardness off for Cone / Flat, icons, fits the phone', async () => {
+    await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await frame();
+    const tool = (b) => ev(`document.querySelector('#brush-tools [data-brush="${b}"]').click()`);
+    const card = () => ev(`(() => { const vis = [...document.querySelectorAll('#brush-tools button')].filter((b) => !b.hidden);
+      return { tools: vis.map((b) => b.textContent.trim()), icons: vis.map((b) => b.querySelector('svg')?.dataset.iconRole), small: vis.some((b) => b.getBoundingClientRect().width < 44 || b.getBoundingClientRect().height < 44),
+        rows: new Set(vis.map((b) => Math.round(b.getBoundingClientRect().top))).size, dir: __t.shown('brush-dir'), prof: __t.shown('brush-profile-wrap'), hard: !document.getElementById('in-hard').disabled }; })()`);
+    await loadPhoto(300, 220, 'quad');
+    await ev(`document.querySelector('#crop-tabs [data-pane="brush"]').click()`);
+    await waitFor(`!!document.querySelector('#brush-tools [data-brush="paint"] svg[data-icon-role]')`, 'the tool icons');
+    await tool('burn');
+    eq(await card(), { tools: ['Crop/Off', 'Paint', 'Burn', 'Blur', 'Erase', 'Magic', 'Restore'], icons: ['brush-crop', 'brush-paint', 'brush-burn', 'brush-blur', 'brush-erase', 'brush-magic', 'brush-restore'], small: false, rows: 1, dir: false, prof: true, hard: true },
+      'Photo step: 7 tools in one row on the phone, Paint and Burn apart, no switch');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.shown('edit-group')`, 'texture height map');
+    await ev(`[...document.querySelectorAll('#view-switch button')].find((b) => b.dataset.mode === '2d').click()`);
+    await ev(`document.querySelector('#edit-tabs [data-pane="sculpt"]').click()`); await frame();
+    eq(await card(), { tools: ['Off', 'Height', 'Smooth', 'Erase', 'Restore'], icons: ['brush-off', 'brush-paint', 'brush-blur', 'brush-erase', 'brush-restore'], small: false, rows: 1, dir: true, prof: true, hard: true },
+      'Heightmap step: Burn became Height');
+    eq(await ev(`document.querySelector('#brush-dir [aria-pressed="true"]').dataset.mode`), 'lower', '... with Lower (it was Burn)');
+    await ev(`document.querySelector('#brush-profile [data-mode="cone"]').click()`);
+    eq([(await card()).hard, await ev(`document.getElementById('val-hard').textContent`)], [false, 'none'], 'Cone: no Hardness');
+    await ev(`document.querySelector('#brush-profile [data-mode="ring"]').click()`);
+    eq((await card()).hard, true, 'Ring: Hardness back');
+    await tool('erase');
+    eq([(await card()).dir, (await card()).prof], [false, false], 'Erase: no switch, no profile (whole pixels)');
+    // the strokes: Raise lifts the 2D view's grey under the stroke, Lower takes it down
+    await tool('paint'); await ev(`document.querySelector('#brush-profile [data-mode="soft"]').click()`);
+    await ev(`document.querySelector('#brush-dir [data-mode="raise"]').click()`);
+    const grey = async () => { await frame(); await sleep(250); const [w, h] = await ev(`__t.size()`); return (await ev(`__t.px(${Math.round(w * 0.3)}, ${Math.round(h * 0.5)})`))[0]; };
+    const g0 = await grey();
+    await dragNorm([0.2, 0.5], [0.4, 0.5]); const g1 = await grey();
+    await ev(`document.querySelector('#brush-dir [data-mode="lower"]').click()`);
+    await dragNorm([0.2, 0.5], [0.4, 0.5]); await dragNorm([0.2, 0.5], [0.4, 0.5]); const g2 = await grey();
+    if (!(g1 > g0 + 10 && g2 < g1 - 10)) throw new Error(`Raise / Lower: grey ${g0} -> ${g1} -> ${g2}`);
+    // back to the Photo step: Height + Lower is Burn there
+    await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`); await frame();
+    eq(await ev(`document.querySelector('#brush-tools [aria-pressed="true"]').dataset.brush`), 'burn', 'Height + Lower is Burn on the photo');
+    // a PC column: the 7 Photo tools in 2 rows, none under 44 px
+    await S('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await frame();
+    eq([(await card()).rows, (await card()).small], [2, false], 'PC column: 4 + 3');
+  });
   await test('E3 simplify mesh: off by default, smaller STL when on', async () => {
     await loadPhoto(160, 120, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
@@ -1616,6 +1657,11 @@ async function main() {
     await waitFor(`document.querySelector('#brush-tools [data-brush="paint"]').getAttribute('aria-pressed') === 'true'`, 'a brush tool from the board');
     await waitFor(`__board.values()['tool-paint']?.lit === true`, 'the board lights it');
     eq(await ev(`__board.layout().pages.find((p) => p.id === 'brush').header`), 'Heightmap Brush', 'the brush page names the step');
+    await waitFor(`__board.value('brush-dir') === 'raise' && __board.value('brush-profile') === 'soft'`, 'Height\'s switch and the profile on the board');
+    await ev(`__board.event('brush-dir', 'value', { value: 'lower', final: true })`);
+    await waitFor(`document.querySelector('#brush-dir [data-mode="lower"]').getAttribute('aria-pressed') === 'true'`, 'Lower from the board');
+    await ev(`__board.event('brush-profile', 'value', { value: 'flat', final: true })`);
+    await waitFor(`document.getElementById('in-hard').disabled && __board.values()['in-hard']?.enabled === false`, 'Flat from the board: no Hardness, greyed on both');
     await ev(`document.querySelector('#stage-tabs [data-tab="crop"]').click()`);
     await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","brush"]'`, 'the pages of the Photo step');
     await ev(`__esp.link.openMenu()`); await frame();

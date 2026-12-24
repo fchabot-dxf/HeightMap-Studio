@@ -255,8 +255,11 @@ export const PROFILE = {
           // long word would put the whole grid in the small font (Palette 0.37: one label size per grid)
           label: b === 'off' ? 'Off' : () => get(`txt:tool-${b}`), toggle: true, action: `tool-${b}`, lit: `on:tool-${b}`, when: `show:tool-${b}`,
         })) },
+        // the Heightmap step's Height tool: Raise | Lower; the dab's profile (both groups of data-mode buttons)
+        { type: 'select', id: 'brush-dir', label: 'Height', bind: 'group:brush-dir', options: groupOptions('brush-dir'), when: 'show:brush-dir' },
+        { type: 'select', id: 'brush-profile', label: 'Profile', bind: 'group:brush-profile', options: groupOptions('brush-profile'), when: 'show:brush-profile' },
         slider('in-brush', 'Size', 'px'),
-        slider('in-hard', 'Hardness', '%'),
+        slider('in-hard', 'Hardness', '%', { enabled: 'en:in-hard' }),
         slider('in-op', 'Opacity', '%', { label: () => get('txt:lbl-op') }),
         button('btn-restore', 'Reset edits', { label: () => get('txt:btn-restore'), tone: 'danger' }),
         undoRow('brush'),

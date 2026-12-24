@@ -87,8 +87,22 @@
     .chk[hidden] { display: none; }
     .erase-row { display: flex; align-items: center; gap: 8px; }
     .erase-row input[type="range"] { flex: 1; }
-    .brush-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-    .brush-tools button { min-height: 34px; padding: 4px 6px; font-size: 12px; }
+    /* the brush card: tools in one row (icon over word), Height's Raise | Lower switch, the profiles (cross-sections) */
+    #brush-group { container: brush / inline-size; }
+    .brush-tools { display: grid; grid-template-columns: repeat(var(--n, 7), minmax(0, 1fr)); gap: 4px; }
+    @container brush (max-width: 320px) { .brush-tools[data-n="7"] { grid-template-columns: repeat(4, minmax(0, 1fr)); } } /* the Photo step's 7 in a PC column: 4 + 3 */
+    .brush-tools button { min-height: 50px; padding: 5px 0 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; min-width: 0; letter-spacing: -0.01em; }
+    .brush-tools button[hidden], .brush-profile button[hidden] { display: none; }
+    .brush-tools button span { white-space: nowrap; }
+    .brush-dir { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .brush-dir[hidden], .brush-profile-wrap[hidden] { display: none; }
+    .brush-dir button { border: 0; border-radius: 0; min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; }
+    .brush-profile-wrap { display: flex; flex-direction: column; gap: 4px; }
+    .brush-profile { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+    .brush-profile button { min-height: 44px; padding: 5px 0 3px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; min-width: 0; }
+    .brush-profile svg { color: var(--muted); }
+    .brush-profile button[aria-pressed="true"] svg { color: #fff; }
+    .fld.off { opacity: 0.5; }
     .view-switch { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
     .view-switch[hidden] { display: none; }
     .view-switch button { border: 0; border-radius: 0; min-height: 36px; padding: 6px 10px; }
@@ -460,20 +474,28 @@
           <div class="card" id="brush-group" hidden>
             <div class="lbl-top" style="align-items:center"><span class="sec-title" id="brush-title">Brush Tools</span></div>
             <div class="brush-tools" id="brush-tools">
-              <button type="button" data-brush="off" aria-pressed="true">Crop/Off</button>
-              <button type="button" data-brush="paint" aria-pressed="false">Paint</button>
-              <button type="button" data-brush="burn" aria-pressed="false">Burn</button>
-              <button type="button" data-brush="blur" aria-pressed="false">Blur</button>
-              <button type="button" data-brush="erase" aria-pressed="false">Erase</button>
-              <button type="button" data-brush="magic" aria-pressed="false">Magic</button>
-              <button type="button" data-brush="restore" aria-pressed="false">Restore</button>
+              <button type="button" data-brush="off" aria-pressed="true"><svg data-icon="brush-crop" width="20" height="20"></svg><span>Crop/Off</span></button>
+              <button type="button" data-brush="paint" aria-pressed="false"><svg data-icon="brush-paint" width="20" height="20"></svg><span>Paint</span></button>
+              <button type="button" data-brush="burn" aria-pressed="false"><svg data-icon="brush-burn" width="20" height="20"></svg><span>Burn</span></button>
+              <button type="button" data-brush="blur" aria-pressed="false"><svg data-icon="brush-blur" width="20" height="20"></svg><span>Blur</span></button>
+              <button type="button" data-brush="erase" aria-pressed="false"><svg data-icon="brush-erase" width="20" height="20"></svg><span>Erase</span></button>
+              <button type="button" data-brush="magic" aria-pressed="false"><svg data-icon="brush-magic" width="20" height="20"></svg><span>Magic</span></button>
+              <button type="button" data-brush="restore" aria-pressed="false"><svg data-icon="brush-restore" width="20" height="20"></svg><span>Restore</span></button>
+            </div>
+            <div class="brush-dir" id="brush-dir" hidden>
+              <button type="button" data-mode="raise" aria-pressed="true"><svg data-icon="brush-raise" width="18" height="18"></svg><span>Raise</span></button>
+              <button type="button" data-mode="lower" aria-pressed="false"><svg data-icon="brush-lower" width="18" height="18"></svg><span>Lower</span></button>
+            </div>
+            <div class="brush-profile-wrap" id="brush-profile-wrap" hidden>
+              <span class="note" style="margin:0">Profile</span>
+              <div class="brush-profile" id="brush-profile"></div>
             </div>
             <label class="fld">
               <span class="lbl-top"><span>Size</span><span id="val-brush">12 px</span></span>
               <input type="range" id="in-brush" min="3" max="32" value="12">
             </label>
             <div class="row2">
-              <label class="fld">
+              <label class="fld" id="hard-row">
                 <span class="lbl-top"><span>Hardness</span><span id="val-hard">70%</span></span>
                 <input type="range" id="in-hard" min="0" max="100" value="70">
               </label>

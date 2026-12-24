@@ -32,6 +32,17 @@ export const ICONS = {
   'light-low': { lucide: 'sunset' },
   'light-follow': { lucide: 'flashlight' },
   'light-custom': { lucide: 'lamp-desk' },
+  // the brush card's tools (app.js syncBrushLabels; Fred, 2026-12-24: Paint and Height both the brush)
+  'brush-crop': { lucide: 'crop' }, // the Photo step's Off (the picture is cropped then)
+  'brush-off': { lucide: 'hand' },
+  'brush-paint': { lucide: 'brush' }, // Photo Paint, Heightmap Height
+  'brush-burn': { lucide: 'flame' },
+  'brush-blur': { lucide: 'droplet' }, // Photo Blur, Heightmap Smooth
+  'brush-erase': { lucide: 'eraser' },
+  'brush-magic': { lucide: 'wand-sparkles' },
+  'brush-restore': { lucide: 'history' },
+  'brush-raise': { lucide: 'arrow-up-from-line' }, // Height's Raise | Lower switch
+  'brush-lower': { lucide: 'arrow-down-to-line' },
 };
 export const iconFile = (role) => { const e = ICONS[role]; return e && (e.custom ? `icons/custom/${e.custom}.svg` : `icons/lucide/${e.lucide}.svg`); };
 

@@ -4,7 +4,8 @@ import { saveProject, getProject } from './projects.js';
 import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
 import { HI_DETAIL_LEVELS, MODEL_SIDE, hiDetailPlan } from './depth-tiles.js';
-import { fillIcons, iconsReady } from './icons.js';
+import { fillIcons, iconsReady, icon } from './icons.js';
+import { BRUSH_PROFILES, DEFAULT_PROFILE, profilePath } from './brush-profiles.js';
 import { createView3d } from './view3d.js';
 import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
@@ -83,6 +84,7 @@ let stageMode = 'empty'; // 'empty' | 'crop' | 'loading' | 'preview'
 let viewMode = '2d'; // '2d' | '3d'
 let raw = null, origRaw = null, mask = null, origMask = null, srcW = 0, srcH = 0;
 let depthStale = false; // the photo was rotated or flipped after its depth map was made
+let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Heightmap step's Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
 let brushMode = 'off', stroke = null, drag = null; // stroke: the brush stroke in progress (pointer down to up), else null
 const undoStack = [], redoStack = [];
 const photoUndoStack = [], photoRedoStack = [];
@@ -410,22 +412,65 @@ function syncViewVisibility() {
   for (const b of viewSwitch.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === viewMode));
 }
 
+// The brush card. Photo step: Crop/Off, Paint (lighter), Burn (darker), Blur, Erase, Magic, Restore. Heightmap step: one
+// Height tool with a Raise | Lower switch (Fred, 2026-12-24: one tool, not two), so Burn is hidden there and the Height
+// tool is the 'paint' button (a Lower stroke paints with 'burn'); Magic is photo-only. Paint and Height: the brush icon.
+const BRUSH_WORDS = {
+  crop: { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' },
+  preview: { off: 'Off', paint: 'Height', blur: 'Smooth', erase: 'Erase', restore: 'Restore' },
+};
+const brushDirEl = $('brush-dir'), brushProfileEl = $('brush-profile'), brushProfileWrap = $('brush-profile-wrap');
+/** The tool's icon, by role: a placeholder until the icons are loaded, then the icon itself. */
+function setToolIcon(btn, role) {
+  const svg = btn.querySelector('svg');
+  if (!svg || (svg.dataset.icon ?? svg.dataset.iconRole) === role) return;
+  if (svg.dataset.icon) { svg.dataset.icon = role; return; }
+  const html = icon(role, 20);
+  if (!html) return;
+  svg.outerHTML = html;
+  btn.querySelector('svg').dataset.iconRole = role;
+}
+/** The mode a dab paints with: on the Heightmap step the Height tool raises or lowers by the switch. */
+const dabMode = () => (stageMode === 'preview' && brushMode === 'paint' && brushDir === 'lower' ? 'burn' : brushMode);
+/** What the card shows for the chosen tool: the switch (Height only), the profiles (the tools that use them), Hardness
+ *  (not for the profiles without one: Cone, Flat). */
+function syncBrushCard() {
+  const isPrev = stageMode === 'preview';
+  brushDirEl.hidden = !(isPrev && brushMode === 'paint');
+  for (const b of brushDirEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushDir));
+  // the Heightmap step's Erase / Restore cut out / put back whole pixels, Magic picks by colour: no profile
+  brushProfileWrap.hidden = brushMode === 'off' || brushMode === 'magic' || (isPrev && (brushMode === 'erase' || brushMode === 'restore'));
+  for (const b of brushProfileEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushProfile));
+  const hasHard = BRUSH_PROFILES.find((p) => p.id === brushProfile)?.hardness !== false;
+  hardEl.disabled = !hasHard;
+  $('hard-row').classList.toggle('off', !hasHard);
+  valHard.textContent = hasHard ? `${hardEl.value}%` : 'none';
+}
+function selectBrush(mode) {
+  brushMode = mode;
+  for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === brushMode));
+  canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair';
+  syncBrushCard();
+}
 function syncBrushLabels(next) {
   const isCrop = next === 'crop';
   brushTitleEl.textContent = isCrop ? 'Photo Brush' : 'Heightmap Brush';
   restoreBtn.textContent = isCrop ? 'Reset Photo Edits' : 'Reset Depth Edits';
-  const labels = isCrop
-    ? { off: 'Crop/Off', paint: 'Paint', burn: 'Burn', blur: 'Blur', erase: 'Erase', magic: 'Magic', restore: 'Restore' }
-    : { off: 'Off', paint: 'Raise', burn: 'Lower', blur: 'Smooth', erase: 'Flatten', restore: 'Restore' };
+  const words = BRUSH_WORDS[isCrop ? 'crop' : 'preview'];
   for (const b of brushToolsEl.querySelectorAll('button')) {
-    const isMagic = b.dataset.brush === 'magic';
-    b.hidden = isMagic && !isCrop;
-    if (labels[b.dataset.brush]) b.textContent = labels[b.dataset.brush];
+    const w = words[b.dataset.brush];
+    b.hidden = !w;
+    if (w) b.querySelector('span').textContent = w;
   }
-  if (!isCrop && brushMode === 'magic') {
-    brushMode = 'off';
-    for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === 'off'));
-  }
+  const n = Object.keys(words).length;
+  brushToolsEl.dataset.n = n; // one row, or two when 7 don't fit (index.html)
+  brushToolsEl.style.setProperty('--n', n);
+  setToolIcon(brushToolsEl.querySelector('[data-brush="off"]'), isCrop ? 'brush-crop' : 'brush-off');
+  // a tool the step doesn't have: Burn becomes Height + Lower, Magic turns the brush off
+  if (!isCrop && brushMode === 'burn') { brushDir = 'lower'; selectBrush('paint'); }
+  else if (!isCrop && brushMode === 'magic') selectBrush('off');
+  else if (isCrop && brushMode === 'paint' && brushDir === 'lower') selectBrush('burn');
+  else syncBrushCard();
 }
 
 /** The Heightmap tab and the edit panel say so when the depth map belongs to the photo before a rotate/flip. */
@@ -632,7 +677,7 @@ function renderAll() {
   valPBright.textContent = `${pBrightEl.value}`;
   valPCont.textContent = `${pContEl.value}%`;
   valBrush.textContent = `${brushEl.value} px`;
-  valHard.textContent = `${hardEl.value}%`;
+  valHard.textContent = hardEl.disabled ? "none" : `${hardEl.value}%`;
   const isMagic = stageMode === 'crop' && brushMode === 'magic';
   $('lbl-op').textContent = isMagic ? 'Tolerance' : 'Opacity';
   valOp.textContent = isMagic ? `${Math.round(Number(opEl.value) * 0.9)}` : `${opEl.value}%`;
@@ -1084,7 +1129,7 @@ const paintStrokeTo = (ev) => {
   const W = isCrop ? photoW : srcW, H = isCrop ? photoH : srcH;
   const p = normPt(ev), cx = p.x * W, cy = p.y * H;
   const radius = Math.max(2, (Number(brushEl.value) || 12) * (W / 320));
-  const opts = { mode: brushMode, radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke };
+  const opts = { mode: dabMode(), radius, hardness: Number(hardEl.value) / 100, opacity: Number(opEl.value) / 100, stroke, profile: brushProfile };
   if (isPrev && (brushMode === 'erase' || brushMode === 'restore') && !mask) {
     mask = new Uint8Array(srcW * srcH).fill(1);
     if (!origMask) origMask = new Uint8Array(mask);
@@ -1097,13 +1142,17 @@ const paintStrokeTo = (ev) => {
 };
 
 for (const btn of brushToolsEl.querySelectorAll('button')) {
-  btn.addEventListener('click', () => {
-    brushMode = btn.dataset.brush;
-    for (const b of brushToolsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.brush === brushMode));
-    canvas2d.style.cursor = brushMode === 'off' ? '' : 'crosshair';
-    renderAll();
-  });
+  btn.addEventListener('click', () => { selectBrush(btn.dataset.brush); renderAll(); });
 }
+for (const btn of brushDirEl.querySelectorAll('button')) {
+  btn.addEventListener('click', () => { brushDir = btn.dataset.mode; syncBrushCard(); });
+}
+// the profile buttons: the profile's cross-section (drawn at a middling hardness) over its name
+brushProfileEl.innerHTML = BRUSH_PROFILES.map((p) => `<button type="button" data-mode="${p.id}" aria-pressed="false" title="${p.label}"><svg width="40" height="16" viewBox="0 0 40 16" aria-hidden="true"><path d="${profilePath(p.id, 0.35)}" fill="currentColor"/></svg><span>${p.label}</span></button>`).join('');
+for (const btn of brushProfileEl.querySelectorAll('button')) {
+  btn.addEventListener('click', () => { brushProfile = btn.dataset.mode; syncBrushCard(); requestRender(); });
+}
+syncBrushCard();
 
 const doUndo = () => {
   flushRender();
