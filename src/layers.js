@@ -180,6 +180,29 @@ export function swapPatch(arr, W, patch) {
   return { x0, y0, w, h, data: old };
 }
 
+// ---- a moved layer's own grids (the height map's cut-outs and photo guide move with it) ----
+
+/**
+ * `a` (W x H, any typed array) with its content moved by dx, dy whole pixels, as composite shows a moved layer; the part
+ * the move uncovers takes `fill`. Returns `a` itself when there is no move, else a new array of the same type.
+ * With `box` { x0, y0, x1, y1 } (canvas pixels) only that part of the moved picture is returned (Apply crop on a moved
+ * layer: the box's size, what the box showed).
+ */
+export function shiftGrid(a, W, H, dx, dy, fill = 0, box = null) {
+  dx = Math.round(dx || 0); dy = Math.round(dy || 0);
+  if (!a || (!dx && !dy && !box)) return a;
+  const b = box || { x0: 0, y0: 0, x1: W, y1: H }, nW = b.x1 - b.x0, nH = b.y1 - b.y0;
+  const out = new a.constructor(nW * nH);
+  if (fill) out.fill(fill);
+  for (let y = 0; y < nH; y++) {
+    const sy = b.y0 + y - dy;
+    if (sy < 0 || sy >= H) continue;
+    const x0 = Math.max(0, dx - b.x0), x1 = Math.min(nW, W + dx - b.x0); // where the source row lands in the box
+    if (x1 > x0) out.set(a.subarray(sy * W + b.x0 + x0 - dx, sy * W + b.x0 + x1 - dx), y * nW + x0);
+  }
+  return out;
+}
+
 // ---- the canvas changes size (a new analysis at its own size): the drawn layers follow ----
 
 /** heights (w0 x h0) stretched to w1 x h1, bilinear (the corners map to the corners). Returns a new array. */

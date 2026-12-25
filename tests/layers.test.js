@@ -1,7 +1,7 @@
 // tests/layers.test.js — Layer maths for the layered canvas (src/layers.js): blends, opacity, see-through 0, solo,
 // move, effects (blur keeps the volume, grow / shrink by a disc), one undo patch per stroke, and a timing.
 import assert from 'node:assert/strict';
-import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch, resampleHeights } from '../src/layers.js';
+import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch, resampleHeights, shiftGrid } from '../src/layers.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; console.log(`ok - ${m}`); };
@@ -111,6 +111,20 @@ const near = (a, b, t = 1e-6) => Math.abs(a - b) <= t;
   ok(out.length === 45 && out[0] === 0 && Math.abs(out[8] - 1) < 1e-6 && Math.abs(out[44] - 1) < 1e-6, 'resample: 5 x 3 -> 9 x 5, the corners kept');
   ok([...out].every((v, i) => Math.abs(v - (i % 9) / 8) < 1e-6), 'resample: a left-to-right ramp stays the same ramp');
   ok(resampleHeights(src, w0, h0, w0, h0) !== src && resampleHeights(src, w0, h0, w0, h0).every((v, i) => v === src[i]), 'resample: same size gives a copy');
+}
+
+// a moved layer's own grids: shifted as composite shows the layer; uncovered = fill; a box cuts what it shows
+{
+  const W = 6, H = 4, src = new Float32Array(W * H).map((_, i) => (i + 1) / 32);
+  const L = newLayer(W, H, { heights: src, dx: 2, dy: -1 });
+  const shown = composite([L], W, H), moved = shiftGrid(src, W, H, 2, -1);
+  ok([...moved].every((v, i) => v === shown[i]), 'shiftGrid: the same picture composite shows for a moved layer');
+  ok(shiftGrid(src, W, H, 0, 0) === src, 'shiftGrid: no move gives the array itself');
+  const m = shiftGrid(new Uint8Array(W * H), W, H, 3, 0, 1);
+  ok(m instanceof Uint8Array && m[0] === 1 && m[2] === 1 && m[3] === 0, 'shiftGrid: keeps the type; the uncovered part takes the fill (a mask: kept)');
+  const box = { x0: 1, y0: 1, x1: 5, y1: 3 }, cut = shiftGrid(src, W, H, 2, -1, 0, box);
+  ok(cut.length === 8 && [...cut].every((v, i) => v === shown[(box.y0 + Math.floor(i / 4)) * W + box.x0 + (i % 4)]), 'shiftGrid: with a box, what the box showed of the moved layer');
+  ok([...shiftGrid(src, W, H, 0, 0, 0, box)].every((v, i) => v === src[(1 + Math.floor(i / 4)) * W + 1 + (i % 4)]), 'shiftGrid: a box with no move is a plain cut');
 }
 
 console.log(`layers.test: ${checks} checks passed`);

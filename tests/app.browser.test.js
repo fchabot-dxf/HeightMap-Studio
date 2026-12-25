@@ -1716,6 +1716,60 @@ async function main() {
     eq(await ev(`[__t.shown('undo-redo') ? document.getElementById('btn-undo').disabled : 'hidden']`), [true], 'new work: the cleared canvas can no longer come back over it');
   });
 
+  await test('L2 Select moves the chosen layer: drag, Esc, arrows (one undo per burst); the height map takes its cut-outs; Crop keeps what showed', async () => {
+    await loadPhoto(200, 150, '#808080');
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.hasMap()`, 'texture height map');
+    await ev(`__t.click('btn-layer-add'); __t.tool('paint'); document.querySelector('#brush-dir [data-mode="raise"]').click(); __t.setSlider('in-op', 100)`);
+    for (let i = 0; i < 3; i++) await dragNorm([0.2, 0.3], [0.2, 0.7]); // a ridge at x = 0.2
+    // where the ridge is: the brightest column of the middle row, as a share of the width
+    const peak = async () => { await frame(); await sleep(150); return ev(`(() => { const [w, h] = __t.size(); let best = -1, at = 0; for (let x = 0; x < w; x++) { const g = __t.px(x, h >> 1)[0]; if (g > best) { best = g; at = x; } } return at / w; })()`); };
+    near(await peak(), 0.2, 0.03, 'the ridge where it was drawn');
+    await ev(`__t.tool('off')`);
+    eq(await ev(`getComputedStyle(document.getElementById('view-2d')).cursor`), 'move', 'Select on a drawn layer: the move cursor');
+    const undos = () => ev(`document.getElementById('btn-undo').disabled`);
+    await dragNorm([0.5, 0.5], [0.8, 0.5]);
+    near(await peak(), 0.5, 0.03, 'a drag moves the layer (0.3 of the width)');
+    await ev(`__t.click('btn-undo')`); near(await peak(), 0.2, 0.03, 'Undo: back');
+    await ev(`__t.click('btn-redo')`); near(await peak(), 0.5, 0.03, 'Redo: moved again');
+    // Esc while dragging: back where it was, no undo step
+    const r = await ev(`(() => { const b = document.getElementById('view-2d').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
+    const at = (fx) => ({ x: r[0] + fx * r[2], y: r[1] + 0.5 * r[3] });
+    await S('Input.dispatchMouseEvent', { type: 'mousePressed', ...at(0.5), button: 'left', buttons: 1, clickCount: 1 });
+    await S('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(0.3), button: 'left', buttons: 1 });
+    near(await peak(), 0.3, 0.03, 'following the pointer');
+    await key('Escape', 'Escape');
+    await S('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at(0.3), button: 'left', buttons: 0, clickCount: 1 });
+    near(await peak(), 0.5, 0.03, 'Esc: back where it was');
+    // the arrows: Shift = 10 px; a burst of presses is one undo step
+    await ev(`document.activeElement?.blur()`);
+    const w = (await ev(`__t.size()`))[0];
+    for (let i = 0; i < 3; i++) {
+      await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37, modifiers: 8 });
+      await S('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37, modifiers: 8 });
+    }
+    const srcW = await ev(`(${autosavedRec})('srcW')`) || w;
+    near(await peak(), 0.5 - 30 / srcW, 0.03, 'three Shift+Left: 30 canvas pixels left');
+    await ev(`__t.click('btn-undo')`); near(await peak(), 0.5, 0.03, 'one Undo takes back the whole burst');
+    eq(await undos(), false, 'the drag before it is still there to undo');
+    // the height map moves with its cut-outs
+    await ev(`__t.choose('analysis'); __t.tool('erase')`);
+    await dragNorm([0.75, 0.5], [0.76, 0.5]);
+    const alpha = (fx) => ev(`(() => { const c = document.getElementById('view-2d'); return c.getContext('2d').getImageData(Math.round(c.width * ${fx}), c.height >> 1, 1, 1).data[3]; })()`);
+    eq(await alpha(0.75), 0, 'a cut-out at 0.75');
+    await ev(`__t.tool('off')`);
+    await dragNorm([0.5, 0.5], [0.4, 0.5]);
+    await frame();
+    eq([await alpha(0.65), await alpha(0.75)], [0, 255], 'the height map moved left 0.1: its cut-out with it');
+    // Apply crop keeps what the box showed of each moved layer (the ridge stays put on the picture)
+    await ev(`__t.choose('${await ev(`document.querySelector('#layer-list .layer-row').dataset.id`)}')`); // the drawn layer (top row)
+    const before = await peak();
+    await ev(`__t.tool('crop')`);
+    await dragNorm([0.99, 0.5], [0.7, 0.5]);
+    await ev(`__t.click('btn-hm-crop'); __t.tool('off')`);
+    near(await peak(), before / 0.7, 0.04, 'after Apply crop the ridge is where it showed');
+    eq(await alpha(0.65 / 0.7), 0, '... and the cut-out too');
+  });
   await test('PH1 phone: a draggable bar between the preview and the settings; tap folds them; kept on this device', async () => {
     // src/phone-split.js (Fred 2026-12-23: the preview gets the phone's screen, "can we make it draggable"). The test
     // window (760 x 900) is the stacked layout.

@@ -11,7 +11,7 @@ import { createView3d } from './view3d.js';
 import { mountPsCapture } from './ps-capture.js';
 import { mountProjectsWindow } from './projects-window.js';
 import { mountPhoneSplit } from './phone-split.js';
-import { composite, newLayer, resampleHeights, photoToHeights } from './layers.js';
+import { composite, newLayer, resampleHeights, photoToHeights, shiftGrid } from './layers.js';
 import { mountLayersPanel } from './layers-panel.js';
 import { mountNewFile } from './new-file.js';
 
@@ -105,7 +105,7 @@ const layerCache = new Map(); // composite's per-layer effect results
 let hmCrop = null; // the Crop tool's box (0..1 of the canvas) while it is chosen, else null
 let brushDir = 'raise', brushProfile = DEFAULT_PROFILE; // the Height tool: Raise | Lower; the dab's profile (brush-profiles.js)
 let eraseKind = 'brush'; // the photo's Erase: a brush, or Magic (by colour, one tap)
-let brushMode = 'off', stroke = null, drag = null; // brushMode: the toolbar's tool; stroke: the brush stroke in progress
+let brushMode = 'off', stroke = null, drag = null, move = null; // brushMode: the toolbar's tool; stroke: the brush stroke in progress
 // ONE undo history for everything (Fred: one step per stroke or layer action): each entry holds the parts it changed.
 const undoStack = [], redoStack = [];
 let psCapture = null; // the Photometric 4-Light window (src/ps-capture.js), mounted further down
@@ -247,15 +247,15 @@ function reliefOptions(maxSide) {
     midtones: Number(midEl.value),
     realism: depthKind === 'ai' ? Number(realismEl.value) / 100 : 0, // nearness only: Texture / Photometric heights are not
     edgeKeep: Number(edgeEl.value) / 100,
-    guide: depthGuide,
+    guide: withAnalysis(depthGuide), // the height map's own grids go where Select moved it
     detail: depthGuide ? Number(detailEl.value) / 100 : 0, // needs the photo lined up with the depth
-    detailLayer: depthGuide && Number(detailEl.value) > 0 ? photoDetail() : null,
+    detailLayer: depthGuide && Number(detailEl.value) > 0 ? withAnalysis(photoDetail()) : null,
     sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
     invert: invertEl.checked,
     rotX: rot.x,
     rotY: rot.y,
-    mask,
+    mask: withAnalysis(mask, 1),
     maxSide,
     absolute: depthKind === 'drawn', // a New file canvas: its heights as painted (no stretch to the floor and Depth Z)
   };
@@ -436,6 +436,7 @@ function syncLayerList() {
 function analysisArrived() {
   const a = layers.find((l) => l.kind === 'analysis');
   if (a && Object.values(ANALYSIS_NAMES).includes(a.name)) a.name = analysisName();
+  if (a) { a.dx = 0; a.dy = 0; } // a new map lines up with the photo again
   syncLayerList();
   const photo = layers.find((l) => l.kind === 'photo');
   if (photo) photo.visible = false;
@@ -446,6 +447,7 @@ function analysisArrived() {
 function resizeCanvas(w, h) {
   if (srcW && srcH && (w !== srcW || h !== srcH)) {
     for (const l of layers) if (l.kind === 'paint') l.heights = resampleHeights(l.heights, srcW, srcH, w, h);
+    for (const l of layers) { l.dx = Math.round(((l.dx || 0) * w) / srcW); l.dy = Math.round(((l.dy || 0) * h) / srcH); } // a move stays the same share
   }
   srcW = w; srcH = h;
 }
@@ -469,6 +471,13 @@ function photoHeights() {
 }
 /** A layer's heights at the canvas grid. */
 const layerHeights = (l) => (l.kind === 'photo' ? photoHeights() : l.kind === 'analysis' ? raw : l.heights);
+/** How far Select moved a layer, whole canvas pixels. */
+const moveOf = (l) => [Math.round(l?.dx || 0), Math.round(l?.dy || 0)];
+/** One of the height map's own grids (cut-outs, photo guide, detail) where the height map shows: moved with it. */
+function withAnalysis(g, fill = 0) {
+  const [dx, dy] = moveOf(layers.find((l) => l.kind === 'analysis'));
+  return shiftGrid(g, srcW, srcH, dx, dy, fill);
+}
 
 // ---- the toolbar (Fred, 2026-12-24): one row of equal buttons for every layer, no side tabs ----
 // Select, Crop, Height, Blur, Erase, Restore, Size, Tune. The brushes work on the chosen layer: on the photo Height
@@ -510,6 +519,7 @@ function syncToolCard() {
   for (const b of brushProfileEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === brushProfile));
   $('brush-curve').hidden = brushProfileWrap.hidden || brushProfile !== 'custom';
   restoreBtn.textContent = k === 'photo' ? 'Reset photo edits' : k === 'paint' ? 'Clear this layer' : 'Reset depth edits';
+  canvas2d.style.cursor = brush || brushMode === 'crop' ? 'crosshair' : brushMode === 'off' && k && k !== 'photo' ? 'move' : '';
   drawProfiles();
 }
 function selectTool(mode) {
@@ -518,7 +528,6 @@ function selectTool(mode) {
   hmCrop = brushMode === 'crop' && hasWork() ? { x0: 0, y0: 0, x1: 1, y1: 1 } : null;
   if (hmCrop && viewMode === '3d') viewSwitch.querySelector('[data-mode="2d"]')?.click();
   for (const b of toolBar.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tool === brushMode));
-  canvas2d.style.cursor = BRUSHES.has(brushMode) || brushMode === 'crop' ? 'crosshair' : '';
   syncToolCard();
 }
 /** The tools now work on layer `id`. */
@@ -1248,8 +1257,8 @@ const paintStrokeTo = (ev) => {
       mask = new Uint8Array(srcW * srcH).fill(1);
       if (!origMask) origMask = new Uint8Array(mask);
     }
-    const arr = layerHeights(L), m = L.kind === 'analysis' ? mask : null;
-    brushStrokeTo(stroke, p.x * srcW, p.y * srcH, opts.radius, (x, y) => applyBrushDab(arr, m, srcW, srcH, x, y, opts));
+    const arr = layerHeights(L), m = L.kind === 'analysis' ? mask : null, [mx, my] = moveOf(L); // a moved layer: its own pixel under the pointer
+    brushStrokeTo(stroke, p.x * srcW - mx, p.y * srcH - my, opts.radius, (x, y) => applyBrushDab(arr, m, srcW, srcH, x, y, opts));
     L.rev = (L.rev || 0) + 1; // its effects are worked out again (composite's cache)
   }
   requestRender();
@@ -1434,6 +1443,14 @@ canvas2d.addEventListener('pointerdown', (ev) => {
     setStage('work');
     return;
   }
+  if (brushMode === 'off') { // Select: a drag moves the chosen layer (the photo stays: Crop frames it)
+    const L = chosenLayer();
+    if (!L) return;
+    if (L.kind === 'photo') { setStatus('The photo stays where it is: Crop frames it. Select moves the other layers.'); return; }
+    canvas2d.setPointerCapture(ev.pointerId);
+    move = { L, x: ev.clientX, y: ev.clientY, dx0: L.dx || 0, dy0: L.dy || 0, moved: false };
+    return;
+  }
   if (BRUSHES.has(brushMode) && chosenLayer() && !(brushMode === 'restore' && chosenKind() === 'paint')) {
     canvas2d.setPointerCapture(ev.pointerId);
     beginStrokeUndo();
@@ -1444,6 +1461,7 @@ canvas2d.addEventListener('pointerdown', (ev) => {
 
 canvas2d.addEventListener('pointermove', (ev) => {
   if (stroke) { paintStrokeTo(ev); return; }
+  if (move) { moveLayerTo(ev); return; }
   if (!drag || !hmCrop) return;
   hmCrop = dragCropBox(drag, normPt(ev));
   syncHmCropButton();
@@ -1495,14 +1513,14 @@ hmCropBtn.addEventListener('click', () => {
   flushRender();
   pushUndo(ALL_PARTS);
   const nW = b.x1 - b.x0, nH = b.y1 - b.y0;
-  const cut = (a) => {
-    if (!a) return a;
-    const out = new a.constructor(nW * nH);
-    for (let y = 0; y < nH; y++) out.set(a.subarray((b.y0 + y) * srcW + b.x0, (b.y0 + y) * srcW + b.x1), y * nW);
-    return out;
-  };
-  raw = cut(raw); origRaw = cut(origRaw); mask = cut(mask); origMask = cut(origMask); depthGuide = cut(depthGuide);
-  for (const l of layers) if (l.kind === 'paint') l.heights = cut(l.heights);
+  // each layer keeps what the box showed of it: a moved one is cut where it shows, then stands still again
+  const A = layers.find((l) => l.kind === 'analysis'), [adx, ady] = moveOf(A);
+  const cut = (a, fill = 0) => shiftGrid(a, srcW, srcH, adx, ady, fill, b);
+  raw = cut(raw); origRaw = cut(origRaw); mask = cut(mask, 1); origMask = cut(origMask, 1); depthGuide = cut(depthGuide);
+  for (const l of layers) {
+    if (l.kind === 'paint') l.heights = shiftGrid(l.heights, srcW, srcH, l.dx, l.dy, 0, b);
+    if (l.kind !== 'photo') { l.dx = 0; l.dy = 0; }
+  }
   if (photoRgba && (!raw || depthGuide)) {
     const cw = crop.x1 - crop.x0, ch = crop.y1 - crop.y0;
     crop = { x0: crop.x0 + (b.x0 / srcW) * cw, x1: crop.x0 + (b.x1 / srcW) * cw, y0: crop.y0 + (b.y0 / srcH) * ch, y1: crop.y0 + (b.y1 / srcH) * ch };
@@ -1513,7 +1531,49 @@ hmCropBtn.addEventListener('click', () => {
   setStage('work');
 });
 
+/** Select's drag: the layer follows the pointer in whole canvas pixels (one undo step, taken when it first moves); it
+ *  may leave the canvas but not entirely, and nothing of it is lost (dx / dy only: composite shifts it). */
+function moveLayerTo(ev) {
+  const r = canvas2d.getBoundingClientRect(), L = move.L;
+  const clamp = (v, n) => Math.max(1 - n, Math.min(n - 1, v));
+  const dx = clamp(move.dx0 + Math.round(((ev.clientX - move.x) * srcW) / Math.max(1, r.width)), srcW);
+  const dy = clamp(move.dy0 + Math.round(((ev.clientY - move.y) * srcH) / Math.max(1, r.height)), srcH);
+  if (dx === (L.dx || 0) && dy === (L.dy || 0)) return;
+  if (!move.moved) { pushUndo(['layers']); move.moved = true; }
+  L.dx = dx; L.dy = dy;
+  requestRender();
+}
+/** Esc while dragging a layer: back where it was, no undo step. */
+function cancelMove() {
+  if (!move) return;
+  const m = move; move = null;
+  m.L.dx = m.dx0; m.L.dy = m.dy0;
+  if (m.moved) { undoStack.pop(); syncUndoButtons(); }
+  requestRender();
+}
+// Select + the arrow keys: the chosen layer one pixel (Shift: 10); the presses of one burst are one undo step
+let nudgeRun = null;
+window.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && move) { cancelMove(); ev.preventDefault(); return; }
+  const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+  if (!dir || brushMode !== 'off' || stageMode !== 'work' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const t = ev.target;
+  if (t.closest?.('input, select, textarea, [contenteditable], #layer-list, #layer-menu, .modal-bg, .esp-menu')) return;
+  if (document.querySelector('.modal-bg:not([hidden])')) return;
+  const L = chosenLayer();
+  if (!L || L.kind === 'photo') return;
+  ev.preventDefault();
+  const step = ev.shiftKey ? 10 : 1, now = performance.now();
+  if (!(nudgeRun && nudgeRun.id === L.id && nudgeRun.undo === undoStack.at(-1) && now - nudgeRun.t < 1500)) { pushUndo(['layers']); nudgeRun = { id: L.id, undo: undoStack.at(-1) }; }
+  nudgeRun.t = now;
+  L.dx = Math.max(1 - srcW, Math.min(srcW - 1, (L.dx || 0) + dir[0] * step));
+  L.dy = Math.max(1 - srcH, Math.min(srcH - 1, (L.dy || 0) + dir[1] * step));
+  requestRender();
+  scheduleAutosave();
+});
+
 const endStroke = () => {
+  if (move) { const m = move; move = null; if (m.moved) scheduleAutosave(); }
   drag = null;
   if (!stroke) return;
   stroke = null;
@@ -1638,11 +1698,11 @@ async function serializeProject(id, name) {
     }
     ({ photoBlob, thumbBlob } = savedPhoto);
   } else if (hasWork()) {
-    const h = heights(), c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
+    const h = heights(), m = withAnalysis(mask, 1), c = document.createElement('canvas'); c.width = srcW; c.height = srcH;
     const ctx = c.getContext('2d'), img = ctx.createImageData(srcW, srcH);
     for (let i = 0; i < h.length; i++) {
       const g = Math.round(h[i] * 255), p = i * 4;
-      img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = (mask && !mask[i]) ? 0 : 255;
+      img.data[p] = g; img.data[p + 1] = g; img.data[p + 2] = g; img.data[p + 3] = (m && !m[i]) ? 0 : 255;
     }
     ctx.putImageData(img, 0, 0);
     thumbBlob = await pngBlob(c);
@@ -1922,7 +1982,7 @@ const layersPanel = mountLayersPanel({
       // a copy is a drawn layer with the same heights (the photo's grey; the height map without its cut-outs)
       const h = Float32Array.from(layerHeights(S));
       if (S.kind === 'analysis' && mask) for (let i = 0; i < h.length; i++) if (!mask[i]) h[i] = 0;
-      const L = newLayer(srcW, srcH, { kind: 'paint', name: `${S.name} copy`, visible: S.visible, opacity: S.opacity, blend: S.blend, effects: S.effects.map((fx) => ({ ...fx })), heights: h });
+      const L = newLayer(srcW, srcH, { kind: 'paint', name: `${S.name} copy`, visible: S.visible, opacity: S.opacity, blend: S.blend, dx: S.dx || 0, dy: S.dy || 0, effects: S.effects.map((fx) => ({ ...fx })), heights: h });
       layers.splice(layers.indexOf(S) + 1, 0, L);
       chosenId = L.id;
       layersChanged();
