@@ -71,7 +71,9 @@
     .progress-box[hidden] { display: none; }
     .bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,0.12); overflow: hidden; }
     .bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width 150ms ease; }
-    aside { background: var(--panel); border-left: 1px solid var(--border); padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    /* a free strip on the right (Fred: "leave a small margin on the right of panels for slider, its hard to scroll"): a
+       swipe there scrolls the settings instead of moving a slider */
+    aside { background: var(--panel); border-left: 1px solid var(--border); padding: 14px 30px 14px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
     .group { display: flex; flex-direction: column; gap: 8px; }
     .group[hidden] { display: none; }
     .card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); }
@@ -116,6 +118,9 @@
     .brush-profile button[aria-pressed="true"] svg { color: #fff; }
     .brush-curve { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
     #brush-curve-box { width: 100%; height: auto; background: #121722; border: 1px solid var(--border); border-radius: 8px; touch-action: none; cursor: crosshair; }
+    .curves { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 10px; }
+    #curve-box { width: 100%; height: auto; background: #121722; border: 1px solid var(--border); border-radius: 8px; touch-action: none; cursor: crosshair; }
+    .curve-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
     .curve-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .curve-foot button { min-height: 32px; padding: 4px 10px; font-size: 12px; flex: none; }
     .fld.off { opacity: 0.5; }
@@ -459,6 +464,8 @@
                 <label class="fld"><span>Width</span><input type="number" id="in-width" step="any" min="1" value="120"></label>
               </div>
               <label class="fld"><span>Base (back)</span><input type="number" id="in-base" step="any" min="0" value="0"></label>
+              <label class="chk"><input type="checkbox" id="in-holes"><span>Cut out 0 (Holes)</span></label>
+              <div class="note" id="holes-hint" hidden>Base 0: nothing is left where the relief is 0</div>
               <label class="fld">
                 <span class="lbl-top"><span>Depth Z</span><span id="val-depth">12.0 mm</span></span>
                 <input type="range" id="in-depth" min="1" max="50" step="0.5" value="12">
@@ -482,41 +489,20 @@
                 <input type="range" id="in-rot-y" min="-45" max="45" step="0.5" value="0" title="+ raises the top edge">
               </label>
               <div class="note" id="rot-note" hidden>The rotated surface hangs over itself in places; a height map keeps only the top-most surface there.</div>
-              <label class="fld" id="realism-fld">
-                <span class="lbl-top"><span>Depth realism</span><span id="val-realism">0%</span></span>
-                <input type="range" id="in-realism" min="0" max="100" step="5" value="0" title="0%: the AI's nearness as it is; 100%: heights follow the real distance (far parts spread out, near parts closer together)">
-              </label>
-              <label class="fld">
-                <span class="lbl-top"><span>Background cutoff</span><span id="val-cut">15%</span></span>
-                <input type="range" id="in-cut" min="0" max="95" value="15">
-              </label>
-              <label class="fld">
-                <span class="lbl-top"><span>Contrast</span><span id="val-contrast">100%</span></span>
-                <input type="range" id="in-contrast" min="100" max="300" step="5" value="100" title="S-curve: steeper middle heights, ends kept">
-              </label>
-              <label class="fld">
-                <span class="lbl-top"><span>Midtones</span><span id="val-mid">0</span></span>
-                <input type="range" id="in-mid" min="-100" max="100" step="5" value="0" title="+ lifts the middle heights, - lowers them; 0 and the top stay">
-              </label>
-              <label class="fld">
-                <span class="lbl-top"><span>Sink into floor</span><span id="val-sink">0%</span></span>
-                <input type="range" id="in-sink" min="0" max="85" value="0">
-              </label>
+              <div class="curves" id="curves">
+                <span class="lbl-top"><span>Curves</span><span id="val-curve"></span></span>
+                <svg id="curve-box" viewBox="0 0 300 160" role="img" aria-label="Curves: drag the nodes"></svg>
+                <div class="curve-ends"><span>floor</span><span>height map &rarr;</span><span>top</span></div>
+                <div class="curve-foot"><span class="note" style="margin:0">Drag a point · tap the line to add one · tap a point twice to remove it</span><button type="button" id="btn-curve-straight">Straight</button></div>
+              </div>
               <label class="fld">
                 <span class="lbl-top"><span>Smoothing</span><span id="val-smooth">1</span></span>
                 <input type="range" id="in-smooth" min="0" max="4" value="1">
-              </label>
-              <label class="fld">
-                <span class="lbl-top"><span>Edge keep</span><span id="val-edge">0%</span></span>
-                <input type="range" id="in-edge" min="0" max="100" step="5" value="0" title="Smoothing keeps the depth's edges where the photo has an edge, and smooths where the photo is flat">
               </label>
               <label class="fld" id="detail-fld">
                 <span class="lbl-top"><span>Detail</span><span id="val-detail">0%</span></span>
                 <input type="range" id="in-detail" min="0" max="100" step="5" value="0" title="Adds the photo's fine detail (Texture Relief's shading) on top of the depth">
               </label>
-              <label class="chk"><input type="checkbox" id="in-invert"><span>Invert depth</span></label>
-              <label class="chk"><input type="checkbox" id="in-holes"><span>Cut out 0 (Holes)</span></label>
-              <div class="note" id="holes-hint" hidden>Base 0: nothing is left where the relief is 0</div>
             </div>
         </div>
         <div class="card" id="brush-group" hidden>

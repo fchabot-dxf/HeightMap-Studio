@@ -1,6 +1,6 @@
 // src/heightmap.js — Pure heightmap processing (cutoff, smooth, invert, alpha mask), px/mm sizing, watertight mesh & binary STL writer.
 import { simplifyHeightTriangles } from './mesh-simplify.js';
-import { brushWeightAt, segmentDistance, DEFAULT_PROFILE } from './brush-profiles.js';
+import { brushWeightAt, segmentDistance, DEFAULT_PROFILE, curveFromPoints } from './brush-profiles.js';
 
 const MIN_GRID_SIDE = 96;
 const MAX_GRID_SIDE = 320;
@@ -25,13 +25,15 @@ export function gridSideForWidth(widthMm, srcW, srcH, pxPerMm = DEFAULT_PX_PER_M
  * smoothing (`smooth` passes, `edgeKeep` 0..1 toward a guided filter led by `guide`: see smoothDepthGrid),
  * `detail` (0..1: adds `detailLayer`, photoDetailLayer at srcW x srcH, times `detail` to the 0..1 heights after realism, kept
  * within 0..1, which the layer's small size makes rare: the AI's large shape is not rescaled),
- * `realism` (0..1, AI nearness only: depthRealismFn), the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling), and separable
+ * `realism` (0..1, AI nearness only: depthRealismFn), the height curve (`midtones`, `contrast`: heightCurveFn), sink [0..0.95] (cuts from bottom without rescaling),
+ * or in their place `curve` (Tune's Curves, Fred 2026-12-24: [[in, out], ...] nodes, see tuneCurveFn; cutoff, contrast, midtones and
+ * sink are then not used), and separable
  * box blur `smooth` (0..4).
  * `rotX` / `rotY` (degrees) then turn the relief as a solid at its real size (`widthMm`, `depthMm`; see rotateHeightField) and
  * put its lowest point back on the floor; heights can then go above 1 (`top` is the highest). Grid points the turned relief
  * does not reach are 0 and masked out; `overhang` says the turned surface hung over itself somewhere (the top-most height kept).
  */
-export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, detail = 0, detailLayer = null, invert = false, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12, absolute = false } = {}) {
+export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, midtones = 0, realism = 0, sink = 0, smooth = 0, edgeKeep = 0, guide = null, detail = 0, detailLayer = null, invert = false, curve: curvePts = null, mask = null, maxSide = MAX_GRID_SIDE, rotX = 0, rotY = 0, widthMm = 120, depthMm = 12, absolute = false } = {}) {
   const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
   const W = Math.max(2, Math.round(srcW * scale));
   const H = Math.max(2, Math.round(srcH * scale));
@@ -87,11 +89,13 @@ export function processDepthGrid(raw, srcW, srcH, { cutoff = 0, contrast = 1, mi
   const real = depthRealismFn(realism);
   const sk = Math.max(0, Math.min(0.95, Number(sink) || 0));
   const denom = 1 - cut;
+  const levels = curvePts ? tuneCurveFn(curvePts) : null;
   for (let i = 0; i < grid.length; i++) {
     if (outMask && !outMask[i]) { grid[i] = 0; continue; }
     let n = (grid[i] - mn) / span;
     if (real) n = invert ? 1 - real(1 - n) : real(n); // on the nearness itself, before Invert
     if (detailGrid) n = Math.max(0, Math.min(1, n + amount * detailGrid[i])); // on the heights (bright = up); the floor and the top stay
+    if (levels) { grid[i] = levels(n); continue; }
     const afterCut = n <= cut ? 0 : curve((n - cut) / denom);
     grid[i] = afterCut <= sk ? 0 : afterCut - sk;
   }
@@ -237,6 +241,49 @@ export function heightCurveFn({ midtones = 0, contrast = 1 } = {}) {
     const u = 2 * g - 1;
     return 0.5 + 0.5 * (e * u + (a - e) * bumpIntegral(u));
   };
+}
+
+/** Tune's Curves when nothing is set: a straight line, every height as it is. */
+export const STRAIGHT_CURVE = [[0, 0], [1, 1]];
+
+/**
+ * Tune's Curves (Fred, 2026-12-24: "a level setting with nodes"): nodes [[in, out], ...], both 0..1, in = the height map's
+ * height (floor to top), out = the relief's. The same curve as the brush's Custom shape (curveFromPoints: a monotone cubic,
+ * no overshoot; before the first node / after the last the end value holds, so moving the first node right is a black level
+ * and the last one left a white level). Kept in 0..1.
+ */
+export function tuneCurveFn(points) {
+  const f = curveFromPoints(points && points.length ? points : STRAIGHT_CURVE);
+  return (t) => { const v = f(t); return v < 0 ? 0 : v > 1 ? 1 : v; };
+}
+
+/**
+ * The Curves nodes that do what a project's old sliders did (saved before Curves): Background cutoff, Contrast, Midtones and
+ * Sink into floor (percent / -100..100, as the sliders held them), and Invert. The old chain is sampled and nodes are kept
+ * only where a straight line between their neighbours would miss it by more than `tol`, so the defaults give two nodes.
+ */
+export function curveFromOldTune({ cut = 0, contrast = 100, midtones = 0, sink = 0, invert = false } = {}, tol = 0.004) {
+  const c = Math.max(0, Math.min(0.95, Number(cut) / 100 || 0)), sk = Math.max(0, Math.min(0.95, Number(sink) / 100 || 0));
+  const hc = heightCurveFn({ midtones: Number(midtones) || 0, contrast: (Number(contrast) || 100) / 100 });
+  const T = (n) => { const a = n <= c ? 0 : hc((n - c) / (1 - c)); return a <= sk ? 0 : a - sk; };
+  let lo = 0, hi = 1; // where the old chain leaves the floor (it never goes down)
+  if (T(1) > 0) for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (T(m) > 0) hi = m; else lo = m; }
+  const x0 = T(0) > 0 ? 0 : lo, N = 32;
+  let pts = Array.from({ length: N + 1 }, (_, k) => { const x = x0 + ((1 - x0) * k) / N; return [x, T(x)]; });
+  for (let changed = true; changed && pts.length > 2;) { // drop the node the line between its neighbours misses least
+    changed = false;
+    let best = -1, err = tol;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const trial = tuneCurveFn(pts.filter((_, k) => k !== i));
+      let e = 0;
+      for (let k = 0; k <= 64; k++) { const x = x0 + ((1 - x0) * k) / 64; e = Math.max(e, Math.abs(trial(x) - T(x))); }
+      if (e < err) { err = e; best = i; }
+    }
+    if (best > 0) { pts = pts.filter((_, k) => k !== best); changed = true; }
+  }
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  pts = pts.map(([x, y]) => [r3(x), r3(y)]);
+  return invert ? pts.map(([x, y]) => [r3(1 - x), y]).reverse() : pts;
 }
 
 /** Integral from 0 to u of (1 - s^2)^10, as its polynomial (odd in u); BUMP_AREA is its value at u = 1. */
@@ -665,33 +712,57 @@ export function applyBrushDab(raw, mask, W, H, cx, cy, { mode = 'paint', radius 
   }
 
   if (mode === 'blur') {
-    const src = new Float32Array((y1 - y0 + 1) * (x1 - x0 + 1));
-    const bw = x1 - x0 + 1;
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) src[(y - y0) * bw + (x - x0)] = raw[y * W + x];
-    }
+    const k = blurReach(rad), bw = x1 - x0 + 1;
+    const mean = boxMeans((i) => raw[i], 1, W, H, x0, y0, x1, y1, k);
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
         const w = brushWeight(x - cx, dy, rad, hard, profile) * op;
         if (w <= 0) continue;
-        let sum = 0, cnt = 0;
-        for (let ky = -1; ky <= 1; ky++) {
-          const yy = y + ky;
-          if (yy < y0 || yy > y1) continue;
-          for (let kx = -1; kx <= 1; kx++) {
-            const xx = x + kx;
-            if (xx < x0 || xx > x1) continue;
-            sum += src[(yy - y0) * bw + (xx - x0)];
-            cnt++;
-          }
-        }
-        const avg = cnt > 0 ? sum / cnt : raw[y * W + x];
-        raw[y * W + x] = raw[y * W + x] * (1 - w) + avg * w;
+        raw[y * W + x] = raw[y * W + x] * (1 - w) + mean[(y - y0) * bw + (x - x0)] * w;
       }
     }
     return;
   }
+}
+
+/**
+ * How far the Blur brush averages: a quarter of its radius (at least 1 px), so a bigger brush blurs wider (Fred,
+ * 2026-12-24: "Blur isnt strong enough"; it was each pixel and its 8 neighbours at any size). Passes still add up.
+ */
+export function blurReach(radius) { return Math.max(1, Math.round(radius / 4)); }
+
+/**
+ * The mean over a (2k + 1)-square around each pixel of the box x0..x1 by y0..y1 (the square cut at the picture's edges), of
+ * `ch` channels read by `at(index)` (index = pixel * ch + channel), taken before any of them changes. Summed-area table over
+ * the box grown by k. Returns Float32Array(boxW * boxH * ch).
+ */
+function boxMeans(at, ch, W, H, x0, y0, x1, y1, k) {
+  const ax = Math.max(0, x0 - k), ay = Math.max(0, y0 - k), bx = Math.min(W - 1, x1 + k), by = Math.min(H - 1, y1 + k);
+  const sw = bx - ax + 2, sh = by - ay + 2, sat = new Float64Array(sw * sh * ch);
+  for (let y = ay; y <= by; y++) {
+    const r = (y - ay + 1) * sw, rp = (y - ay) * sw;
+    for (let c = 0; c < ch; c++) {
+      let run = 0;
+      for (let x = ax; x <= bx; x++) {
+        run += at((y * W + x) * ch + c);
+        const j = r + (x - ax + 1);
+        sat[j * ch + c] = sat[(rp + (x - ax + 1)) * ch + c] + run;
+      }
+    }
+  }
+  const bw = x1 - x0 + 1, out = new Float32Array(bw * (y1 - y0 + 1) * ch);
+  for (let y = y0; y <= y1; y++) {
+    const qy0 = Math.max(ay, y - k) - ay, qy1 = Math.min(by, y + k) - ay + 1;
+    for (let x = x0; x <= x1; x++) {
+      const qx0 = Math.max(ax, x - k) - ax, qx1 = Math.min(bx, x + k) - ax + 1, n = (qy1 - qy0) * (qx1 - qx0);
+      for (let c = 0; c < ch; c++) {
+        const v = sat[(qy1 * sw + qx1) * ch + c] - sat[(qy0 * sw + qx1) * ch + c] - sat[(qy1 * sw + qx0) * ch + c] + sat[(qy0 * sw + qx0) * ch + c];
+        out[((y - y0) * bw + (x - x0)) * ch + c] = v / n;
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -711,34 +782,14 @@ export function applyPhotoBrushDab(rgba, origRgba, W, H, cx, cy, { mode = 'paint
   const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
 
   if (mode === 'blur') {
-    const bw = x1 - x0 + 1;
-    const snap = new Uint8ClampedArray(bw * (y1 - y0 + 1) * 4);
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        const sp = ((y - y0) * bw + (x - x0)) * 4, p = (y * W + x) * 4;
-        snap[sp] = rgba[p]; snap[sp + 1] = rgba[p + 1]; snap[sp + 2] = rgba[p + 2]; snap[sp + 3] = rgba[p + 3];
-      }
-    }
+    const bw = x1 - x0 + 1, mean = boxMeans((i) => rgba[(i / 3 | 0) * 4 + (i % 3)], 3, W, H, x0, y0, x1, y1, blurReach(rad));
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       for (let x = x0; x <= x1; x++) {
         const w = brushWeight(x - cx, dy, rad, hard, profile) * op;
         if (w <= 0) continue;
-        let r = 0, g = 0, b = 0, cnt = 0;
-        for (let ky = -1; ky <= 1; ky++) {
-          const yy = y + ky; if (yy < y0 || yy > y1) continue;
-          for (let kx = -1; kx <= 1; kx++) {
-            const xx = x + kx; if (xx < x0 || xx > x1) continue;
-            const sp = ((yy - y0) * bw + (xx - x0)) * 4;
-            r += snap[sp]; g += snap[sp + 1]; b += snap[sp + 2]; cnt++;
-          }
-        }
-        const p = (y * W + x) * 4;
-        if (cnt > 0) {
-          rgba[p] = Math.round(rgba[p] * (1 - w) + (r / cnt) * w);
-          rgba[p + 1] = Math.round(rgba[p + 1] * (1 - w) + (g / cnt) * w);
-          rgba[p + 2] = Math.round(rgba[p + 2] * (1 - w) + (b / cnt) * w);
-        }
+        const p = (y * W + x) * 4, m = ((y - y0) * bw + (x - x0)) * 3;
+        for (let c = 0; c < 3; c++) rgba[p + c] = Math.round(rgba[p + c] * (1 - w) + mean[m + c] * w);
       }
     }
     return;

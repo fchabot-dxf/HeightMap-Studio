@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD, reliefHeightMap } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD, reliefHeightMap, tuneCurveFn, curveFromOldTune, STRAIGHT_CURVE, blurReach } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -646,5 +646,50 @@ ok(txRes.data[16 * txW + 7] > txRes.data[16 * txW + 5] + 0.5, 'textureShadingDep
   const g = new Float32Array(20 * 20).fill(0.6);
   applyBrushDab(g, null, 20, 20, 10, 10, { mode: 'clear', radius: 4, hardness: 1, opacity: 0.5 });
   ok(Math.abs(g[10 * 20 + 10] - 0.3) < 1e-6, 'clear at 50% opacity halves the height');
+}
+
+// Tune's Curves (Fred, 2026-12-24): a straight line leaves the heights; the end nodes are black / white levels; the old
+// sliders' chain becomes a curve that does the same (within 0.02 of Depth Z: Midtones +80 rises infinitely steeply just
+// past the cutoff, which a smooth curve can't follow exactly), flipped for Invert; processDepthGrid's `curve` option.
+{
+  const id = tuneCurveFn(STRAIGHT_CURVE);
+  ok([0, 0.2, 0.5, 0.93, 1].every((t) => Math.abs(id(t) - t) < 1e-9), 'Curves: straight = every height as it is');
+  const lv = tuneCurveFn([[0.2, 0], [0.8, 1]]);
+  ok(lv(0.1) === 0 && lv(0.2) === 0 && lv(0.9) === 1 && Math.abs(lv(0.5) - 0.5) < 1e-9, 'Curves: before the first node / after the last the end holds (black and white levels)');
+  ok(tuneCurveFn([[0, 1], [1, 0]])(0.25) === 0.75, 'Curves: swapped ends invert');
+  const terr = tuneCurveFn([[0, 0], [0.3, 0.4], [0.6, 0.4], [1, 1]]);
+  ok(Math.abs(terr(0.45) - 0.4) < 1e-9, 'Curves: two nodes at one height make a flat terrace (no overshoot between them)');
+  ok(JSON.stringify(curveFromOldTune({ cut: 15 })) === '[[0.15,0],[1,1]]' && JSON.stringify(curveFromOldTune({})) === '[[0,0],[1,1]]', 'old Tune: the defaults give two nodes');
+  for (const old of [{ cut: 15 }, { cut: 40, contrast: 200, midtones: 40, sink: 20 }, { cut: 0, contrast: 150 }, { cut: 10, midtones: -60 }, { cut: 25, sink: 30, invert: true }, { cut: 5, contrast: 300, midtones: 80, invert: true }]) {
+    const raw = Float32Array.from({ length: 64 * 8 }, (_, k) => (k % 64) / 63);
+    const a = processDepthGrid(raw, 64, 8, { maxSide: 64, cutoff: (old.cut || 0) / 100, contrast: (old.contrast || 100) / 100, midtones: old.midtones || 0, sink: (old.sink || 0) / 100, invert: !!old.invert });
+    const b = processDepthGrid(raw, 64, 8, { maxSide: 64, curve: curveFromOldTune(old) });
+    let worst = 0;
+    for (let i = 0; i < a.data.length; i++) worst = Math.max(worst, Math.abs(a.data[i] - b.data[i]));
+    ok(worst < 0.02, `old Tune ${JSON.stringify(old)} -> ${curveFromOldTune(old).length} nodes: the same heights (worst ${worst.toFixed(4)})`);
+  }
+  const raw = Float32Array.from({ length: 16 * 4 }, (_, k) => (k % 16) / 15);
+  const c = processDepthGrid(raw, 16, 4, { maxSide: 16, curve: [[0.5, 0], [1, 1]], cutoff: 0.9 });
+  ok(c.data[3] === 0 && Math.abs(c.data[15] - 1) < 1e-6 && Math.abs(c.data[12] - 0.6) < 0.01, 'processDepthGrid: `curve` in place of cutoff / contrast / midtones / sink');
+}
+
+// The Blur brush reaches a quarter of its radius (Fred, 2026-12-24: "Blur isnt strong enough"): one full-strength dab over
+// a hard step spreads it over about half the radius; a bigger brush spreads it further.
+{
+  ok(blurReach(4) === 1 && blurReach(16) === 4 && blurReach(1) === 1, 'blurReach: a quarter of the radius, at least 1');
+  const spread = (rad) => {
+    const W = 96, H = 96, r = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 48; x < W; x++) r[y * W + x] = 1;
+    applyBrushDab(r, null, W, H, 48, 48, { mode: 'blur', radius: rad, hardness: 1, opacity: 1 });
+    let n = 0; for (let x = 0; x < W; x++) { const v = r[48 * W + x]; if (v > 0.02 && v < 0.98) n++; }
+    return n;
+  };
+  const s8 = spread(8), s24 = spread(24);
+  ok(s8 >= 4 && s24 >= 12 && s24 > 2 * s8, `Blur: one dab spreads a step over ${s8} px at radius 8, ${s24} px at radius 24`);
+  const W = 40, H = 40, rgba = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0; i < W * H; i++) { const x = i % W; rgba.set(x < 20 ? [0, 0, 0, 255] : [255, 255, 255, 255], i * 4); }
+  applyPhotoBrushDab(rgba, null, W, H, 20, 20, { mode: 'blur', radius: 12, hardness: 1, opacity: 1 });
+  let n = 0; for (let x = 0; x < W; x++) { const v = rgba[(20 * W + x) * 4]; if (v > 5 && v < 250) n++; }
+  ok(n >= 5 && rgba[(20 * W + 22) * 4 + 3] === 255, `photo Blur: the same reach (${n} px of the step greyed), alpha kept`);
 }
 console.log(`heightmap.test.js: ${checks} checks passed`);

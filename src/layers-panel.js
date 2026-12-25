@@ -18,6 +18,7 @@ const DRAG_PX = 5;       // a mouse that moves this far drags the row
 const LIST_KEY = 'hm-layers-h';
 const blendLabel = (id) => BLENDS.find((b) => b.id === id)?.label ?? 'Normal';
 const fxLabel = (id) => EFFECTS.find((e) => e.id === id)?.label ?? id;
+const noPx = (id) => !!EFFECTS.find((e) => e.id === id)?.noPx; // Invert: on or off, no size
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 /**
@@ -61,7 +62,7 @@ export function mountLayersPanel({ model, act, thumb }) {
       if (document.activeElement !== opEl) opEl.value = String(Math.round((cur.opacity ?? 1) * 100));
       $('val-layer-op').textContent = `${Math.round((cur.opacity ?? 1) * 100)}%`;
       blendEl.value = cur.blend || 'normal';
-      fxEl.innerHTML = (cur.effects || []).map((fx, i) => `<span class="fx-chip" data-i="${i}">${fxLabel(fx.kind)} <input type="number" min="1" max="50" step="1" value="${fx.px}" aria-label="${fxLabel(fx.kind)} in px"> px<button type="button" data-act="fx-del" aria-label="Remove ${fxLabel(fx.kind)}">×</button></span>`).join('');
+      fxEl.innerHTML = (cur.effects || []).map((fx, i) => `<span class="fx-chip" data-i="${i}">${fxLabel(fx.kind)}${noPx(fx.kind) ? '' : ` <input type="number" min="1" max="50" step="1" value="${fx.px}" aria-label="${fxLabel(fx.kind)} in px"> px`}<button type="button" data-act="fx-del" aria-label="Remove ${fxLabel(fx.kind)}">×</button></span>`).join('');
     }
   }
 

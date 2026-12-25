@@ -1,6 +1,6 @@
 // src/app.js — Main UI controller for HeightMap Studio: one canvas of layers (the photo, the AI height map, drawn layers),
 // one toolbar, the AI jobs, 2D / 3D views, undo, autosave and the STL / STEP / PNG exports.
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, curveFromOldTune, tuneCurveFn, STRAIGHT_CURVE, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, deleteProject } from './projects.js';
 import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
@@ -14,6 +14,7 @@ import { mountPhoneSplit } from './phone-split.js';
 import { composite, newLayer, resampleHeights, photoToHeights, shiftGrid } from './layers.js';
 import { mountLayersPanel } from './layers-panel.js';
 import { mountNewFile } from './new-file.js';
+import { mountCurveBox } from './curve-box.js';
 
 const $ = (id) => document.getElementById(id);
 // Icons: the page's <svg data-icon> placeholders become their icons (src/icons.js, the one table of icons).
@@ -59,10 +60,9 @@ const dlAsk = $('dl-ask'), dlAskMsg = $('dl-ask-msg'), dlYes = $('btn-dl-yes'), 
 
 const unitEl = $('in-unit'), widthEl = $('in-width'), depthEl = $('in-depth'), resEl = $('in-res');
 const rotXEl = $('in-rot-x'), rotYEl = $('in-rot-y'), rotXNum = $('num-rot-x'), rotYNum = $('num-rot-y');
-const midEl = $('in-mid'), realismEl = $('in-realism'), edgeEl = $('in-edge'), detailEl = $('in-detail');
-const cutEl = $('in-cut'), contrastEl = $('in-contrast'), sinkEl = $('in-sink'), smoothEl = $('in-smooth'), invertEl = $('in-invert');
+const detailEl = $('in-detail'), smoothEl = $('in-smooth');
 const stlModeEl = $('in-stl-mode'), baseEl = $('in-base'), holesEl = $('in-holes');
-const valRes = $('val-res'), valCut = $('val-cut'), valContrast = $('val-contrast'), valSink = $('val-sink'), valSmooth = $('val-smooth');
+const valRes = $('val-res'), valSmooth = $('val-smooth');
 const pBrightEl = $('in-pbright'), pContEl = $('in-pcont'), valPBright = $('val-pbright'), valPCont = $('val-pcont');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
@@ -242,17 +242,13 @@ function reliefOptions(maxSide) {
     baseMm: base,
     solid,
     holes: holesChoice || zeroIsEmpty({ solid, baseMm: base }), // base 0: zero is nothing, so 0 is always cut out
-    cutoff: Number(cutEl.value) / 100,
-    contrast: Number(contrastEl.value) / 100,
-    midtones: Number(midEl.value),
-    realism: depthKind === 'ai' ? Number(realismEl.value) / 100 : 0, // nearness only: Texture / Photometric heights are not
-    edgeKeep: Number(edgeEl.value) / 100,
+    curve: curvePts, // Tune's Curves (in place of the old Background cutoff, Contrast, Midtones, Sink and Invert)
+    realism: depthKind === 'ai' ? tuneKept.realism / 100 : 0, // nearness only; no slider now: a project's own value is kept
+    edgeKeep: tuneKept.edge / 100, // part of Smoothing now (no slider): a project's own value, 50% for new work
     guide: withAnalysis(depthGuide), // the height map's own grids go where Select moved it
     detail: depthGuide ? Number(detailEl.value) / 100 : 0, // needs the photo lined up with the depth
     detailLayer: depthGuide && Number(detailEl.value) > 0 ? withAnalysis(photoDetail()) : null,
-    sink: Number(sinkEl.value) / 100,
     smooth: Number(smoothEl.value),
-    invert: invertEl.checked,
     rotX: rot.x,
     rotY: rot.y,
     mask: withAnalysis(mask, 1),
@@ -306,13 +302,14 @@ $('btn-rot-reset').addEventListener('click', () => { setRot({ x: 0, y: 0 }); ren
 
 /** Every Tune setting as one value. It is part of the depth state: undo / redo bring the settings back with the map. */
 const tuneSnapshot = () => ({
-  rot: { ...rot }, cut: cutEl.value, contrast: contrastEl.value, mid: midEl.value, realism: realismEl.value, edge: edgeEl.value, detail: detailEl.value, sink: sinkEl.value, smooth: smoothEl.value,
-  invert: invertEl.checked, holes: holesChoice,
+  rot: { ...rot }, curve: curvePts.map((p) => [...p]), realism: tuneKept.realism, edge: tuneKept.edge, detail: detailEl.value, smooth: smoothEl.value, holes: holesChoice,
 });
 function applyTune(t) {
   setRot(t.rot);
-  cutEl.value = t.cut; contrastEl.value = t.contrast; midEl.value = t.mid; realismEl.value = t.realism; edgeEl.value = t.edge; detailEl.value = t.detail; sinkEl.value = t.sink; smoothEl.value = t.smooth;
-  invertEl.checked = t.invert; holesChoice = t.holes; holesEl.checked = t.holes;
+  setCurve(t.curve);
+  tuneKept = { realism: t.realism, edge: t.edge };
+  detailEl.value = t.detail; smoothEl.value = t.smooth;
+  holesChoice = t.holes; holesEl.checked = t.holes;
   tuneCommitted = tuneSnapshot();
 }
 /** The Tune settings as of the last finished change: what an undo of the next change goes back to. */
@@ -331,17 +328,57 @@ function commitTune() {
   tuneCommitted = now;
   scheduleAutosave();
 }
-for (const el of [rotXEl, rotYEl, cutEl, contrastEl, midEl, realismEl, sinkEl, smoothEl, edgeEl, detailEl, invertEl, holesEl]) el.addEventListener('change', commitTune);
-for (const el of [midEl, realismEl, edgeEl, detailEl]) el.addEventListener('input', () => requestRender());
+for (const el of [rotXEl, rotYEl, smoothEl, detailEl, holesEl]) el.addEventListener('change', commitTune);
+detailEl.addEventListener('input', () => requestRender());
 /** The Tune labels, and the controls that only apply to some depth sources. */
 function syncTune() {
-  $('val-mid').textContent = Number(midEl.value) > 0 ? `+${midEl.value}` : midEl.value;
-  $('val-realism').textContent = `${realismEl.value}%`;
-  $('val-edge').textContent = `${edgeEl.value}%`;
   $('val-detail').textContent = `${detailEl.value}%`;
-  $('realism-fld').hidden = depthKind !== 'ai';
   $('detail-fld').hidden = !depthGuide;
 }
+
+// ---- Tune's Curves (Fred, 2026-12-24: "a level setting with nodes"): in = the height map's height, out = the relief's ----
+// The nodes are a setting like the others (undo, project), applied again from the untouched heights at every build. Behind
+// them, how much of the picture sits at each height (the heights before the curve), so the background's spike shows.
+/** A new photo's curve: the old default Background cutoff of 15%. */
+const DEFAULT_CURVE = [[0.15, 0], [1, 1]];
+let curvePts = DEFAULT_CURVE.map((p) => [...p]), curveActive = -1;
+/** Tune settings with no control now, kept from a project as they were: Depth realism and Edge keep (percent). */
+let tuneKept = { realism: 0, edge: 50 };
+const levelsBox = mountCurveBox($('curve-box'), {
+  W: 300, H: 160, pad: 9, padX: 9, freeEnds: true, evaluate: tuneCurveFn, get: () => curvePts,
+  set(pts, final, i) {
+    curvePts = pts; curveActive = final ? -1 : i;
+    syncCurves();
+    if (final) { renderAll(); commitTune(); } else requestRender();
+  },
+});
+function setCurve(pts) {
+  curvePts = Array.isArray(pts) && pts.length >= 2 ? pts.map((p) => [Number(p[0]), Number(p[1])]).sort((a, b) => a[0] - b[0]) : DEFAULT_CURVE.map((p) => [...p]);
+  curveActive = -1;
+}
+/** 60 bins of the heights going into the curve (0..1, the cut-outs left out), on a small grid. */
+function curveHistogram() {
+  if (!hasWork() || nothingShown()) return null;
+  const { data, mask: m } = processDepthGrid(heights(), srcW, srcH, { ...reliefOptions(160), curve: STRAIGHT_CURVE, smooth: 0, rotX: 0, rotY: 0 });
+  const bins = new Array(60).fill(0);
+  for (let i = 0; i < data.length; i++) if (!m || m[i]) bins[Math.min(59, Math.max(0, Math.floor(data[i] * 60)))]++;
+  return bins;
+}
+/** The curve box and its label (the node being moved: in -> out). */
+function syncCurves() {
+  $('curve-box').dataset.curve = JSON.stringify(curvePts); // read by the tests (and a board, some day)
+  if ($('pane-tune').hidden) return;
+  const p = curvePts[curveActive];
+  $('val-curve').textContent = p ? `in ${Math.round(p[0] * 100)}% → out ${Math.round(p[1] * 100)}%` : '';
+  levelsBox.draw(curveActive >= 0 ? undefined : curveHistogram());
+}
+$('btn-curve-straight').addEventListener('click', () => { setCurve(STRAIGHT_CURVE); syncCurves(); renderAll(); commitTune(); });
+// Set from outside the box (the tests; a board, some day): detail { points, final }, as a drag would.
+$('curve-box').addEventListener('hm-set-curve', (ev) => {
+  setCurve(ev.detail?.points);
+  syncCurves();
+  if (ev.detail?.final === false) requestRender(); else { renderAll(); commitTune(); }
+});
 
 unitEl.addEventListener('change', () => {
   const prev = unitEl.value === 'in' ? 1 : 25.4;
@@ -529,6 +566,7 @@ function selectTool(mode) {
   if (hmCrop && viewMode === '3d') viewSwitch.querySelector('[data-mode="2d"]')?.click();
   for (const b of toolBar.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tool === brushMode));
   syncToolCard();
+  if (hasWork()) { render2dPreview(); syncCurves(); } // the photo alone: its colour, or the relief's grey with Tune open
 }
 /** The tools now work on layer `id`. */
 function chooseLayer(id) {
@@ -681,7 +719,9 @@ bitShapeEl.addEventListener('change', () => { $('bit-angle-row').hidden = bitSha
 for (const el of [bitDiaEl, bitAngleEl, bitShowEl]) el.addEventListener('change', renderAll);
 
 /** The photo shows in colour when it is the only layer showing (its relief is its grey then; the 3D view shows that). */
-const photoView = () => { const v = visibleLayers(); return v.length === 1 && v[0].kind === 'photo' && !!photoRgba; };
+// The photo in colour when it is the one visible layer, except with Tune open: Tune shapes the relief, so the 2D view shows
+// the relief's grey then (Fred, 2026-12-24: "Tune doesnt affect photo").
+const photoView = () => { const v = visibleLayers(); return v.length === 1 && v[0].kind === 'photo' && !!photoRgba && brushMode !== 'tune'; };
 function render2dPreview() {
   if (!hasWork() || stageMode === 'empty' || (viewMode !== '2d' && viewMode !== 'split')) return;
   if (nothingShown()) { // the empty canvas: see-through (the checkerboard), its shape kept
@@ -700,6 +740,11 @@ function render2dPreview() {
     const ctx = canvas2d.getContext('2d');
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, W, H);
+    if (visibleLayers()[0].effects?.some((fx) => fx.kind === 'invert')) { // the photo's Invert effect: its negative (what its grey becomes)
+      ctx.globalCompositeOperation = 'difference'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'destination-in'; ctx.drawImage(photoCanvasNow(), sx, sy, sw, sh, 0, 0, W, H); // erased parts stay see-through
+      ctx.globalCompositeOperation = 'source-over';
+    }
     if (hmCrop) drawCropBox(ctx, W, H, hmCrop);
     return;
   }
@@ -779,10 +824,8 @@ function renderAll() {
     valRes.textContent = `${pxPerMm().toFixed(1)} px/mm`;
   }
   $('val-depth').textContent = `${Number(depthEl.value).toFixed(unitEl.value === 'in' ? 2 : 1)} ${unitEl.value}`;
-  valCut.textContent = `${cutEl.value}%`;
-  valContrast.textContent = `${contrastEl.value}%`;
   syncTune();
-  valSink.textContent = `${sinkEl.value}%`;
+  syncCurves();
   valSmooth.textContent = `${smoothEl.value}`;
   valPBright.textContent = `${pBrightEl.value}`;
   valPCont.textContent = `${pContEl.value}%`;
@@ -803,7 +846,7 @@ function renderAll() {
   window.__esp?.reliefChanged(); // the ESP board's 3D page: sent once the relief is still, only while the board shows it
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl, brushEl, hardEl, opEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, smoothEl, brushEl, hardEl, opEl]) {
   el.addEventListener('input', () => requestRender());
 }
 stlModeEl.addEventListener('change', renderAll);
@@ -1090,7 +1133,7 @@ function onWorkerMessage(ev) {
     raw = m.data; origRaw = new Float32Array(m.data);
     mask = m.mask || null; origMask = mask ? new Uint8Array(mask) : null;
     depthStale = false;
-    if (m.hasAlpha) cutEl.value = '0';
+    if (m.hasAlpha) setCurve(STRAIGHT_CURVE); // a cut-out photo: no background to flatten
     if (m.filled) setStatus(`${m.filled} depth pixels came back empty (NaN) from the model; they were filled from their neighbours.`);
     depthArrived('ai');
     analysisArrived();
@@ -1122,7 +1165,7 @@ async function runImageOp(op, restarts = 0) {
     raw = res.data; origRaw = new Float32Array(res.data);
     mask = res.mask || null; origMask = mask ? new Uint8Array(mask) : null;
     depthStale = false;
-    if (res.hasAlpha) cutEl.value = '0';
+    if (res.hasAlpha) setCurve(STRAIGHT_CURVE);
     badgeEl.textContent = 'Texture Relief · Instant';
     depthArrived('texture');
     analysisArrived();
@@ -1316,18 +1359,8 @@ hardEl.addEventListener('input', drawProfiles);
 // The Custom shape: a curve through points in a box (u: the centre at the left to the edge at the right; value: up). Drag a
 // point (the two ends only up and down); tap the line or the box to add one there; tap a point twice to remove it. It
 // starts as the normal brush (Soft 2, 6 points; Fred) and is kept on this device; Normal puts it back.
-const CB = { W: 300, H: 120, pad: 8 };
-const toBox = ([u, v]) => [u * CB.W, CB.H - CB.pad - v * (CB.H - 2 * CB.pad)];
-const fromEv = (ev) => {
-  const r = curveBox.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * CB.W, y = ((ev.clientY - r.top) / r.height) * CB.H;
-  return [Math.max(0, Math.min(1, x / CB.W)), Math.max(0, Math.min(1, (CB.H - CB.pad - y) / (CB.H - 2 * CB.pad)))];
-};
-function drawCurve() {
-  const line = Array.from({ length: 101 }, (_, i) => toBox([i / 100, Math.max(0, Math.min(1, customFn(i / 100)))]).map((n) => n.toFixed(1)).join(','));
-  const grid = [0.25, 0.5, 0.75].map((g) => `<line x1="${g * CB.W}" y1="0" x2="${g * CB.W}" y2="${CB.H}" stroke="#2a3346"/><line x1="0" y1="${toBox([0, g])[1]}" x2="${CB.W}" y2="${toBox([0, g])[1]}" stroke="#2a3346"/>`).join('');
-  const dots = customPts.map((p, i) => { const [x, y] = toBox(p); return `<circle data-i="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7" fill="#fff" stroke="#3b82f6" stroke-width="2"/>`; }).join('');
-  curveBox.innerHTML = `${grid}<path d="M0,${CB.H} L${line.join(' L')} L${CB.W},${CB.H} Z" fill="rgba(59,130,246,.25)" stroke="#3b82f6" stroke-width="2"/>${dots}`;
-}
+const brushCurve = mountCurveBox(curveBox, { W: 300, H: 120, pad: 8, fill: true, evaluate: curveFromPoints, get: () => customPts, set: (pts, final) => setCustom(pts, final) });
+function drawCurve() { brushCurve.draw(); }
 function setCustom(pts, save) {
   customPts = pts;
   customFn = curveFromPoints(customPts);
@@ -1335,38 +1368,6 @@ function setCustom(pts, save) {
   drawProfiles();
   if (save) localStorage.setItem(CURVE_KEY, JSON.stringify(customPts));
 }
-let curveDrag = null, lastTap = { i: -1, at: 0 };
-curveBox.addEventListener('pointerdown', (ev) => {
-  ev.preventDefault();
-  const p = fromEv(ev), r = curveBox.getBoundingClientRect(), pxPerU = r.width, pxPerV = r.height * (1 - (2 * CB.pad) / CB.H);
-  let i = -1, best = 16; // the nearest point within 16 px
-  customPts.forEach(([u, v], k) => { const d = Math.hypot((u - p[0]) * pxPerU, (v - p[1]) * pxPerV); if (d < best) { best = d; i = k; } });
-  const now = performance.now();
-  if (i > 0 && i < customPts.length - 1 && lastTap.i === i && now - lastTap.at < 400) { // a second tap: remove it
-    setCustom(customPts.filter((_, k) => k !== i), true);
-    lastTap = { i: -1, at: 0 };
-    return;
-  }
-  if (i < 0 && customPts.length < 12) { // a new point where the finger is (between the ends)
-    const u = Math.max(0.01, Math.min(0.99, p[0]));
-    const pts = [...customPts, [u, p[1]]].sort((a, b) => a[0] - b[0]);
-    i = pts.findIndex((q) => q[0] === u);
-    setCustom(pts, false);
-  }
-  if (i < 0) return;
-  lastTap = { i, at: now };
-  curveDrag = { i };
-  curveBox.setPointerCapture(ev.pointerId);
-});
-curveBox.addEventListener('pointermove', (ev) => {
-  if (!curveDrag) return;
-  const [u, v] = fromEv(ev), i = curveDrag.i, pts = customPts.map((q) => [...q]);
-  const last = pts.length - 1;
-  pts[i][1] = Math.round(v * 1000) / 1000;
-  if (i > 0 && i < last) pts[i][0] = Math.round(Math.max(pts[i - 1][0] + 0.02, Math.min(pts[i + 1][0] - 0.02, u)) * 1000) / 1000;
-  setCustom(pts, false);
-});
-for (const t of ['pointerup', 'pointercancel']) curveBox.addEventListener(t, () => { if (curveDrag) { curveDrag = null; setCustom(customPts, true); } });
 $('btn-curve-reset').addEventListener('click', () => setCustom(curvePointsFromProfile(), true));
 drawCurve();
 
@@ -1728,7 +1729,7 @@ async function serializeProject(id, name) {
     pendingAnalysis: id === '__autosave__' ? pendingAnalysis : null, // named projects never restart an analysis
     settings: {
       unit: unitEl.value, width: widthEl.value, depth: depthEl.value, base: baseEl.value,
-      res: resEl.value, cut: cutEl.value, contrast: contrastEl.value, midtones: midEl.value, realism: realismEl.value, depthKind, edgeKeep: edgeEl.value, detail: detailEl.value, sink: sinkEl.value, smooth: smoothEl.value, invert: invertEl.checked,
+      res: resEl.value, curve: curvePts.map((p) => [...p]), realism: String(tuneKept.realism), depthKind, edgeKeep: String(tuneKept.edge), detail: detailEl.value, smooth: smoothEl.value,
       stlMode: stlModeEl.value, holes: holesChoice, model: modelEl.value, rotX: rot.x, rotY: rot.y,
     },
   };
@@ -1764,22 +1765,20 @@ async function restoreProject(rec) {
   if (s.depth) depthEl.value = s.depth;
   if (s.base != null) baseEl.value = s.base;
   if (s.res) resEl.value = s.res;
-  if (s.cut != null) cutEl.value = s.cut;
-  if (s.contrast != null) contrastEl.value = s.contrast;
-  midEl.value = '0';
-  realismEl.value = s.realism != null ? s.realism : '0';
+  tuneKept = { realism: Number(s.realism) || 0, edge: s.edgeKeep != null ? Number(s.edgeKeep) || 0 : 0 }; // saved before Edge keep: the plain Smoothing it had (0%)
   detailEl.value = s.detail != null ? s.detail : '0';
-  edgeEl.value = s.edgeKeep != null ? s.edgeKeep : '0'; // saved before Edge keep: the plain Smoothing it had (0%)
   depthKind = s.depthKind || 'ai'; // saved before depth sources were recorded: taken as AI (Realism starts at 0: no change)
-  if (s.midtones != null) midEl.value = s.midtones;
-  else if (Number(s.contrast) > 100) {
-    // Saved before the height curve: its linear Contrast gain becomes the nearest Midtones, with Contrast 100%.
-    midEl.value = String(midtonesForOldContrast(Number(s.contrast) / 100));
-    contrastEl.value = '100';
+  if (Array.isArray(s.curve)) setCurve(s.curve);
+  else {
+    // Saved before Curves: its Background cutoff, Contrast, Midtones, Sink and Invert become the curve that does the same.
+    // Saved before the height curve (no Midtones): its linear Contrast gain became the nearest Midtones, with Contrast 100%.
+    const oldGain = s.midtones == null && Number(s.contrast) > 100;
+    setCurve(curveFromOldTune({
+      cut: s.cut != null ? Number(s.cut) : 15, contrast: oldGain ? 100 : Number(s.contrast ?? 100),
+      midtones: oldGain ? midtonesForOldContrast(Number(s.contrast) / 100) : Number(s.midtones ?? 0), sink: Number(s.sink ?? 0), invert: !!s.invert,
+    }));
   }
-  if (s.sink != null) sinkEl.value = s.sink;
   if (s.smooth != null) smoothEl.value = s.smooth;
-  invertEl.checked = !!s.invert;
   if (s.stlMode) stlModeEl.value = s.stlMode;
   holesChoice = !!s.holes;
   holesEl.checked = holesChoice;
@@ -1826,7 +1825,7 @@ function scheduleAutosave() {
   autosaveTimer = setTimeout(autosaveNow, 1000);
 }
 
-for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, cutEl, contrastEl, sinkEl, smoothEl, invertEl]) {
+for (const el of [widthEl, depthEl, baseEl, stlModeEl, holesEl, resEl, smoothEl]) {
   el.addEventListener('change', scheduleAutosave);
 }
 
@@ -1897,8 +1896,7 @@ function startNewFile({ wMm, hMm, base }) {
   layers = []; chosenId = null; solo = null;
   widthEl.value = String(Number((wMm / per()).toFixed(unitEl.value === 'in' ? 3 : 1)));
   if (!(Number(baseEl.value) > 0)) baseEl.value = unitEl.value === 'in' ? '0.125' : '3'; // a back to stand on: at base 0 a 0% canvas would be all holes
-  cutEl.value = '0'; contrastEl.value = '100'; midEl.value = '0'; realismEl.value = '0'; detailEl.value = '0';
-  edgeEl.value = '0'; sinkEl.value = '0'; smoothEl.value = '0'; invertEl.checked = false;
+  setCurve(STRAIGHT_CURVE); tuneKept = { realism: 0, edge: 50 }; detailEl.value = '0'; smoothEl.value = '0';
   setRot({ x: 0, y: 0 });
   depthKind = 'drawn';
   depthGuide = null;
@@ -1960,7 +1958,7 @@ const layersPanel = mountLayersPanel({
       if (final) { opacityDrag = false; layersChanged(); } else requestRender();
     },
     blend(v) { const L = chosenLayer(); if (!L || L.blend === v) return; pushUndo(['layers']); L.blend = v; layersChanged(); },
-    addEffect(kind) { const L = chosenLayer(); if (!L) return; pushUndo(['layers']); L.effects = [...L.effects, { kind, px: 2 }]; layersChanged(); },
+    addEffect(kind) { const L = chosenLayer(); if (!L || (kind === 'invert' && L.effects.some((fx) => fx.kind === 'invert'))) return; pushUndo(['layers']); L.effects = [...L.effects, kind === 'invert' ? { kind } : { kind, px: 2 }]; layersChanged(); },
     effectPx(i, px) { const L = chosenLayer(); if (!L?.effects[i]) return; pushUndo(['layers']); L.effects = L.effects.map((fx, k) => (k === i ? { ...fx, px } : fx)); layersChanged(); },
     removeEffect(i) { const L = chosenLayer(); if (!L?.effects[i]) return; pushUndo(['layers']); L.effects = L.effects.filter((_, k) => k !== i); layersChanged(); },
     add() {

@@ -1,7 +1,7 @@
 // tests/layers.test.js — Layer maths for the layered canvas (src/layers.js): blends, opacity, see-through 0, solo,
 // move, effects (blur keeps the volume, grow / shrink by a disc), one undo patch per stroke, and a timing.
 import assert from 'node:assert/strict';
-import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch, resampleHeights, shiftGrid } from '../src/layers.js';
+import { BLENDS, blendPixel, newLayer, photoToHeights, composite, blurHeights, morphHeights, effectHeights, takePatch, swapPatch, resampleHeights, shiftGrid, invertHeights, EFFECTS } from '../src/layers.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; console.log(`ok - ${m}`); };
@@ -127,4 +127,22 @@ const near = (a, b, t = 1e-6) => Math.abs(a - b) <= t;
   ok([...shiftGrid(src, W, H, 0, 0, 0, box)].every((v, i) => v === src[(1 + Math.floor(i / 4)) * W + 1 + (i % 4)]), 'shiftGrid: a box with no move is a plain cut');
 }
 
+
+// Invert (Fred, 2026-12-24: "a normal invert"): high becomes low; a drawn layer flips only where it is painted (its
+// see-through stays); the photo and the height map flip everywhere; an effect, so the layer's own heights are kept.
+{
+  const W = 4, H = 1, h = Float32Array.from([0, 0.25, 0.5, 1]);
+  ok([...invertHeights(h)].join() === '1,0.75,0.5,0', 'invertHeights: 1 - h everywhere');
+  ok([...invertHeights(h, true)].join() === '0,0.75,0.5,0', 'invertHeights: a drawn layer keeps its see-through');
+  const paint = newLayer(W, H, { kind: 'paint', heights: h, effects: [{ kind: 'invert' }] });
+  const map = newLayer(W, H, { kind: 'analysis', heights: h, effects: [{ kind: 'invert' }] });
+  ok([...effectHeights(paint, W, H)].join() === '0,0.75,0.5,0' && [...effectHeights(map, W, H)].join() === '1,0.75,0.5,0', 'effectHeights: Invert by the layer\'s kind');
+  ok(h.join() === '0,0.25,0.5,1', 'Invert leaves the layer\'s own heights');
+  const cache = new Map(), base = newLayer(W, H, { heights: new Float32Array(W).fill(0.2) });
+  const before = composite([base, map], W, H, { cache });
+  map.effects = [];
+  const after = composite([base, map], W, H, { cache });
+  ok(Math.abs(before[3] - 0.2) < 1e-6 && after[3] === 1, 'composite: Invert on and off (the cache follows the effects)');
+  ok(EFFECTS.find((e) => e.id === 'invert')?.noPx === true, 'EFFECTS: Invert has no size');
+}
 console.log(`layers.test: ${checks} checks passed`);

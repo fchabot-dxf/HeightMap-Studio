@@ -12,8 +12,8 @@
 //   subtract b - h a                   carve
 //   highest  b + (max(b, h) - b) a     only where it is higher
 //   lowest   b + (min(b, h) - b) a     only where it is lower
-// Each step is kept in 0..1, so what a layer adds is what you see. Effects (blur, grow, shrink, in pixels) change the
-// layer's own heights before it is joined; dx / dy shift it (the Select tool's move), outside the layer is see-through.
+// Each step is kept in 0..1, so what a layer adds is what you see. Effects (blur, grow, shrink, in pixels; invert, Fred
+// 2026-12-24: "a normal invert", high becomes low) change the layer's own heights before it is joined; dx / dy shift it (the Select tool's move), outside the layer is see-through.
 
 export const BLENDS = [
   { id: 'normal', label: 'Normal' },
@@ -26,6 +26,7 @@ export const EFFECTS = [
   { id: 'blur', label: 'Blur' },
   { id: 'grow', label: 'Grow' },
   { id: 'shrink', label: 'Shrink' },
+  { id: 'invert', label: 'Invert', noPx: true },
 ];
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -110,10 +111,21 @@ export function morphHeights(src, W, H, r, grow) {
   return out;
 }
 
+/**
+ * Invert: 1 - h. A drawn layer (`paintOnly`) flips only where it is painted, so its see-through stays see-through; the
+ * photo and the height map cover the canvas and flip everywhere.
+ */
+export function invertHeights(src, paintOnly = false) {
+  const out = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i++) out[i] = paintOnly && !(src[i] > 0) ? 0 : clamp01(1 - src[i]);
+  return out;
+}
+
 /** The layer's heights after its effects, in order. The layer itself is not changed. */
 export function effectHeights(layer, W, H) {
   let h = layer.heights;
   for (const fx of layer.effects || []) {
+    if (fx.kind === 'invert') { h = invertHeights(h, layer.kind === 'paint'); continue; }
     if (!(fx.px > 0)) continue;
     if (fx.kind === 'blur') h = blurHeights(h, W, H, fx.px);
     else if (fx.kind === 'grow') h = morphHeights(h, W, H, fx.px, true);

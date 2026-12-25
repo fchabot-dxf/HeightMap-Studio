@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const BROWSERS = [
@@ -281,6 +281,9 @@ async function main() {
         el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       },
+      // Tune's Curves, as a finished drag would set them (the app listens for hm-set-curve on the box); curve() reads them back
+      setCurve(points, final = true) { document.getElementById('curve-box').dispatchEvent(new CustomEvent('hm-set-curve', { detail: { points, final } })); },
+      curve() { return JSON.parse(document.getElementById('curve-box').dataset.curve || 'null'); },
       shown(id) { const el = document.getElementById(id); return !!el && !el.hidden && el.getClientRects().length > 0; },
       click(id) { document.getElementById(id).click(); },
       // the layered canvas (no steps): a height map's row, the photo chosen, choose a layer, pick a tool
@@ -832,7 +835,7 @@ async function main() {
     await loadPhoto(160, 120, 'quad');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.hasMap()`, 'texture height map');
-    await ev(`__t.setSlider('in-cut', 0)`); await frame();
+    await ev(`__t.setCurve([[0, 0], [1, 1]])`); await frame();
     await ev(`(() => { window.__blobs = []; const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blobs.push(b); return make(b); };
       HTMLAnchorElement.prototype.click = function () {}; document.getElementById('btn-export').click(); })()`);
     const tinted = () => ev(`(() => { const c = document.getElementById('view-2d'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) if (d[p] > d[p + 1] + 60) n++; return n; })()`);
@@ -1009,7 +1012,7 @@ async function main() {
     const depth = `Float32Array.from({ length: 2400 }, (_, k) => { const i = k % 60, j = Math.floor(k / 60); return 0.3 * i / 59 + (j >= 20 && i >= 45 ? 0.5 : 0); })`;
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: ${depth}, mask: null })`);
     await waitFor(`__t.hasMap()`, 'height map');
-    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0)`); await frame();
+    await ev(`__t.setCurve([[0, 0], [1, 1]]); __t.setSlider('in-smooth', 0)`); await frame();
     // Relief 0..1 = 0..0.8 of the depth; the ramp rises 0.3 / 0.8 of Depth Z (12 mm) over the 120 mm width.
     const lean = -(Math.atan((0.375 * 12) / 120) * 180) / Math.PI;
     const spread = () => ev(`(() => { const v = []; for (let x = 5; x < 55; x++) v.push(__t.px(x, 5)[0]); return Math.max(...v) - Math.min(...v); })()`);
@@ -1057,17 +1060,17 @@ async function main() {
     await waitFor(`__t.hasMap()`, 'height map');
     await ev(`document.getElementById('in-base').value = '2'; document.getElementById('in-base').dispatchEvent(new Event('change'))`); await frame(); // Holes can be toggled
     const look = () => ev(`(() => { const v = []; for (let y = 2; y < 40; y += 6) for (let x = 2; x < 60; x += 6) v.push(__t.px(x, y)[0]); return v.join(','); })()`);
-    const val = (id) => ev(`(() => { const e = document.getElementById('${id}'); return e.type === 'checkbox' ? String(e.checked) : e.value; })()`);
-    const steps = [['in-cut', '40'], ['in-contrast', '200'], ['in-sink', '20'], ['in-smooth', '3'], ['in-edge', '60'], ['in-detail', '70'], ['in-mid', '40'], ['in-realism', '50'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['in-invert', null], ['in-holes', null]];
-    const before = [], looks = [await look()];
+    const val = (id) => ev(id === 'curve' ? `JSON.stringify(__t.curve())` : `(() => { const e = document.getElementById('${id}'); return e.type === 'checkbox' ? String(e.checked) : e.value; })()`);
+    const steps = [['curve', [[0.4, 0], [1, 1]]], ['in-smooth', '3'], ['curve', [[0.1, 0], [0.5, 0.8], [1, 1]]], ['in-detail', '70'], ['in-rot-x', '6'], ['in-rot-y', '-4'], ['curve', [[0, 1], [1, 0]]], ['in-holes', null]];
+    const before = [], after = [], looks = [await look()]; // Curves come back three times: each value read right after its step
     for (const [id, v] of steps) {
       before.push(await val(id));
-      if (v === null) await ev(`__t.click('${id}')`); else await ev(`__t.setSlider('${id}', ${v})`);
+      if (id === 'curve') await ev(`__t.setCurve(${JSON.stringify(v)})`); else if (v === null) await ev(`__t.click('${id}')`); else await ev(`__t.setSlider('${id}', ${v})`);
       await frame();
+      after.push(await val(id));
       looks.push(await look());
     }
-    const after = await Promise.all(steps.map(([id]) => val(id)));
-    eq(after, ['40', '200', '20', '3', '60', '70', '40', '50', '6', '-4', 'true', 'true'], 'all set');
+    eq(after, [JSON.stringify([[0.4, 0], [1, 1]]), '3', JSON.stringify([[0.1, 0], [0.5, 0.8], [1, 1]]), '70', '6', '-4', JSON.stringify([[0, 1], [1, 0]]), 'true'], 'all set');
     for (let k = steps.length - 1; k >= 0; k--) {
       await ev(`__t.click('btn-undo')`); await frame();
       eq(await val(steps[k][0]), before[k], `undo ${steps[k][0]}`);
@@ -1086,54 +1089,33 @@ async function main() {
     }
   });
 
-  // HM-D item 2: a project saved before the height curve (linear Contrast, no Midtones) loads at the nearest Midtones.
-  await test('15 old project: Contrast 200% loads as Midtones +80, Contrast 100%', async () => {
+  // HM-D item 2 + Curves (Fred, 2026-12-24): a project saved before Curves opens with the curve its old sliders made (here
+  // one from before the height curve too: linear Contrast 200%, no Midtones -> Midtones +80); its Invert flips the curve.
+  await test('15 old project: its sliders become the curve', async () => {
     await loadPhoto(120, 80, '#808080');
     await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
     await waitFor(`__t.hasMap()`, 'height map');
-    await ev(`document.getElementById('in-cut').dispatchEvent(new Event('change', { bubbles: true }))`);
+    await ev(`document.getElementById('in-smooth').dispatchEvent(new Event('change', { bubbles: true }))`);
     // Fire the pending (debounced) autosave now and wait for the save it makes: an earlier save's record would pass at once,
     // and the pending one would then land on top of the edit below (a race that lost on a busy machine).
     const due = await ev(`(() => { __clock.advance(1100); return Date.now(); })()`);
     await waitFor(`new Promise((res) => { const r = indexedDB.open('heightmap-studio-db'); r.onsuccess = () => { const g = r.result.transaction('projects').objectStore('projects').get('__autosave__'); g.onsuccess = () => { res(!!g.result && g.result.updatedAt >= ${due}); r.result.close(); }; }; })`, 'autosave', 8000);
     await ev(`new Promise((res, rej) => { const r = indexedDB.open('heightmap-studio-db'); r.onerror = () => rej(r.error); r.onsuccess = () => {
       const st = r.result.transaction('projects', 'readwrite').objectStore('projects'), g = st.get('__autosave__');
-      g.onsuccess = () => { const rec = g.result; rec.settings.contrast = '200'; delete rec.settings.midtones; delete rec.settings.edgeKeep; delete rec.settings.detail; delete rec.guide; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
+      g.onsuccess = () => { const rec = g.result; delete rec.settings.curve; rec.settings.cut = '40'; rec.settings.contrast = '200'; rec.settings.invert = true; delete rec.settings.midtones; delete rec.settings.edgeKeep; delete rec.settings.detail; delete rec.guide; const p = st.put(rec); p.onsuccess = () => { res(true); r.result.close(); }; }; }; })`);
     await S('Page.navigate', { url: `${base}/index.html` });
     await waitFor(`document.readyState === 'complete' && __t.hasMap()`, 'restored project', 8000);
-    eq(await ev(`[document.getElementById('in-mid').value, document.getElementById('in-contrast').value]`), ['80', '100'], 'old Contrast 200% -> Midtones +80, Contrast 100%');
-    eq(await ev(`['in-edge', 'in-detail'].map((id) => document.getElementById(id).value).concat(document.getElementById('detail-fld').hidden)`), ['0', '0', true],
-      'saved before Edge keep and Detail: both 0%; no photo guide kept, so Detail is hidden');
-  });
-
-  // HM-D item 3: Depth realism shows and works for AI depth, and is hidden and has no effect for Texture Relief.
-  await test('16 depth realism: AI depth only', async () => {
-    await loadPhoto(120, 80, '#808080');
-    await ev(`document.getElementById('in-model').value = 'small'; __t.click('btn-analyze')`);
-    await waitFor(`__fake.posted.some((m) => m.op === 'depth')`, 'job posted');
-    const job = await ev(`__fake.posted.filter((m) => m.op === 'depth').at(-1)`);
-    await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 60, H: 40, data: Float32Array.from({ length: 2400 }, (_, k) => (k % 60) / 59), mask: null })`);
-    await waitFor(`__t.hasMap()`, 'height map');
-    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0)`); await frame();
-    const look = () => ev(`(() => { const v = []; for (let x = 1; x < 60; x += 4) v.push(__t.px(x, 20)[0]); return v.join(','); })()`);
-    eq(await ev(`!document.getElementById('realism-fld').hidden`), true, 'shown for AI depth');
-    const before = await look();
-    await ev(`__t.setSlider('in-realism', 100)`); await frame();
-    const real = await look();
-    if (real === before) throw new Error('Depth realism 100% changed nothing on AI depth');
-    const mid = await ev(`__t.px(15, 20)[0]`), mid0 = Number(before.split(',')[4]);
-    if (!(mid > mid0)) throw new Error(`a quarter of the way up the nearness ramp should rise with realism (${mid0} -> ${mid})`);
-    await ev(`__t.choose('photo'); document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
-    await waitFor(`__t.hasMap()`, 'texture height map');
-    eq(await ev(`[document.getElementById('realism-fld').hidden, document.getElementById('in-realism').value]`), [true, '100'], 'hidden for Texture Relief (value kept)');
-    const tex100 = await look();
-    await ev(`document.getElementById('in-realism').value = '0'; document.getElementById('in-realism').dispatchEvent(new Event('input'))`); await frame();
-    eq(await look(), tex100, 'no effect on Texture Relief');
+    const { curveFromOldTune, midtonesForOldContrast } = await import(pathToFileURL(path.join(ROOT, 'src', 'heightmap.js')).href);
+    eq(await ev(`__t.curve()`), curveFromOldTune({ cut: 40, contrast: 100, midtones: midtonesForOldContrast(2), invert: true }), 'cutoff 40%, Contrast 200% (Midtones +80), Invert: the same curve, flipped');
+    eq(await ev(`[__t.curve()[0][1], __t.curve().at(-1)[0], __t.curve().at(-1)[1]]`), [1, 0.6, 0], 'flipped: high at the floor end, 0 from 60% up');
+    eq(await ev(`[document.getElementById('in-detail').value, document.getElementById('detail-fld').hidden]`), ['0', true],
+      'saved before Detail: 0%; no photo guide kept, so Detail is hidden');
   });
 
   // HM-D item 4: Edge keep uses the photo as its guide: a depth step under the photo's edge stays sharp, one where the photo
-  // is flat is smoothed (a filter guided by the depth itself would keep both).
-  await test('17 edge keep follows the photo edge', async () => {
+  // is flat is smoothed (a filter guided by the depth itself would keep both). Since Curves it is part of Smoothing (50% for
+  // new work, no slider).
+  await test('17 smoothing keeps the photo edge', async () => {
     await ev(`(async () => { const c = document.createElement('canvas'); c.width = 120; c.height = 80; const x = c.getContext('2d');
       x.fillStyle = '#303030'; x.fillRect(0, 0, 60, 80); x.fillStyle = '#d0d0d0'; x.fillRect(60, 0, 60, 80);
       const b = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([b], 'halves.png', { type: 'image/png' }));
@@ -1146,14 +1128,12 @@ async function main() {
     await ev(`(() => { let s = 7; const r = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648) - 0.5;
       __fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 120, H: 80, data: Float32Array.from({ length: 9600 }, (_, k) => 0.2 + ((k % 120) >= 30 ? 0.25 : 0) + ((k % 120) >= 60 ? 0.25 : 0) + 0.06 * r()), mask: null }); })()`);
     await waitFor(`__t.hasMap()`, 'height map');
-    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 4)`); await frame();
+    await ev(`__t.setCurve([[0, 0], [1, 1]]); __t.setSlider('in-smooth', 4)`); await frame();
     // Share of a step that happens between columns x - 1 and x, measured against the plateaus 12 px either side.
     const share = (x) => ev(`(() => { let j = 0, l = 0, r = 0; for (let y = 10; y < 70; y++) { j += __t.px(${x}, y)[0] - __t.px(${x - 1}, y)[0]; l += __t.px(${x - 12}, y)[0]; r += __t.px(${x + 12}, y)[0]; } return j / (r - l); })()`);
-    const plain = [await share(30), await share(60)];
-    await ev(`__t.setSlider('in-edge', 100)`); await frame();
     const kept = [await share(30), await share(60)];
-    if (!(kept[1] > 0.8 && kept[0] < 0.5 && plain[1] < 0.5))
-      throw new Error(`share of a step in one pixel at x 30 (photo flat) / x 60 (photo edge): plain ${plain.map((v) => v.toFixed(3))}, Edge keep 100% ${kept.map((v) => v.toFixed(3))}`);
+    if (!(kept[1] > 0.6 && kept[0] < 0.5 && kept[1] > kept[0] + 0.2))
+      throw new Error(`share of a step in one pixel at x 30 (photo flat) / x 60 (photo edge), Smoothing 4: ${kept.map((v) => v.toFixed(3))}`);
   });
 
   // HM-D item 5: Detail adds the photo's fine texture to a flat AI depth, and 0% gives back the depth as it was.
@@ -1170,7 +1150,7 @@ async function main() {
     // Flat at mid-height; one pixel at 0 and one at 1 set the depth's range.
     await ev(`__fake.workers[${job.worker}].emit({ id: ${job.id}, type: 'done', W: 120, H: 80, data: Float32Array.from({ length: 9600 }, (_, k) => (k === 0 ? 0 : k === 9599 ? 1 : 0.5)), mask: null })`);
     await waitFor(`__t.hasMap()`, 'height map');
-    await ev(`__t.setSlider('in-cut', 0); __t.setSlider('in-smooth', 0); __t.setSlider('in-detail', 0)`); await frame();
+    await ev(`__t.setCurve([[0, 0], [1, 1]]); __t.setSlider('in-smooth', 0); __t.setSlider('in-detail', 0)`); await frame();
     eq(await ev(`!document.getElementById('detail-fld').hidden`), true, 'shown when the photo lines up with the depth');
     const row = () => ev(`(() => { const v = []; for (let x = 16; x < 104; x++) v.push(__t.px(x, 40)[0]); return v; })()`);
     const flat = await row();
@@ -1672,6 +1652,52 @@ async function main() {
     eq(await view(), [false, 4, 'false', 'grid'], 'back to thumbnails');
   });
 
+  // Fred, 2026-12-24: Tune's sliders become Curves ("a level setting with nodes"); Invert becomes a layer effect ("a normal
+  // invert"); with the photo alone and Tune open the 2D view shows the relief's grey ("Tune doesnt affect photo"); Holes
+  // moves to Size; the Blur brush reaches a quarter of its radius ("Blur isnt strong enough").
+  await test('C1 Curves, the Invert effect, the photo under Tune, Holes in Size', async () => {
+    await loadPhoto(120, 80, 'quad');
+    const px2d = (u, v) => ev(`(() => { const c = document.getElementById('view-2d'); return [...c.getContext('2d').getImageData(Math.floor(${u} * c.width), Math.floor(${v} * c.height), 1, 1).data].slice(0, 3); })()`);
+    const red = await px2d(0.25, 0.25);
+    if (!(red[0] > 200 && red[1] < 60)) throw new Error(`the photo alone shows in colour: ${red}`);
+    await ev(`__t.tool('tune')`); await frame();
+    const grey = await px2d(0.25, 0.25);
+    eq(grey[0] === grey[1] && grey[1] === grey[2], true, `Tune open: the relief's grey (${grey})`);
+    eq(await ev(`__t.shown('curve-box') && !document.getElementById('in-cut')`), true, 'Curves in place of the old sliders');
+    await ev(`__t.tool('off')`); await frame();
+    eq((await px2d(0.25, 0.25))[0] > 200, true, 'Tune closed: the photo in colour again');
+    // the photo's Invert: its negative on the 2D view (red -> cyan), and the relief from its grey flips
+    await ev(`(() => { const s = document.getElementById('in-layer-fx-add'); s.value = 'invert'; s.dispatchEvent(new Event('change')); })()`); await frame();
+    const neg = await px2d(0.25, 0.25);
+    if (!(neg[0] < 60 && neg[1] > 200 && neg[2] > 200)) throw new Error(`the photo's Invert shows its negative: ${neg}`);
+    eq(await ev(`[...document.querySelectorAll('.fx-chip')].map((c) => [c.textContent.trim().replace('×', '').trim(), !!c.querySelector('input')])`), [['Invert', false]], 'Invert: a chip with no size');
+    await ev(`(() => { const s = document.getElementById('in-layer-fx-add'); s.value = 'invert'; s.dispatchEvent(new Event('change')); })()`); await frame();
+    eq(await ev(`document.querySelectorAll('.fx-chip').length`), 1, 'one Invert per layer');
+    await ev(`document.querySelector('.fx-chip [data-act="fx-del"]').click()`); await frame();
+    // the height map's Invert: high becomes low, not baked (removing it gives the relief back)
+    await ev(`document.getElementById('in-model').value = 'texture'; __t.click('btn-analyze')`);
+    await waitFor(`__t.hasMap()`, 'texture height map');
+    await ev(`__t.setCurve([[0, 0], [1, 1]]); __t.setSlider('in-smooth', 0)`); await frame();
+    const look = () => ev(`(() => { const v = []; for (let y = 4; y < 80; y += 9) for (let x = 4; x < 120; x += 9) v.push(__t.px(x, y)[0]); return v; })()`);
+    const plain = await look();
+    await ev(`(() => { const s = document.getElementById('in-layer-fx-add'); s.value = 'invert'; s.dispatchEvent(new Event('change')); })()`); await frame();
+    const inv = await look();
+    const corr = (a, b) => { const ma = a.reduce((s, v) => s + v, 0) / a.length, mb = b.reduce((s, v) => s + v, 0) / b.length; let ab = 0, aa = 0, bb = 0; a.forEach((v, k) => { ab += (v - ma) * (b[k] - mb); aa += (v - ma) ** 2; bb += (b[k] - mb) ** 2; }); return ab / Math.sqrt(aa * bb); };
+    if (!(corr(plain, inv) < -0.95)) throw new Error(`the height map's Invert flips the relief (correlation ${corr(plain, inv).toFixed(3)})`);
+    await ev(`__t.click('btn-undo')`); await frame();
+    eq(await look(), plain, 'one undo takes the effect away: the relief as it was');
+    // Curves: a black level flattens the low part; the label shows the node being moved; Straight puts the line back
+    await ev(`__t.setCurve([[0.5, 0], [1, 1]])`); await frame();
+    const black = await look();
+    eq(black.filter((v, k) => plain[k] <= Math.min(...plain) + 1).every((v) => v === Math.min(...black)), true, 'below the black level: all on the floor');
+    await ev(`__t.tool('tune'); __t.click('btn-curve-straight')`); await frame();
+    eq(await ev(`__t.curve()`), [[0, 0], [1, 1]], 'Straight');
+    eq(await look(), plain, 'a straight curve: the relief as it is');
+    // Holes lives in Size now
+    await ev(`__t.tool('size')`); await frame();
+    eq([await ev(`__t.shown('in-holes')`), await ev(`!!document.getElementById('in-holes').closest('#pane-size')`)], [true, true], 'Cut out 0 (Holes) under Base, in Size');
+  });
+
   await test('N1 New file (templates, base height, absolute heights), the Export window, Clear canvas with one undo, brush size in units', async () => {
     // Fred, 2026-12-24: "clear canvas in header", "new file in modal" with a base height slider and mm + inch templates,
     // Export in the header opening a window, "can brush use units too".
@@ -1888,25 +1914,23 @@ async function main() {
     // the Board menu opened and closed must leave both directions working (3705a71 lost every widget: nothing went either way)
     await ev(`__esp.link.openMenu()`); await frame(); await ev(`__esp.link.closeMenu()`);
     const ids = await ev(`__board.ids('tune')`);
-    for (const id of ['in-rot-x', 'btn-rot-reset', 'in-cut', 'in-contrast', 'in-mid', 'in-sink', 'in-smooth', 'in-edge', 'in-invert', 'in-holes', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
+    for (const id of ['in-rot-x', 'in-rot-y', 'btn-rot-reset', 'in-smooth', 'in-detail', 'tune.undo']) if (!ids.includes(id)) throw new Error(`no ${id} on the board page: ${ids}`);
     eq(await onScreen(), { aside: true, full: false, tabs: ['paint', 'size'], placed: ['pane-tune'] }, 'Tune left the screen, its tool too');
-    eq(await ev(`__board.value('in-cut')`), 15, 'the board shows the cutoff');
+    eq(await ev(`__board.value('in-smooth')`), 1, 'the board shows Smoothing');
     const sentBefore = await ev(`__board.rx.length`);
-    await ev(`__board.event('in-cut', 'value', { value: 30, final: false })`);
-    await waitFor(`document.getElementById('in-cut').value === '30' && document.getElementById('val-cut').textContent === '30%'`, 'dragging from the board moves the slider');
-    await ev(`__board.event('in-cut', 'value', { value: 40, final: true })`);
-    await waitFor(`document.getElementById('in-cut').value === '40'`, 'released on the board');
+    await ev(`__board.event('in-smooth', 'value', { value: 3, final: false })`);
+    await waitFor(`document.getElementById('in-smooth').value === '3' && document.getElementById('val-smooth').textContent === '3'`, 'dragging from the board moves the slider');
+    await ev(`__board.event('in-smooth', 'value', { value: 4, final: true })`);
+    await waitFor(`document.getElementById('in-smooth').value === '4'`, 'released on the board');
     await frame();
     // a drag is not sent back: over Bluetooth late echoes landed after newer values and the slider jumped back (Pixel, 2026-12-21)
-    eq(await ev(`__board.rx.slice(${sentBefore}).filter((m) => m.t === 'set' && 'in-cut' in m.values && (typeof m.values['in-cut'] !== 'object' || 'value' in m.values['in-cut'])).length`), 0, 'no echo of the drag to the board');
-    eq(await ev(`__board.value('in-cut')`), 40, 'the board keeps what it showed');
+    eq(await ev(`__board.rx.slice(${sentBefore}).filter((m) => m.t === 'set' && 'in-smooth' in m.values && (typeof m.values['in-smooth'] !== 'object' || 'value' in m.values['in-smooth'])).length`), 0, 'no echo of the drag to the board');
+    eq(await ev(`__board.value('in-smooth')`), 4, 'the board keeps what it showed');
     await ev(`__t.click('btn-undo')`); await frame();
-    eq(await ev(`document.getElementById('in-cut').value`), '15', 'one undo goes back to before the drag (one step)');
-    await waitFor(`__board.value('in-cut') === 15`, 'the undo shows on the board');
-    await ev(`__t.setSlider('in-contrast', 200)`);
-    await waitFor(`__board.value('in-contrast') === 200`, 'a change on the screen shows on the board');
-    await ev(`__board.event('in-invert', 'value', { value: true, final: true })`);
-    await waitFor(`document.getElementById('in-invert').checked`, 'a board toggle');
+    eq(await ev(`document.getElementById('in-smooth').value`), '1', 'one undo goes back to before the drag (one step)');
+    await waitFor(`__board.value('in-smooth') === 1`, 'the undo shows on the board');
+    await ev(`__t.setSlider('in-rot-y', 5)`);
+    await waitFor(`__board.value('in-rot-y') === 5`, 'a change on the screen shows on the board');
     await ev(`__t.setSlider('in-rot-x', 6)`);
     await ev(`__board.event('btn-rot-reset', 'tap')`);
     await waitFor(`document.getElementById('in-rot-x').value === '0'`, 'a board button runs the same button as the screen');
@@ -2053,14 +2077,14 @@ async function main() {
     // a drag on the board, zoomed in (the board makes its own zoom level from the map): the next relief still goes
     for (const [yaw, final] of [[-27, false], [-47, false], [-57, true]]) await ev(`__board.event('relief', 'pose', { yaw: ${yaw}, pitch: 12, zoom: 4.177, x: 0, y: 0, final: ${final} })`);
     await new Promise((r) => setTimeout(r, 600));
-    await ev(`__t.setSlider('in-contrast', 180)`);
+    await ev(`__t.setCurve([[0, 0], [0.5, 0.8], [1, 1]])`);
     await waitFor(`new Set(__board.maps().map((m) => m.key.replace(/~$/, ''))).size === 2`, 'a new relief once the slider is still');
     // cut-outs (Holes): the map says where there is no material (0.92); a whole slab: no mask
     const lastHead = () => ev(`(({ base, mask }) => ({ base, mask }))(__board.maps().at(-1))`);
     await ev(`(() => { const b = document.getElementById('in-base'); b.value = '2'; b.dispatchEvent(new Event('input')); b.dispatchEvent(new Event('change')); })()`);
     await waitFor(`__board.maps().at(-1).base === 2`, 'base 2 on the board');
     eq(await lastHead(), { base: 2 }, 'base 2, Holes off: the whole slab, no mask');
-    await ev(`__t.setSlider('in-cut', 60)`); await ev(`__t.click('in-holes')`);
+    await ev(`__t.setCurve([[0.6, 0], [1, 1]])`); await ev(`__t.click('in-holes')`);
     await waitFor(`__board.maps().at(-1).mask === true`, 'Holes: the cut-outs go as a mask');
     await ev(`__board.event('esp.key2', 'press')`);
     await waitFor(`__board.layout().pages.map((p) => p.id).join() === 'tune'`, 'PWR again: the settings back on the board');
@@ -2135,7 +2159,7 @@ async function main() {
     await ev(`__t.setSlider('in-brush', 30)`);
     await new Promise((r) => setTimeout(r, 1000));
     eq(await ev(`__board.pictures().length`), 1, 'a change that leaves the map as it is sends nothing');
-    await ev(`__t.setSlider('in-contrast', 180)`);
+    await ev(`__t.setCurve([[0, 0], [0.5, 0.8], [1, 1]])`);
     await waitFor(`__board.pictures().length === 2`, 'a new map once the slider is still');
     await ev(`document.querySelector('#view-switch [data-mode="3d"]').click()`);
     await waitFor(`__board.layout().pages[0].items.some((it) => it.type === 'model') && __board.maps().some((m) => !m.key.endsWith('~'))`, '3D: the relief to turn, as a height map');
