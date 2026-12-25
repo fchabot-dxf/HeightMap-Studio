@@ -8,9 +8,12 @@
 //      robust weights. Photos lit very differently don't match directly, so each photo is chained to the reference
 //      through the photos it matches best (a widest-path tree), as the prototype's SIFT chaining did.
 //   2. movingLampDepth: each photo's lamp (one direction times a smooth falloff, plus the room's light) and the surface
-//      (albedo x normal per pixel) in turns, starting from a rough height map (the AI's); the mix of lamps and surface
-//      the photos can't tell apart is settled by that prior; the slopes are integrated into heights (integrateSlopes).
-//   Synthetic checks (tests/moving-lamp.test.js): from a prior blurred to a correlation of 0.84, heights at 0.99.
+//      (albedo x normal per pixel) in turns, starting from a rough height map (the AI's); the 3 x 3 mix of lamps and
+//      surface the photos can't tell apart is settled either by the heights having to fit together (Yuille & Snow) or
+//      by the prior, whichever leaves the slopes fitting together better (curlScore: the prior wins on the synthetic
+//      scene, fitting together on Fred's lotus); the slopes are integrated into heights (integrateSlopes).
+//   Synthetic checks (tests/moving-lamp.test.js): from a prior blurred to a correlation of 0.88, heights at 0.996.
+//   Fred's lotus (11 photos, local only): lamps found within 13 deg (median) of the prototype's shadow-mark directions.
 
 // ---------- small image helpers (Float32Array, row-major, W x H) ----------
 
@@ -398,7 +401,7 @@ function robustW(r, s) {
  * lampAt reads it as one field. (Not a free field per component: the surface and the lamps could then trade a mix that
  * changes across the frame, and the rounds drift along it; a scalar falloff can only trade with the albedo.)
  */
-function fitLamps(lumas, b, W, H, sel, wts = null, prev = null) {
+function fitLamps(lumas, b, W, H, sel, wts = null, prev = null, known = null) {
   const K = LAMP_BASIS, Bs = sel.map((i) => basisAt(W, H, i % W, (i / W) | 0, new Float64Array(K)));
   return lumas.map((I, j) => {
     let f = prev ? Float64Array.from(prev[j].f) : Float64Array.from({ length: K }, (_, k) => (k === 0 ? 1 : 0));
@@ -414,8 +417,19 @@ function fitLamps(lumas, b, W, H, sel, wts = null, prev = null) {
           for (let u = 0; u < 4; u++) { r[u] += w * v[u] * I[i]; for (let t = 0; t < 4; t++) A[u * 4 + t] += w * v[u] * v[t]; }
         }
         for (let u = 0; u < 4; u++) A[u * 5] += 1e-9 + 1e-6 * A[u * 5];
-        const x = cholSolve(A, r, 4); if (!x) break;
-        l = x.subarray(0, 3); a = x[3];
+        if (known?.[j]) { // a known direction: only its strength (and the room's light)
+          const d = known[j], dn = Math.hypot(...d), u = [d[0] / dn, d[1] / dn, d[2] / dn, 0];
+          let a00 = 0, a01 = 0, a11 = 0, r0 = 0, r1 = 0;
+          for (let p2 = 0; p2 < 3; p2++) for (let q2 = 0; q2 < 3; q2++) a00 += u[p2] * A[p2 * 4 + q2] * u[q2];
+          for (let p2 = 0; p2 < 3; p2++) { a01 += u[p2] * A[p2 * 4 + 3]; r0 += u[p2] * r[p2]; }
+          a11 = A[15]; r1 = r[3];
+          const det = a00 * a11 - a01 * a01; if (!(Math.abs(det) > 1e-18)) break;
+          const sc = (r0 * a11 - a01 * r1) / det; a = (a00 * r1 - a01 * r0) / det;
+          l = Float64Array.from(u.slice(0, 3), (v2) => v2 * sc);
+        } else {
+          const x = cholSolve(A, r, 4); if (!x) break;
+          l = x.subarray(0, 3); a = x[3];
+        }
       }
       // f and a, given l
       {
@@ -584,6 +598,86 @@ function gaugeFromPrior(b, n0, W, H, mask, sigma) {
   return rows.every(Boolean) ? rows.flatMap((r) => Array.from(r)) : [1, 0, 0, 0, 1, 0, 0, 0, 1];
 }
 
+/** The eigenvector of the smallest eigenvalue of a symmetric n x n (Jacobi rotations). */
+function smallestEigvec(S, n) {
+  const A = Float64Array.from(S), V = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) V[i * n + i] = 1;
+  for (let sweep = 0; sweep < 60; sweep++) {
+    let off = 0;
+    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) off += A[p * n + q] ** 2;
+    if (off < 1e-24) break;
+    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+      const apq = A[p * n + q]; if (Math.abs(apq) < 1e-30) continue;
+      const th = (A[q * n + q] - A[p * n + p]) / (2 * apq), t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), sn = t * c;
+      for (let k = 0; k < n; k++) { const akp = A[k * n + p], akq = A[k * n + q]; A[k * n + p] = c * akp - sn * akq; A[k * n + q] = sn * akp + c * akq; }
+      for (let k = 0; k < n; k++) { const apk = A[p * n + k], aqk = A[q * n + k]; A[p * n + k] = c * apk - sn * aqk; A[q * n + k] = sn * apk + c * aqk; }
+      for (let k = 0; k < n; k++) { const vkp = V[k * n + p], vkq = V[k * n + q]; V[k * n + p] = c * vkp - sn * vkq; V[k * n + q] = sn * vkp + c * vkq; }
+    }
+  }
+  let m = 0; for (let i = 1; i < n; i++) if (A[i * n + i] < A[m * n + m]) m = i;
+  return Array.from({ length: n }, (_, k) => V[k * n + m]);
+}
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/**
+ * The 3 x 3 mix settled by the heights having to fit together (Yuille & Snow): with b = Q b^ (rows q1, q2, q3) the
+ * slopes -b1/b3, -b2/b3 must be a height's gradient, which is linear in e1 = q3 x q1, e2 = q3 x q2:
+ * (b^ x d/dy b^) . e1 - (b^ x d/dx b^) . e2 = 0 at every pixel. What stays open is harmless (depth scale, a tilt) except
+ * one sign: in or out; `sign` picks it. Returns Q (row-major 9), or null.
+ */
+function gaugeFromIntegrability(b, W, H, mask, wt, sign = 1) {
+  const N = W * H, bs = [0, 1, 2].map((c) => blur(Float32Array.from({ length: N }, (_, i) => b[3 * i + c]), W, H, 1));
+  const S = new Float64Array(36), r = new Float64Array(6), rows = [];
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const i = y * W + x;
+    if (mask && !(mask[i] && mask[i - 1] && mask[i + 1] && mask[i - W] && mask[i + W])) continue;
+    const v = [bs[0][i], bs[1][i], bs[2][i]], dx = [0, 1, 2].map((c) => (bs[c][i + 1] - bs[c][i - 1]) / 2), dy = [0, 1, 2].map((c) => (bs[c][i + W] - bs[c][i - W]) / 2);
+    const n2 = v[0] ** 2 + v[1] ** 2 + v[2] ** 2;
+    if (!(n2 > 1e-12)) continue;
+    // how fast b turns here (scale-free): edges and cliffs, where slopes can't be trusted, count less
+    const g = (dx[0] ** 2 + dx[1] ** 2 + dx[2] ** 2 + dy[0] ** 2 + dy[1] ** 2 + dy[2] ** 2) / n2;
+    rows.push([i, v, dx, dy, n2, g]);
+  }
+  const g0 = median(rows.filter((_, k) => k % 5 === 0).map((q) => q[5])) + 1e-12;
+  for (const [i, v, dx, dy, n2, g] of rows) {
+    const cy = cross(v, dy), cx = cross(v, dx);
+    const w = (wt ? wt[i] : 1) / (n2 * n2) / (1 + (g / (4 * g0)) ** 2); // each pixel's b counts the same whatever its albedo
+    r[0] = cy[0]; r[1] = cy[1]; r[2] = cy[2]; r[3] = -cx[0]; r[4] = -cx[1]; r[5] = -cx[2];
+    for (let u = 0; u < 6; u++) for (let t = 0; t < 6; t++) S[u * 6 + t] += w * r[u] * r[t];
+  }
+  const e = smallestEigvec(S, 6), e1 = e.slice(0, 3).map((v) => v * sign), e2 = e.slice(3).map((v) => v * sign);
+  let u = cross(e1, e2); const un = Math.hypot(...u); if (!(un > 1e-12)) return null;
+  u = u.map((v) => v / un);
+  // q3 = u (its sign: b3 > 0 on most pixels); q1 = e1 x u, q2 = e2 x u (u x (e x u) = e for e _|_ u: q3 x q1 = e1)
+  let pos = 0, cnt = 0;
+  for (let i = 0; i < N; i += 3) { if (mask && !mask[i]) continue; cnt++; if (u[0] * b[3 * i] + u[1] * b[3 * i + 1] + u[2] * b[3 * i + 2] > 0) pos++; }
+  if (pos < cnt / 2) u = u.map((v) => -v);
+  return [...cross(e1, u), ...cross(e2, u), ...u];
+}
+
+/**
+ * How badly the slopes of A b fail to fit together: sum (dp/dy - dq/dx)^2 over sum |grad p|^2 + |grad q|^2 (blind to a
+ * depth scale and a tilt, so it compares gauges fairly), slopes clamped to maxSlope.
+ */
+function curlScore(b, A, W, H, mask, maxSlope) {
+  const N = W * H, p = new Float32Array(N), q = new Float32Array(N), ok = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    if (mask && !mask[i]) continue;
+    const x = b[3 * i], y = b[3 * i + 1], z = b[3 * i + 2], bz = A[6] * x + A[7] * y + A[8] * z;
+    if (!(bz > 1e-6)) continue;
+    let pi = -(A[0] * x + A[1] * y + A[2] * z) / bz, qi = -(A[3] * x + A[4] * y + A[5] * z) / bz; const sl = Math.hypot(pi, qi);
+    if (sl > maxSlope) { pi *= maxSlope / sl; qi *= maxSlope / sl; }
+    p[i] = pi; q[i] = qi; ok[i] = 1;
+  }
+  let c = 0, g = 0;
+  for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) {
+    const i = y * W + x; if (!(ok[i] && ok[i + 1] && ok[i + W])) continue;
+    const py = p[i + W] - p[i], qx = q[i + 1] - q[i], px = p[i + 1] - p[i], qy = q[i + W] - q[i];
+    c += (py - qx) ** 2; g += px * px + py * py + qx * qx + qy * qy;
+  }
+  return g > 0 ? c / g : Infinity;
+}
+
 /** Takes the best-fitting plane (weights wt, inside mask) out of z, in place. */
 function removePlane(z, W, H, mask = null, wt = null) {
   const A = new Float64Array(9), r = new Float64Array(3);
@@ -600,10 +694,11 @@ function removePlane(z, W, H, mask = null, wt = null) {
 /**
  * Photos with a moving lamp -> heights. `lumas`: the photos aligned onto one frame (alignPhotos + warp), linear light
  * (linearChannel), W x H. `prior`: a rough height grid of the same frame (the AI's), to start from. `mask` (optional,
- * 1 = the piece): where to solve. Returns { z (plane out, median 0, arbitrary unit), albedo, ok (how many photos explain
+ * 1 = the piece): where to solve. `lampDirs` (optional): each photo's lamp direction, when known (a person's arrow);
+ * then only strengths and falloffs are fitted. Returns { z (plane out, median 0, arbitrary unit), albedo, ok (how many photos explain
  * each pixel), lamps ({ C, a } per photo), lampDir (each lamp's direction at the frame's centre, unit) }.
  */
-export function movingLampDepth(lumas, W, H, { prior, mask = null, rounds = 5, maxSlope = 5, onProgress = null } = {}) {
+export function movingLampDepth(lumas, W, H, { prior, mask = null, rounds = 5, maxSlope = 5, lampDirs = null, onProgress = null } = {}) {
   const N = W * H, n = lumas.length;
   if (n < 3) throw new Error('Photos with a moving lamp need at least 3 photos');
   if (!prior || prior.length !== N) throw new Error('movingLampDepth needs a prior height grid of the same size');
@@ -613,7 +708,7 @@ export function movingLampDepth(lumas, W, H, { prior, mask = null, rounds = 5, m
   const sel = [];
   for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) { const i = y * W + x; if (!mask || mask[i]) sel.push(i); }
   // first pass: unit albedo; then each pixel's albedo against those lamps (the shape kept), then the lamps again
-  let b = n0, lamps = fitLamps(lumas, b, W, H, sel);
+  let b = n0, lamps = fitLamps(lumas, b, W, H, sel, null, null, lampDirs);
   {
     const B = new Float64Array(LAMP_BASIS), t = new Float64Array(3), alb = new Float32Array(N);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -641,26 +736,42 @@ export function movingLampDepth(lumas, W, H, { prior, mask = null, rounds = 5, m
       const sc = median(preds.map((v) => Math.abs(v))) * tight + 1e-4;
       for (let j = 0; j < n; j++) wts[j][s] = preds[j] - lamps[j].a <= 0 ? 1e-3 : robustW(lumas[j][i] - preds[j], sc);
     }
-    lamps = fitLamps(lumas, b, W, H, sel, wts, lamps);
+    lamps = fitLamps(lumas, b, W, H, sel, wts, lamps, lampDirs);
     const pull = round === 0 ? 0.3 : 0.05; // the first pass stays close to the AI's shape
     const res = solveSurface(lumas, lamps, W, H, b, pull * median(lumas.map((I) => median(sel.map((i) => I[i])))) ** 2, tight);
     b = res.b; ok = res.ok;
     onProgress?.((round + 1) / (rounds + 1));
   }
-  // the mix the rounds can't see, from the prior; the lamps follow (A^-T), so they still explain the photos
-  {
-    const A = gaugeFromPrior(b, n0, W, H, mask, Math.max(2, 0.02 * Math.max(W, H)));
+  // the mix the rounds can't see: by the heights fitting together (Yuille & Snow), in or out by the prior; the lamps
+  // follow (A^-T), so they still explain the photos (known lamp directions settle it themselves)
+  if (!lampDirs) {
+    let A = null, best = -Infinity;
+    for (const sg of [1, -1]) {
+      const Q = gaugeFromIntegrability(b, W, H, mask, null, sg); if (!Q) continue;
+      let agree = 0; // the slopes' agreement with the prior's
+      for (let i = 0; i < N; i += 2) {
+        if (mask && !mask[i]) continue;
+        const x = b[3 * i], y = b[3 * i + 1], zz = b[3 * i + 2], bz = Q[6] * x + Q[7] * y + Q[8] * zz;
+        if (!(bz > 1e-6)) continue;
+        const px = -(Q[0] * x + Q[1] * y + Q[2] * zz) / bz, py = -(Q[3] * x + Q[4] * y + Q[5] * zz) / bz;
+        agree += (px * -n0[3 * i] + py * -n0[3 * i + 1]) / n0[3 * i + 2];
+      }
+      if (agree > best) { best = agree; A = Q; }
+    }
+    // the prior's own gauge too; whichever makes the slopes fit together better
+    const Ap = gaugeFromPrior(b, n0, W, H, mask, Math.max(2, 0.02 * Math.max(W, H)));
+    const cI = A ? curlScore(b, A, W, H, mask, maxSlope) : Infinity, cP = curlScore(b, Ap, W, H, mask, maxSlope);
+    if (!(cI < cP)) A = Ap;
     for (let i = 0; i < N; i++) {
       const x = b[3 * i], y = b[3 * i + 1], zz = b[3 * i + 2];
       b[3 * i] = A[0] * x + A[1] * y + A[2] * zz; b[3 * i + 1] = A[3] * x + A[4] * y + A[5] * zz; b[3 * i + 2] = A[6] * x + A[7] * y + A[8] * zz;
     }
-    const Ai = inv3n(A); // L' = A^-T L, per basis term
+    const Ai = inv3n(A); // L' = A^-T L
     for (const L of lamps) {
       const [x, y, zz] = L.l;
       L.l = [Ai[0] * x + Ai[3] * y + Ai[6] * zz, Ai[1] * x + Ai[4] * y + Ai[7] * zz, Ai[2] * x + Ai[5] * y + Ai[8] * zz];
       for (let k = 0; k < LAMP_BASIS; k++) for (let c = 0; c < 3; c++) L.C[3 * k + c] = L.f[k] * L.l[c];
     }
-   
   }
   // keep z towards the camera (b_z > 0 on most pixels)
   let pos = 0; for (let i = 0; i < N; i++) if (b[3 * i + 2] > 0) pos++;

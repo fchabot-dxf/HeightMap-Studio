@@ -136,6 +136,10 @@ function planeCorr(a, b, W, idx) {
     const sides = lamps.every((l, j) => Math.abs(l[0]) < 0.5 || Math.sign(r.lampDir[j][0]) === Math.sign(l[0])) && lamps.every((l, j) => Math.abs(l[1]) < 0.5 || Math.sign(r.lampDir[j][1]) === Math.sign(l[1]));
     ok(sides, '... every lamp found on its side (left / right, up / down)');
   }
+  // the lamps given (a person's arrows): only their strengths and falloffs are fitted
+  const r = movingLampDepth(photos, W, H, { prior: blur(z, W, H, 20), lampDirs: lamps });
+  const c = planeCorr(r.z, z, W, idx);
+  ok(c > 0.97, `lamp directions given: heights at ${c.toFixed(3)} to the truth`);
 }
 
 console.log(`moving-lamp.test: ${checks} checks passed`);
