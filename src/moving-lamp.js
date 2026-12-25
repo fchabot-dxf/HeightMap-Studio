@@ -652,7 +652,12 @@ function gaugeFromIntegrability(b, W, H, mask, wt, sign = 1) {
   let pos = 0, cnt = 0;
   for (let i = 0; i < N; i += 3) { if (mask && !mask[i]) continue; cnt++; if (u[0] * b[3 * i] + u[1] * b[3 * i + 1] + u[2] * b[3 * i + 2] > 0) pos++; }
   if (pos < cnt / 2) u = u.map((v) => -v);
-  return [...cross(e1, u), ...cross(e2, u), ...u];
+  const Q = [...cross(e1, u), ...cross(e2, u), ...u];
+  // a degenerate answer (e1 and e2 nearly parallel: every slope squashed onto one direction, which fits together
+  // trivially) is no answer
+  const q1 = Q.slice(0, 3), q2 = Q.slice(3, 6), det = cross(q1, q2)[0] * u[0] + cross(q1, q2)[1] * u[1] + cross(q1, q2)[2] * u[2];
+  if (!(Math.abs(det) > 0.15 * Math.hypot(...q1) * Math.hypot(...q2))) return null;
+  return Q;
 }
 
 /**
