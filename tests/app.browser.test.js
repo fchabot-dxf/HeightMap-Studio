@@ -431,24 +431,6 @@ async function main() {
     eq(await ev('[__t.px(50,25), __t.px(150,75)]'), [[255, 0, 0], [255, 255, 255]], 'pixels after reset');
   });
 
-  // Item 2: a second drag applies relative to the slider value at drag start; Undo puts the slider back.
-  await test('2 brightness does not compound; undo restores sliders', async () => {
-    await loadPhoto(120, 80, '#646464'); // grey 100
-    eq((await ev('__t.px(60,40)'))[0], 100, 'start grey');
-    await ev(`__t.setSlider('in-pbright', 30)`); await frame();
-    near((await ev('__t.px(60,40)'))[0], 177, 1, 'after +30');
-    await ev(`__t.setSlider('in-pbright', 31)`); await frame();
-    near((await ev('__t.px(60,40)'))[0], 179, 1, 'after second drag to +31 (not +61)');
-    await ev(`__t.click('btn-undo')`); await frame();
-    eq(await ev(`document.getElementById('in-pbright').value`), '30', 'slider after first undo');
-    near((await ev('__t.px(60,40)'))[0], 177, 1, 'pixel after first undo');
-    await ev(`__t.click('btn-undo')`); await frame();
-    eq(await ev(`document.getElementById('in-pbright').value`), '0', 'slider after second undo');
-    eq((await ev('__t.px(60,40)'))[0], 100, 'pixel after second undo');
-    await ev(`__t.click('btn-redo')`); await frame();
-    eq(await ev(`document.getElementById('in-pbright').value`), '30', 'slider after redo');
-  });
-
   // Item 3: the Crop tool trims the canvas (the photo's crop box); Flip / Rotate carry that box with the photo, and a
   // height map made before is marked old.
   await test('3 crop, then flip/rotate carry the crop box and mark the height map stale', async () => {
@@ -1970,7 +1952,7 @@ async function main() {
     await ev(`__t.choose('photo')`);
     await waitFor(`JSON.stringify(__board.layout().pages.map((p) => p.id)) === '["photo","size","tune","brush","export"]'`, 'the photo chosen: its own page joins the others');
     await ev(`__esp.link.openMenu()`); await frame();
-    eq((await menu()).rows, ['Photo', 'Size', 'Tune', 'Brush', 'Export', 'View', 'Canvas'], 'the menu offers the Photo page too');
+    eq((await menu()).rows, ['Analyze', 'Size', 'Tune', 'Brush', 'Export', 'View', 'Canvas'], 'the menu offers the Analyze page too');
     await ev(`__esp.link.closeMenu()`);
     eq(await drawers(), ['drawer.view'], 'the View drawer still');
     eq((await onScreen()).full, true, 'still the whole window');

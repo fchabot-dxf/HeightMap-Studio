@@ -1,6 +1,6 @@
 // tests/heightmap.test.js — Unit tests for HeightMap Studio core mesh & binary STL export.
 import assert from 'node:assert/strict';
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD, reliefHeightMap, tuneCurveFn, curveFromOldTune, STRAIGHT_CURVE, blurReach } from '../src/heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, stepBlockReason, photometricStereoDepth, textureShadingDepth, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, BRUSH_STROKE_FRACTION, rotateHeightField, heightCurveFn, midtonesForOldContrast, depthRealismFn, REALISM_GUARD, photoDetailLayer, DETAIL_STD, reliefHeightMap, tuneCurveFn, curveFromOldTune, STRAIGHT_CURVE, blurReach } from '../src/heightmap.js';
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -132,11 +132,8 @@ ok(boosted.data[Math.floor(H / 2) * W + Math.floor(W / 2)] === 1 && boosted.data
   ok(/detail layer is 10 pixels/.test(threw), `a detail layer of the wrong size is refused: "${threw}"`);
 }
 
-// Photo tone & rotate/flip helpers
+// Photo rotate/flip helpers
 const tSrc = new Uint8ClampedArray([100, 150, 200, 255, 50, 100, 150, 128]);
-const tDst = new Uint8ClampedArray(tSrc.length);
-adjustPhotoTone(tSrc, tDst, 0, 1.5);
-ok(tDst[0] < 100 && tDst[2] > 200 && tDst[3] === 255 && tDst[7] === 128, 'adjustPhotoTone applies contrast and preserves alpha');
 const rot = transformPhotoRgba(tSrc, 2, 1, 'rotate90');
 ok(rot.W === 1 && rot.H === 2 && rot.rgba[0] === 100 && rot.rgba[4] === 50, 'rotate90 swaps dimensions and rotates pixels');
 

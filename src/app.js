@@ -1,6 +1,6 @@
 // src/app.js — Main UI controller for HeightMap Studio: one canvas of layers (the photo, the AI height map, drawn layers),
 // one toolbar, the AI jobs, 2D / 3D views, undo, autosave and the STL / STEP / PNG exports.
-import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, curveFromOldTune, tuneCurveFn, STRAIGHT_CURVE, textureShadingDepth, photoDetailLayer, adjustPhotoTone, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
+import { processDepthGrid, gridSideForWidth, heightmapToMesh, trisToBinaryStl, heightmapToStep, zeroIsEmpty, stepBlockReason, midtonesForOldContrast, curveFromOldTune, tuneCurveFn, STRAIGHT_CURVE, textureShadingDepth, photoDetailLayer, transformPhotoRgba, applyBrushDab, applyPhotoBrushDab, applyMagicErase, beginBrushStroke, brushStrokeTo, DEFAULT_PX_PER_MM } from './heightmap.js';
 import { saveProject, getProject, deleteProject } from './projects.js';
 import { reliefSizeMm, reliefHeightMap } from './heightmap.js';
 import { bitReach, unreachable } from './bit-reach.js';
@@ -63,7 +63,6 @@ const rotXEl = $('in-rot-x'), rotYEl = $('in-rot-y'), rotXNum = $('num-rot-x'), 
 const detailEl = $('in-detail'), smoothEl = $('in-smooth');
 const stlModeEl = $('in-stl-mode'), baseEl = $('in-base'), holesEl = $('in-holes');
 const valRes = $('val-res'), valSmooth = $('val-smooth');
-const pBrightEl = $('in-pbright'), pContEl = $('in-pcont'), valPBright = $('val-pbright'), valPCont = $('val-pcont');
 const brushEl = $('in-brush'), hardEl = $('in-hard'), opEl = $('in-op');
 const valBrush = $('val-brush'), valHard = $('val-hard'), valOp = $('val-op');
 const undoBtn = $('btn-undo'), redoBtn = $('btn-redo'), brushGroup = $('brush-group'), brushTitleEl = $('brush-title'), restoreBtn = $('btn-restore');
@@ -82,7 +81,6 @@ const errText = (err) => (err && err.message) || String(err);
 
 let photoRgba = null, origPhotoRgba = null, photoW = 0, photoH = 0, fileName = 'relief';
 let photoGen = 0; // bumped on every change of the photo's pixels or size
-let tone = { b: 0, c: 100 }; // Brightness / Contrast slider values the photo currently carries
 let crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
 let stageMode = 'empty'; // 'empty' | 'loading' (an AI job runs; the settings wait) | 'work'
 let viewMode = '2d'; // '2d' | '3d' | 'split'
@@ -151,7 +149,7 @@ modelEl.addEventListener('change', syncHiDetail);
 hiDetailEl.addEventListener('input', syncHiDetail);
 syncHiDetail();
 
-// Redraw at most once per animation frame; `job` (e.g. a tone pass) runs just before that redraw.
+// Redraw at most once per animation frame; `job` runs just before that redraw.
 const frameJobs = new Set();
 let frameId = 0;
 function runFrame() {
@@ -198,18 +196,11 @@ const pngBlob = (canvas) => new Promise((resolve, reject) => {
   canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
 });
 
-function setTone(t) {
-  tone = { b: Number(t.b) || 0, c: Number(t.c) || 100 };
-  pBrightEl.value = String(tone.b);
-  pContEl.value = String(tone.c);
-}
-
-/** New photo pixels: becomes the original too (what Restore goes back to), and resets the tone sliders. */
+/** New photo pixels: becomes the original too (what Restore goes back to). */
 function setPhotoPixels(rgba, w, h) {
   photoW = w; photoH = h;
   photoRgba = rgba;
   origPhotoRgba = new Uint8ClampedArray(rgba);
-  setTone({ b: 0, c: 100 });
   photoChanged();
 }
 
@@ -827,8 +818,6 @@ function renderAll() {
   syncTune();
   syncCurves();
   valSmooth.textContent = `${smoothEl.value}`;
-  valPBright.textContent = `${pBrightEl.value}`;
-  valPCont.textContent = `${pContEl.value}%`;
   valBrush.textContent = brushSizeText();
   valHard.textContent = `${hardEl.value}%`;
   $('lbl-op').textContent = isMagic() ? 'Tolerance' : 'Opacity';
@@ -866,31 +855,6 @@ window.addEventListener('resize', () => {
     renderAll();
   }
 });
-
-// Brightness / Contrast: one drag = one undo step. Each drag applies the change from the slider values at its start
-// to the photo as it was at its start, so values never compound across drags.
-let toneDrag = null; // { snap, b0, c0 }
-const beginTone = () => {
-  if (!photoRgba || toneDrag) return;
-  pushUndo(['photo']);
-  toneDrag = { snap: new Uint8ClampedArray(photoRgba), b0: tone.b, c0: tone.c };
-};
-const applyToneNow = () => {
-  if (!toneDrag) return;
-  adjustPhotoTone(toneDrag.snap, photoRgba, Number(pBrightEl.value) - toneDrag.b0, Number(pContEl.value) / toneDrag.c0);
-  photoChanged();
-};
-const endTone = () => {
-  if (!toneDrag) return;
-  flushRender();
-  tone = { b: Number(pBrightEl.value), c: Number(pContEl.value) };
-  toneDrag = null;
-  scheduleAutosave();
-};
-for (const sl of [pBrightEl, pContEl]) {
-  sl.addEventListener('input', () => { beginTone(); requestRender(applyToneNow); });
-  sl.addEventListener('change', endTone);
-}
 
 /** Crop box after the same rotate (90° clockwise) or horizontal flip as the photo, in 0..1 photo coordinates. */
 const transformCrop = (c, op) => (op === 'fliph'
@@ -1212,7 +1176,7 @@ const normPt = (ev) => {
 };
 
 // Undo: ONE history. An entry holds the parts an action changed, each as it was before it:
-//   photo  { rgba, W, H, orig, crop, tone } or null (no photo); `orig` is never written in place, so entries share it
+//   photo  { rgba, W, H, orig, crop } or null (no photo); `orig` is never written in place, so entries share it
 //   depth  { raw, mask, tune, W, H, origRaw, origMask, guide, crop, stale, kind }: the height map (raw null: none), the
 //          Tune settings, the canvas grid; the originals and the guide are never written in place, so entries share them
 //   layers { list, chosenId, solo }: every row's settings; a drawn layer's heights array is shared, and a stroke never
@@ -1234,13 +1198,12 @@ function pushCapped(stack, entry) {
   stack.push(entry);
   while (stack.length > 1 && (stack.length > UNDO_MAX_STEPS || stackBytes(stack) > UNDO_MAX_BYTES)) stack.shift();
 }
-const photoSnapshot = () => (photoRgba ? { rgba: new Uint8ClampedArray(photoRgba), W: photoW, H: photoH, orig: origPhotoRgba, crop: { ...crop }, tone: { ...tone } } : null);
+const photoSnapshot = () => (photoRgba ? { rgba: new Uint8ClampedArray(photoRgba), W: photoW, H: photoH, orig: origPhotoRgba, crop: { ...crop } } : null);
 function applyPhotoSnapshot(s) {
   if (!s) { photoRgba = null; origPhotoRgba = null; photoW = 0; photoH = 0; photoChanged(); return; }
   photoRgba = s.rgba; photoW = s.W; photoH = s.H;
   origPhotoRgba = s.orig;
   crop = { ...s.crop };
-  setTone(s.tone);
   photoChanged();
 }
 const depthSnapshot = () => ({ raw: raw ? new Float32Array(raw) : null, mask: mask ? new Uint8Array(mask) : null, tune: tuneSnapshot(),
@@ -1412,7 +1375,6 @@ restoreBtn.addEventListener('click', () => {
     if (!origPhotoRgba) return;
     pushUndo(['photo']);
     photoRgba = new Uint8ClampedArray(origPhotoRgba);
-    setTone({ b: 0, c: 100 });
     photoChanged();
   } else if (L.kind === 'analysis') {
     if (!origRaw) return;

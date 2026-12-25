@@ -189,15 +189,13 @@ export const PROFILE = {
   },
   panels: [
     settings({
-      id: 'photo', title: 'Photo', element: '#photo-opts', when: { bind: 'stage', eq: 'photo' },
+      id: 'photo', title: 'Analyze', element: '#photo-opts', when: { bind: 'stage', eq: 'photo' },
       items: [
         { type: 'row', items: [button('btn-analyze', 'Analyze', { tone: 'warn', icon: 'analyze' }), button('btn-rmbg', 'Remove BG'), button('btn-upscale', 'Upscale 2x')] },
         choice('in-model', 'Depth', optionsOf('in-model', MODEL_WORDS), { picker: true }),
         choice('in-hi-detail', 'High detail', [{ id: '0', label: 'Off' }, { id: '1', label: '2x' }, { id: '2', label: '3x' }, { id: '3', label: '4x' }], { when: 'show:hi-detail-row' }),
         note('hi-detail-note'),
         { type: 'row', items: [button('btn-rotate', 'Rotate 90'), button('btn-flip', 'Flip H')] },
-        slider('in-pbright', 'Brightness'),
-        slider('in-pcont', 'Contrast', '%'),
         button('btn-ps-open', 'Photometric 4-shot'),
       ],
     }),
@@ -351,7 +349,7 @@ const STACKED = '(max-width: 780px)', UPRIGHT_PHONE = '(max-width: 780px) and (o
 const layoutNow = () => WINDOW_LAYOUT[matchMedia(STACKED).matches ? 'stacked' : 'side'];
 const SETTINGS_PAGES = ['photo', 'size', 'tune', 'brush', 'export'];
 const KIND = { photo: 'photo', size: 'size', tune: 'settings', brush: 'brush', export: 'export', view: 'view', [PAGE_3D]: 'canvas' };
-const LABEL = { tune: 'Tune' }; // the kind's name otherwise (Photo, Size, Brush, Export, View, Canvas)
+const LABEL = { tune: 'Tune', photo: 'Analyze' }; // the kind's name otherwise (Size, Brush, Export, View, Canvas)
 const pageStep = (id) => PROFILE.panels.find((p) => p.id === id).step;
 // A board button runs the app's own button, as a tap on the board does.
 const click = (ref) => () => { const e = el(ref); if (e && !e.disabled && !e.hidden) e.click(); };

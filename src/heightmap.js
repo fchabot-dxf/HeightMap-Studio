@@ -1450,19 +1450,6 @@ export function textureShadingDepth(rgba, W, H, { detailWeight = 0.3 } = {}) {
   return { W, H, data: raw, mask: hasAlpha ? mask : null, hasAlpha };
 }
 
-/** Apply brightness (-100..100) and contrast (0.2..2.5) from `srcRgba` into `dstRgba`, preserving alpha. */
-export function adjustPhotoTone(srcRgba, dstRgba, brightness = 0, contrast = 1) {
-  const b = (Number(brightness) || 0) * 2.55;
-  const c = Math.max(0.2, Math.min(2.5, Number(contrast) || 1));
-  const clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
-  for (let i = 0; i < srcRgba.length; i += 4) {
-    dstRgba[i] = clamp((srcRgba[i] - 128) * c + 128 + b);
-    dstRgba[i + 1] = clamp((srcRgba[i + 1] - 128) * c + 128 + b);
-    dstRgba[i + 2] = clamp((srcRgba[i + 2] - 128) * c + 128 + b);
-    dstRgba[i + 3] = srcRgba[i + 3];
-  }
-}
-
 /** Rotate 90° CW (`rotate90`) or flip horizontally (`fliph`) an RGBA buffer, returning `{ rgba, W, H }`. */
 export function transformPhotoRgba(srcRgba, W, H, op = 'rotate90') {
   if (op === 'fliph') {
